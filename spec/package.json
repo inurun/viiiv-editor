@@ -1,0 +1,13 @@
+{
+  "name": "viiiv-spec",
+  "private": true,
+  "scripts": {
+    "typecheck": "quint typecheck storage.qnt && quint typecheck sync.qnt",
+    "test": "quint test storage.qnt --max-samples 1 && quint test sync.qnt --max-samples 1",
+    "explore": "quint run storage.qnt --max-steps 45 --verbosity 1 && quint run sync.qnt --max-steps 45 --verbosity 1",
+    "check": "npm run typecheck && npm test && npm run explore"
+  },
+  "devDependencies": {
+    "@informalsystems/quint": "0.35.1"
+  }
+}
