@@ -41,6 +41,11 @@
 | -------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | **Core**             | `Plugin` と対になる中心層。データ構造・不変条件・契約（`Op`、`Shared Schema`、`Declarative UI` 等）を定め、最小限の責務だけを担保する（常駐ランタイムである `Host` と区別する） |
 | **Plugin**           | Wasm Component として動く拡張モジュール                                                                                        |
+| **Built-in Plugin**  | 公式が保守し、最初から自動で入る Plugin（`Core` の一部ではない）                                                                       |
+| **Official Plugin**  | 公式が保守し、任意で入れる Plugin                                                                                                      |
+| **Verified Plugin**  | 第三者が保守し、公式がチェックした Plugin                                                                                              |
+| **Third-party Plugin** | 上記以外の第三者製 Plugin                                                                                                              |
+| **Plugin ストア**    | アプリ内で Plugin をインストールする UI                                                                                                |
 | **Manifest**         | Plugin の権限・依存・UI 定義などを書く宣言ファイル                                                                                     |
 | **Capability**       | Host が Plugin に許可制で貸し出す外部アクセス手段                                                                                    |
 | **Conformance Test** | Plugin が契約を満たすかを検証するテスト／チェッカー                                                                                      |

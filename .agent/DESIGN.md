@@ -29,11 +29,12 @@
 | ------------- | -------------------------------------------------------------------------------------- |
 | Project       | 設定・Plugin・Script をまとめた 1 フォルダ。秘密情報と Plugin の承認は含めず PC ごとに持つ                            |
 | Script        | フラットな Line と Section の並び。行 ID は再利用しない                                                  |
-| 話者            | Core に入れない。「プレーン話者」Plugin を最初から入れる                                                     |
+| 話者              | Core に入れない。「プレーン話者」は Built-in Plugin にする                                                          |
 | 保存形式          | 正本は JSONL。台本と名前空間ごとの Ext をファイルで分け、重い Ext は Pack に置く                                    |
 | 保存と検索         | Commit は Journal への追記。JSONL へは後でまとめて書き戻す。検索はメモリ内で行う                                    |
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |
 | 自動処理の書き込み     | 直接書く方式と Accept を待つ方式を Plugin が選ぶ。人の値は上書きしない                                            |
+| Plugin の配布     | アプリ内の Plugin ストアからインストールできる。区分は Built-in / Official / Verified / Third-party                 |
 | Plugin の実行    | Rust で書く Wasm（Component Model / WIT）。開発テンプレートと Conformance Test を提供する                  |
 | Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない） |
 | 元に戻せない作用      | 人の操作だけで始め、自動でやり直さない                                                                    |
@@ -68,4 +69,4 @@
 
 - `Q-P7` Custom UI を端末へ届ける方式。第一候補は抽象 UI ツリー。実機のモバイルで描画して確定する。
 - `Q-M3` Client の実装。第一候補は PC が Tauri と React、モバイルが Expo（React Native）。
-- 試作を始めてから決める：Script と Project に付く Ext の置き場所、最初から入れる Plugin、Undo 履歴を再起動後も残すか、停電時に許す損失、Shared Schema を固定する時期、Plugin の配布と更新、Relay の利用条件、アプリを閉じている間の通知、性能の基準機。
+- 試作を始めてから決める：Script と Project に付く Ext の置き場所、Built-in Plugin の顔ぶれ、Undo 履歴を再起動後も残すか、停電時に許す損失、Shared Schema を固定する時期、Plugin の配布基盤と更新、Verified Plugin のチェック基準、Relay の利用条件、アプリを閉じている間の通知、性能の基準機。
