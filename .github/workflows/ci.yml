@@ -22,6 +22,7 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       spec: ${{ steps.filter.outputs.spec }}
+      web: ${{ steps.filter.outputs.web }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -30,6 +31,7 @@ jobs:
           filters: |
             rust:
               - "crates/**"
+              - "apps/desktop/src-tauri/**"
               - "Cargo.*"
               - "rustfmt.toml"
               - "mise.toml"
@@ -38,14 +40,25 @@ jobs:
               - "spec/**"
               - "mise.toml"
               - ".github/workflows/**"
+            web:
+              - "apps/**"
+              - "package.json"
+              - "pnpm-*.yaml"
+              - ".oxlintrc.json"
+              - ".oxfmtrc.json"
+              - "mise.toml"
+              - ".github/workflows/**"
 
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           install_args: rust
@@ -73,8 +86,26 @@ jobs:
       - run: npm ci
       - run: npm run check
 
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: node pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm build
+      - run: pnpm --filter @viiiv/mobile exec expo config --type public
+      - run: pnpm --filter @viiiv/mobile exec expo export --platform ios --platform android
+
   ci-ok:
-    needs: [changes, rust, spec]
+    needs: [changes, rust, spec, web]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
