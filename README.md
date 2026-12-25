@@ -2,6 +2,8 @@
 
 | Path | Contents |
 | --- | --- |
+| [`apps/desktop/`](apps/desktop/) | Tauri and React client |
+| [`apps/mobile/`](apps/mobile/) | Expo client |
 | [`crates/`](crates/) | Rust workspace |
 | [`spec/`](spec/README.md) | Quint models of storage and sync |
 | [`docs/use-cases.md`](docs/use-cases.md) | Use cases that test the design |
@@ -10,7 +12,14 @@
 ## Setup
 
 ```sh
-mise install && lefthook install
+mise install && pnpm install && lefthook install
+```
+
+## Run
+
+```sh
+pnpm --filter @viiiv/desktop tauri dev
+pnpm --filter @viiiv/mobile start
 ```
 
 ## License

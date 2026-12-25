@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "viiiv",
+    "slug": "viiiv",
+    "version": "0.0.0",
+    "platforms": ["ios", "android"],
+    "userInterfaceStyle": "light",
+    "ios": {
+      "bundleIdentifier": "work.inurun.viiiv",
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "work.inurun.viiiv"
+    }
+  }
+}
