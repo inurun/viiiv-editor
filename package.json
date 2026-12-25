@@ -1,0 +1,16 @@
+{
+  "name": "viiiv",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "lint": "oxlint --deny-warnings apps",
+    "format": "oxfmt apps",
+    "format:check": "oxfmt --check apps",
+    "typecheck": "pnpm -r typecheck",
+    "build": "pnpm -r build"
+  },
+  "devDependencies": {
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0"
+  }
+}

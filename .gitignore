@@ -1,4 +1,11 @@
 target/
 node_modules/
+dist/
+*.tsbuildinfo
+.expo/
+expo-env.d.ts
+apps/desktop/src-tauri/gen/
+apps/mobile/ios/
+apps/mobile/android/
 spec/out/
 .DS_Store
