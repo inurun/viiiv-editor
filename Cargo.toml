@@ -1,3 +1,12 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+allow_attributes_without_reason = "warn"
