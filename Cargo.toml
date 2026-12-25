@@ -2,6 +2,9 @@
 resolver = "2"
 members = ["crates/*"]
 
+[workspace.package]
+license = "MIT OR Apache-2.0"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 unreachable_pub = "warn"
