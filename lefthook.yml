@@ -7,8 +7,14 @@ pre-commit:
       glob: ["*.rs", "*rustfmt.toml"]
       run: mise exec -- cargo fmt --all --check
     - name: clippy
-      glob: ["*.rs", "*Cargo.toml", "*Cargo.lock"]
+      glob: ["*.rs", "*Cargo.toml", "*Cargo.lock", "*tauri.conf.json"]
       run: mise exec -- cargo clippy --workspace --all-targets --locked -- -D warnings
+    - name: oxlint
+      glob: ["*.{ts,tsx,js,jsx}", "*.oxlintrc.json", "*package.json", "*pnpm-lock.yaml"]
+      run: mise exec -- pnpm lint
+    - name: oxfmt
+      glob: ["apps/**", "*.oxfmtrc.json", "*pnpm-lock.yaml"]
+      run: mise exec -- pnpm format:check
 
 commit-msg:
   jobs:
