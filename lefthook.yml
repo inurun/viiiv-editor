@@ -1,0 +1,17 @@
+assert_lefthook_installed: true
+
+pre-commit:
+  parallel: false
+  jobs:
+    - name: rustfmt
+      glob: ["*.rs", "*rustfmt.toml"]
+      run: mise exec -- cargo fmt --all --check
+    - name: clippy
+      glob: ["*.rs", "*Cargo.toml", "*Cargo.lock"]
+      run: mise exec -- cargo clippy --workspace --all-targets --locked -- -D warnings
+
+commit-msg:
+  jobs:
+    - name: conventional-commits
+      run: |
+        head -n1 {1} | LC_ALL=C grep -Eq '^((feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._-]+\))?!?: [ -~]+|(Merge|Revert) .*)$'
