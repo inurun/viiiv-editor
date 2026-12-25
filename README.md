@@ -1,9 +1,5 @@
 # viiiv editor
 
-Chat-style script editor for VOICEVOX and other Japanese TTS engines. Open source.
-
-Design stage; no implementation yet.
-
 | Path | Contents |
 | --- | --- |
 | [`crates/`](crates/) | Rust workspace |
