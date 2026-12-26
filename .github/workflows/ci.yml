@@ -31,6 +31,10 @@ jobs:
           filters: |
             rust:
               - "crates/**"
+              - "plugins/**"
+              - "templates/**"
+              - "wit/**"
+              - "packages/ui-tree/test/trees.json"
               - "apps/desktop/src-tauri/**"
               - "Cargo.*"
               - "rustfmt.toml"
@@ -85,7 +89,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p viiiv-core -p viiiv-cli --locked
+      - run: cargo test -p viiiv-core -p viiiv-plugin-host -p viiiv-plugin-check -p viiiv-cli --locked
 
   spec:
     needs: changes
