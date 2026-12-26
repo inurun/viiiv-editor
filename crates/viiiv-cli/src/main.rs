@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use viiiv_core::{
     ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Script,
 };
+use viiiv_plugin_host::Tier;
 
 const USAGE: &str = "\
 usage:
@@ -21,7 +22,9 @@ usage:
   viiiv delete <script-dir> <id>
   viiiv flush <script-dir>
   viiiv gc <script-dir>
-  viiiv bench <new-script-dir> <rows>";
+  viiiv bench <new-script-dir> <rows>
+  viiiv plugin pack <module.wasm> <plugin.wasm>
+  viiiv plugin check <plugin.wasm> [built-in|official|verified|third-party]";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -80,6 +83,15 @@ fn run(args: &[&str]) -> Result<()> {
         ["flush", dir] => Ok(open(dir)?.flush()?),
         ["gc", dir] => Ok(open(dir)?.compact()?),
         ["bench", dir, rows] => bench::run(Path::new(dir), rows.parse()?),
+        ["plugin", "pack", module, plugin] => {
+            let component = viiiv_plugin_check::pack(&std::fs::read(module)?)?;
+            Ok(std::fs::write(plugin, component)?)
+        }
+        ["plugin", "check", plugin] => check_plugin(plugin, Tier::ThirdParty),
+        ["plugin", "check", plugin, "built-in"] => check_plugin(plugin, Tier::BuiltIn),
+        ["plugin", "check", plugin, "official"] => check_plugin(plugin, Tier::Official),
+        ["plugin", "check", plugin, "verified"] => check_plugin(plugin, Tier::Verified),
+        ["plugin", "check", plugin, "third-party"] => check_plugin(plugin, Tier::ThirdParty),
         _ => Err(USAGE.into()),
     }
 }
@@ -125,6 +137,30 @@ fn add(mut script: Script, kind: &str, text: &str, after: Option<RowId>) -> Resu
     )?;
     println!("{}", commit.first_id);
     Ok(())
+}
+
+fn check_plugin(plugin: &str, source: Tier) -> Result<()> {
+    let report = viiiv_plugin_check::check(Path::new(plugin), source)?;
+    let manifest = &report.manifest;
+    println!(
+        "{} {} ({:?}), namespace {}",
+        manifest.id.as_str(),
+        manifest.version,
+        manifest.tier,
+        manifest.namespace.as_str()
+    );
+    for capability in &manifest.capabilities {
+        println!("needs approval: {capability}");
+    }
+    for violation in &report.violations {
+        println!("violation: {violation}");
+    }
+    println!("{} calls", report.calls);
+    if report.violations.is_empty() {
+        Ok(())
+    } else {
+        Err("the plugin violates the contract".into())
+    }
 }
 
 fn list(script: &Script, query: &str) -> Result<()> {

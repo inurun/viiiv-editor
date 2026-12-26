@@ -1,0 +1,24 @@
+# my-plugin
+
+行に印を付けるだけの、最小の Plugin。
+
+## 作る
+
+1. リポジトリの外へコピーしたら、`Cargo.toml` の `viiiv-plugin` を `{ git = "<このリポジトリの URL>" }` に変える
+2. `Cargo.toml` の `name` と、`src/lib.rs` の `id`・`NAMESPACE` を変える
+3. `render` と `update` を書く。型と制約の正本は [`wit/plugin.wit`](../../wit/plugin.wit)
+
+## 確かめる
+
+```sh
+cargo build --release
+viiiv plugin pack <target>/wasm32-unknown-unknown/release/my_plugin.wasm my-plugin.wasm
+viiiv plugin check my-plugin.wasm
+```
+
+## 守ること
+
+- 状態は Ext に置く。Host はいつでもインスタンスを作り直す
+- どんな `text` と Ext でも panic しない。自分の Ext も外部で書き換えられる
+- 1 回の呼び出しは 50 ミリ秒、メモリは 64 MB、戻り値は 4 MB まで
+- ファイル・通信・時刻・乱数は使えない。外部プログラムは `capabilities` に宣言し、`start-job` で Host に頼む

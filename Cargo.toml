@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "apps/desktop/src-tauri"]
+members = [
+  "apps/desktop/src-tauri",
+  "crates/*",
+  "crates/viiiv-plugin-check/tests/hostile",
+  "plugins/*",
+  "templates/*",
+]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
@@ -13,3 +19,11 @@ unreachable_pub = "warn"
 dbg_macro = "warn"
 todo = "warn"
 allow_attributes_without_reason = "warn"
+
+[profile.plugin]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

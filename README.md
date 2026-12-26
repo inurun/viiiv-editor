@@ -6,6 +6,9 @@
 | [`apps/mobile/`](apps/mobile/) | Expo client |
 | [`packages/ui-tree/`](packages/ui-tree/) | UI tree and slots shared by the clients |
 | [`crates/`](crates/) | Rust workspace |
+| [`wit/plugin.wit`](wit/plugin.wit) | Plugin contract |
+| [`plugins/`](plugins/) | Built-in plugins |
+| [`templates/plugin-rust/`](templates/plugin-rust/) | Starting point for a new plugin |
 | [`spec/`](spec/README.md) | Quint models of storage and sync |
 | [`docs/use-cases.md`](docs/use-cases.md) | Use cases that test the design |
 | [`.agent/`](.agent/) | Design policy and glossary |

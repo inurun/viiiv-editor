@@ -1,0 +1,15 @@
+[package]
+name = "viiiv-plugin-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license.workspace = true
+
+[dependencies]
+tempfile = "3"
+viiiv-core = { path = "../viiiv-core" }
+viiiv-plugin-host = { path = "../viiiv-plugin-host" }
+wit-component = "0.254"
+
+[lints]
+workspace = true

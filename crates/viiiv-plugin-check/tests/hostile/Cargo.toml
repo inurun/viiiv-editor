@@ -1,0 +1,15 @@
+[package]
+name = "hostile-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+viiiv-plugin = { path = "../../../viiiv-plugin" }
+
+[lints]
+workspace = true
