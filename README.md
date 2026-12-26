@@ -20,6 +20,7 @@ mise install && pnpm install && lefthook install
 ```sh
 pnpm --filter @viiiv/desktop tauri dev
 pnpm --filter @viiiv/mobile start
+cargo run -p viiiv-cli
 ```
 
 ## License
