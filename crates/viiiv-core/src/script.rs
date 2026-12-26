@@ -58,6 +58,7 @@ impl Ticket {
 
 struct WriteBack {
     journal_end: u64,
+    is_script_pending: bool,
     namespaces: Vec<Namespace>,
     packed: Option<Frozen>,
 }
@@ -85,7 +86,12 @@ pub struct Script {
 
 impl Script {
     pub fn create(dir: &Path, durability: Durability) -> Result<Self> {
+        let is_missing = |dir: &&Path| !dir.as_os_str().is_empty() && !dir.exists();
+        let created = dir.ancestors().take_while(is_missing).count();
         fs::create_dir_all(dir)?;
+        for dir in dir.canonicalize()?.ancestors().take(created) {
+            durability.sync_parent(dir)?;
+        }
         let lock = lock(dir)?;
         let path = dir.join(SCRIPT_FILE);
         if path.try_exists()? {
@@ -391,6 +397,7 @@ impl Script {
             .filter(|(_, cells)| cells.is_unwritten());
         self.task = Task::WriteBack(WriteBack {
             journal_end: self.journal.len(),
+            is_script_pending: self.has_unwritten_rows,
             namespaces: unwritten.map(|(ns, _)| ns.clone()).collect(),
             packed: None,
         });
@@ -434,7 +441,7 @@ impl Script {
                     }
                     return Ok(true);
                 }
-                if self.has_unwritten_rows {
+                if task.is_script_pending {
                     let header = Header {
                         format: Format,
                         ver: self.ver,
@@ -447,17 +454,26 @@ impl Script {
                         &self.rows,
                     )?;
                     self.has_unwritten_rows = false;
+                    task.is_script_pending = false;
                     return Ok(true);
                 }
                 self.journal.discard_until(task.journal_end)?;
             }
             Task::Compaction(ns, compaction) => {
                 let cells = namespace(&mut self.namespaces, &self.dir, ns);
-                if !compaction.is_copied() {
-                    cells.copy_pack(compaction, self.durability)?;
+                let is_copied = compaction.is_copied();
+                let result = if is_copied {
+                    cells.finish_compaction(compaction, self.durability)
+                } else {
+                    cells.copy_pack(compaction, self.durability)
+                };
+                if let Err(error) = result {
+                    self.task = Task::Idle;
+                    return Err(error);
+                }
+                if !is_copied {
                     return Ok(true);
                 }
-                cells.finish_compaction(compaction, self.durability)?;
                 for cell in self
                     .histories
                     .values_mut()
@@ -717,7 +733,11 @@ fn namespace<'a>(
 }
 
 fn lock(dir: &Path) -> Result<File> {
-    let file = File::create(dir.join(LOCK_FILE))?;
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(Error::InUse(dir.to_owned())),
@@ -732,8 +752,8 @@ fn open_namespaces(dir: &Path) -> Result<BTreeMap<Namespace, Cells>> {
         let path = entry?.path();
         if files::is_temporary(&path) {
             fs::remove_file(path)?;
-        } else if cells::is_pack(&path) {
-            packs.push(path);
+        } else if let Some(ns) = cells::pack_namespace(&path) {
+            packs.push((ns, path));
         } else if path
             .extension()
             .is_some_and(|extension| extension == "jsonl")
@@ -747,9 +767,12 @@ fn open_namespaces(dir: &Path) -> Result<BTreeMap<Namespace, Cells>> {
             }
         }
     }
-    let current: HashSet<PathBuf> = namespaces.values().map(Cells::pack_path).collect();
-    for pack in packs.into_iter().filter(|pack| !current.contains(pack)) {
-        fs::remove_file(pack)?;
+    for (ns, pack) in packs {
+        if let Some(cells) = namespaces.get(&ns)
+            && cells.pack_path() != pack
+        {
+            fs::remove_file(pack)?;
+        }
     }
     Ok(namespaces)
 }

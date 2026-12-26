@@ -29,7 +29,10 @@ impl TempDir {
         let copy = Self::new();
         for entry in fs::read_dir(source).unwrap() {
             let path = entry.unwrap().path();
-            fs::copy(&path, copy.path().join(path.file_name().unwrap())).unwrap();
+            let name = path.file_name().unwrap();
+            if name != "lock" {
+                fs::copy(&path, copy.path().join(name)).unwrap();
+            }
         }
         copy
     }

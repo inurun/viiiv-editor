@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +14,8 @@ use crate::model::{Ext, ExtValue, Namespace, RowId, Ver};
 
 const PACK_MIN_BYTES: usize = 1024;
 const COPY_BYTES_PER_STEP: u64 = 8 << 20;
+const PROBE_BYTES: usize = 2 << 10;
+const SCAN_BYTES: u64 = 16 << 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PackRef {
@@ -218,7 +220,7 @@ impl Cells {
         match (self.unwritten.get(&id), &self.loaded) {
             (Some(unwritten), _) => Ok(unwritten.cell.clone()),
             (None, Some(body)) => self.find(body, id),
-            (None, None) => self.find(&self.read_body()?, id),
+            (None, None) => self.find_in_file(id),
         }
     }
 
@@ -289,6 +291,7 @@ impl Cells {
     pub(crate) fn write_file(&mut self, frozen: &Frozen, durability: Durability) -> Result<()> {
         let body = self.merge(&self.body()?, &frozen.cells)?;
         self.swap(frozen.ver, self.r#gen, body, durability)?;
+        durability.sync_parent(&self.path)?;
         self.unwritten
             .retain(|_, unwritten| unwritten.ver > frozen.ver);
         Ok(())
@@ -399,12 +402,14 @@ impl Cells {
         {
             compaction.relocate(cell);
         }
-        let _ = fs::remove_file(old_pack);
+        if durability.sync_parent(&self.path).is_ok() {
+            let _ = fs::remove_file(old_pack);
+        }
         Ok(())
     }
 
     fn swap(&mut self, ver: Ver, r#gen: u64, body: Vec<u8>, durability: Durability) -> Result<()> {
-        durability.replace(&self.path, |writer| {
+        durability.swap(&self.path, |writer| {
             files::write_line(
                 writer,
                 &Header {
@@ -496,6 +501,36 @@ impl Cells {
         })
     }
 
+    fn find_in_file(&self, id: RowId) -> Result<Option<Cell>> {
+        let Some(mut file) = files::open_if_exists(&self.path)? else {
+            return Ok(None);
+        };
+        let mut start = BufReader::with_capacity(PROBE_BYTES, &file).skip_until(b'\n')? as u64;
+        let mut end = file.metadata()?.len();
+        let mut line = Vec::new();
+        while end - start > SCAN_BYTES {
+            let middle = start + (end - start) / 2;
+            file.seek(SeekFrom::Start(middle))?;
+            let mut reader = BufReader::with_capacity(PROBE_BYTES, Read::take(&file, end - middle));
+            let line_start = middle + reader.skip_until(b'\n')? as u64;
+            line.clear();
+            reader.read_until(b'\n', &mut line)?;
+            if line.is_empty() {
+                break;
+            }
+            let probe: CellLine<'_> = files::parse(&self.path, &line)?;
+            if probe.id <= id {
+                start = line_start;
+            } else {
+                end = line_start;
+            }
+        }
+        let mut body = Vec::new();
+        file.seek(SeekFrom::Start(start))?;
+        file.take(end - start).read_to_end(&mut body)?;
+        self.find(&body, id)
+    }
+
     fn find(&self, body: &[u8], id: RowId) -> Result<Option<Cell>> {
         let newline = |byte: &u8| *byte == b'\n';
         let mut range = 0..body.len();
@@ -537,15 +572,8 @@ fn write_cell(body: &mut Vec<u8>, id: RowId, cell: Option<&Cell>) -> io::Result<
     )
 }
 
-pub(crate) fn is_pack(path: &Path) -> bool {
-    let is_gen = |extension: &std::ffi::OsStr| {
-        extension
-            .to_str()
-            .is_some_and(|r#gen| r#gen.parse::<u64>().is_ok())
-    };
-    path.extension().is_some_and(is_gen)
-        && path
-            .with_extension("")
-            .extension()
-            .is_some_and(|e| e == "pack")
+pub(crate) fn pack_namespace(path: &Path) -> Option<Namespace> {
+    let (stem, r#gen) = path.file_name()?.to_str()?.split_once(".pack.")?;
+    r#gen.parse::<u64>().ok()?;
+    Namespace::try_from(stem.to_owned()).ok()
 }

@@ -38,7 +38,10 @@ pub struct Row {
 pub struct Namespace(Arc<str>);
 
 impl Namespace {
-    const RESERVED: [&str; 2] = ["script", "journal"];
+    const MAX_BYTES: usize = 100;
+    const SCRIPT_FILES: [&str; 2] = ["script", "journal"];
+    const WINDOWS_DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+    const NUMBERED_WINDOWS_DEVICES: [&str; 2] = ["com", "lpt"];
 
     pub fn as_str(&self) -> &str {
         &self.0
@@ -49,10 +52,18 @@ impl TryFrom<String> for Namespace {
     type Error = Error;
 
     fn try_from(name: String) -> Result<Self, Error> {
-        let is_safe =
-            |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
-        if name.is_empty() || !name.bytes().all(is_safe) || Self::RESERVED.contains(&name.as_str())
-        {
+        let is_safe = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b);
+        let is_numbered_device = |device: &str| {
+            let number = name.strip_prefix(device).unwrap_or_default();
+            number.len() == 1 && number.bytes().all(|b| b.is_ascii_digit())
+        };
+        let is_reserved = Self::SCRIPT_FILES.contains(&name.as_str())
+            || Self::WINDOWS_DEVICES.contains(&name.as_str())
+            || Self::NUMBERED_WINDOWS_DEVICES
+                .into_iter()
+                .any(is_numbered_device);
+        let is_length_valid = (1..=Self::MAX_BYTES).contains(&name.len());
+        if !is_length_valid || !name.bytes().all(is_safe) || is_reserved {
             return Err(Error::InvalidNamespace(name));
         }
         Ok(Self(name.into()))

@@ -467,9 +467,103 @@ fn script_has_a_single_writer() {
 
 #[test]
 fn namespace_cannot_escape_or_shadow_script_files() {
-    for name in ["", "script", "journal", "../a", "a/b", "A", "a.pack"] {
+    let long = "a".repeat(101);
+    let names = [
+        "", "script", "journal", "../a", "a/b", "A", "a.pack", "con", "nul", "com1", "lpt9", &long,
+    ];
+    for name in names {
         assert!(Namespace::try_from(name.to_owned()).is_err(), "{name}");
     }
+}
+
+#[test]
+fn longest_namespace_can_be_written_back_and_compacted() {
+    let mut f = Fixture::new();
+    let name = "a".repeat(100);
+    f.ext("me", FIRST, &name, heavy(3));
+    f.script().flush().unwrap();
+    f.crash();
+    f.ext("me", FIRST, &name, heavy(4));
+    f.script().flush().unwrap();
+    f.crash();
+    f.script().compact().unwrap();
+    f.check();
+    assert!(f.files().contains(&format!("{name}.pack.1")));
+}
+
+#[test]
+fn failed_compaction_does_not_block_write_back() {
+    let mut f = Fixture::with_garbage();
+    let path = f.dir.path().join("a.pack.0");
+    let pack = OpenOptions::new().write(true).open(&path).unwrap();
+    assert!(f.script().begin_compaction(&ns("a")).unwrap());
+    pack.set_len(10).unwrap();
+    assert!(matches!(f.script().step(), Err(Error::Corrupt { .. })));
+    f.script()
+        .edit(&client("me"), vec![Edit::Field(set_text(FIRST, "3"))])
+        .unwrap();
+    f.script().flush().unwrap();
+    assert_eq!(f.read("journal.jsonl").lines().count(), 1);
+}
+
+#[test]
+fn write_back_finishes_while_rows_keep_changing() {
+    let mut f = Fixture::new();
+    f.text("me", "3");
+    f.script().begin_write_back();
+    f.text("me", "4");
+    let mut steps = 1;
+    while f.step() {
+        f.text("me", &steps.to_string());
+        steps += 1;
+        assert!(steps < 10);
+    }
+}
+
+#[test]
+fn pack_survives_while_its_index_file_is_missing() {
+    let mut f = Fixture::new();
+    let path = f.dir.path().join("a.jsonl");
+    let index = f.read("a.jsonl");
+    fs::remove_file(&path).unwrap();
+    f.crash();
+    f.script = None;
+    fs::write(&path, index).unwrap();
+    f.crash();
+    let ext = f.script().ext(FIRST, &ns("a")).unwrap();
+    assert_eq!(ext.unwrap().value, heavy(2));
+}
+
+#[test]
+fn unloaded_namespace_finds_every_row() {
+    let dir = TempDir::new();
+    let mut script = Script::create(dir.path(), Durability::ProcessCrash).unwrap();
+    let value = |id: u64| {
+        let len = if id.is_multiple_of(7) { 900 } else { 10 };
+        ExtValue::parse(format!("\"{id}{}\"", "x".repeat(len))).unwrap()
+    };
+    let ext = |id: u64| {
+        let has_ext = !id.is_multiple_of(3);
+        has_ext.then(|| (ns("a"), value(id))).into_iter().collect()
+    };
+    let rows = (1..=2000).map(|id| new_row("", ext(id))).collect();
+    let insert = Edit::Insert { after: None, rows };
+    script.edit(&client("me"), vec![insert]).unwrap();
+    script.flush().unwrap();
+    script.unload(&ns("a"));
+    for id in 1..=2000 {
+        let found = script.ext(RowId(id), &ns("a")).unwrap();
+        let expected = (!id.is_multiple_of(3)).then(|| value(id));
+        assert_eq!(found.map(|ext| ext.value), expected, "{id}");
+    }
+}
+
+#[test]
+fn script_can_be_created_in_a_new_folder() {
+    let parent = TempDir::new();
+    let dir = parent.path().join("scripts/first");
+    drop(Script::create(&dir, Durability::PowerLoss).unwrap());
+    Script::open(&dir, Durability::PowerLoss).unwrap();
 }
 
 #[test]
