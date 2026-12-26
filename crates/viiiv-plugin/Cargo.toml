@@ -1,0 +1,12 @@
+[package]
+name = "viiiv-plugin"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license.workspace = true
+
+[dependencies]
+wit-bindgen = { version = "0.60", default-features = false, features = ["macros", "realloc"] }
+
+[lints]
+workspace = true

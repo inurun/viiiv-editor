@@ -1,0 +1,192 @@
+package viiiv:plugin@0.1.0;
+
+/// Plugins import nothing: they receive rows as data and return requests that the Host checks and performs.
+/// The Host may replace the instance between any two calls, so state belongs in ext.
+world plugin {
+  export api;
+}
+
+interface api {
+  type row-id = u64;
+  type json = string;
+
+  enum tier {
+    built-in,
+    official,
+    verified,
+    third-party,
+  }
+
+  record manifest {
+    /// Lowercase, dot-separated, such as `com.example.my-plugin`.
+    id: string,
+    /// Semantic version.
+    version: string,
+    tier: tier,
+    /// The only namespace this plugin writes to. It can always read it.
+    namespace: string,
+    capabilities: list<capability>,
+  }
+
+  /// Everything beyond the plugin's own namespace. The user approves each one exactly as declared.
+  variant capability {
+    /// Read the ext of another namespace.
+    read-ext(string),
+    run-command(command),
+  }
+
+  /// The Host starts `program` without a shell, in `folder`, with one argument per entry of `args`.
+  record command {
+    name: string,
+    /// A bare program name without a path.
+    program: string,
+    args: list<argument>,
+    folder: folder,
+  }
+
+  variant argument {
+    literal(string),
+    choice(list<string>),
+    /// A relative path that stays inside `folder`, with `/` as the separator.
+    path,
+  }
+
+  enum folder {
+    project,
+    plugin-data,
+  }
+
+  enum row-kind {
+    line,
+    section,
+  }
+
+  record row {
+    id: row-id,
+    kind: row-kind,
+    text: string,
+    /// The plugin's own namespace and the approved `read-ext` ones, where set.
+    ext: list<ext>,
+  }
+
+  record ext {
+    namespace: string,
+    /// False when a person chose the value.
+    auto: bool,
+    value: json,
+  }
+
+  /// The parent is a `stack` in the same list; exactly one node has none. Siblings keep the order of the list.
+  record ui-node {
+    id: string,
+    parent: option<string>,
+    kind: ui-kind,
+  }
+
+  variant ui-kind {
+    stack(direction),
+    text(string),
+    button(button),
+    slider(slider),
+    canvas(canvas),
+  }
+
+  enum direction {
+    row,
+    column,
+  }
+
+  record button {
+    label: string,
+    action: string,
+  }
+
+  record slider {
+    slot: string,
+    value: f64,
+    fallback: f64,
+    min: f64,
+    max: f64,
+  }
+
+  /// One bar per label.
+  record canvas {
+    slot: string,
+    values: list<f64>,
+    fallback: list<f64>,
+    labels: list<string>,
+    min: f64,
+    max: f64,
+  }
+
+  variant event {
+    /// A button was pressed.
+    action(action),
+    /// A person settled the value of a slider or canvas.
+    slot-changed(slot-change),
+    /// The answer to `read-rows`, in script order.
+    rows(list<row>),
+    job-finished(job-result),
+  }
+
+  record action {
+    row: row,
+    action: string,
+  }
+
+  record slot-change {
+    row: row,
+    slot: string,
+    value: slot-value,
+  }
+
+  variant slot-value {
+    /// Back to the fallback.
+    unset,
+    number(f64),
+    numbers(list<f64>),
+    text(string),
+  }
+
+  record job-result {
+    id: string,
+    /// Standard output, or why the job failed.
+    output: result<string, string>,
+  }
+
+  variant request {
+    write-ext(ext-write),
+    read-rows(row-range),
+    start-job(job),
+  }
+
+  /// Writes to the plugin's own namespace. No value removes the ext.
+  record ext-write {
+    row: row-id,
+    value: option<json>,
+  }
+
+  /// At most 1,000 rows.
+  record row-range {
+    around: row-id,
+    before: u32,
+    after: u32,
+  }
+
+  record job {
+    /// Comes back in `job-result`.
+    id: string,
+    /// The `name` of a declared command.
+    command: string,
+    /// One value per `choice` or `path` argument, in order.
+    values: list<string>,
+  }
+
+  /// Called once, when the plugin is installed.
+  describe: func() -> manifest;
+
+  render: func(row: row) -> list<ui-node>;
+
+  /// The Host performs either all requests or none. An error is shown to the user.
+  update: func(event: event) -> result<list<request>, string>;
+}

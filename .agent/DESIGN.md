@@ -8,6 +8,7 @@
 | 対象    | 正本                                         |
 | ----- | ------------------------------------------ |
 | 設計    | コードとテスト、状態遷移は [`spec/`](../spec/README.md) |
+| Plugin 契約 | [`wit/plugin.wit`](../wit/plugin.wit) |
 | 経緯    | コミットログ                                     |
 | 方針・用語 | `AGENTS.md` と `.agent/`                    |
 
@@ -37,6 +38,7 @@
 | Plugin の配布     | アプリ内の Plugin ストアからインストールできる。区分は Built-in / Official / Verified / Third-party                 |
 | 更新            | アプリ本体と Plugin は UI からアップデートできる                                        |
 | Plugin の実行    | Rust で書く Wasm（Component Model / WIT）。開発テンプレートと Conformance Test を提供する                  |
+| Plugin の隔離   | Plugin は何も import しない。行を受け取り、要求をデータで返し、Host が検査して実行する。失敗した Plugin だけを止める |
 | Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない） |
 | 元に戻せない作用      | 人の操作だけで始め、自動でやり直さない                                                                    |
 | UI の責任        | Declarative UI は Core、Custom UI は Plugin が PC・モバイル両方の可用性を担保する                          |
