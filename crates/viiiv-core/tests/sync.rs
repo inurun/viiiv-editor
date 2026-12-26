@@ -1,11 +1,14 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::fs;
+use std::path::Path;
 
 use common::*;
 use viiiv_core::{
     AutoWrite, Body, ClientId, ClientMessage, Connection, Durability, Edit, Ext, Field, FieldEdit,
-    Host, HostMessage, Key, Namespace, Op, Replica, Request, RowId, Rows, Script, Slot, Ver,
+    Host, HostMessage, Key, Namespace, Op, Outcome, Replica, Request, RowId, Rows, Script, Slot,
+    Ver,
 };
 
 const PC: usize = 0;
@@ -1102,6 +1105,72 @@ fn request_claiming_its_own_outcome_is_ignored() {
         );
     }
     assert_eq!(host.script().ver(), ver);
+}
+
+fn damaged_host(damage: impl FnOnce(&Path)) -> (TempDir, Host) {
+    let dir = TempDir::new();
+    let mut script = Script::create(dir.path(), Durability::ProcessCrash).unwrap();
+    let ext = vec![(ns("expression"), heavy(0))];
+    let rows = vec![new_row("first", ext)];
+    script
+        .edit(&client("setup"), vec![Edit::Insert { after: None, rows }])
+        .unwrap();
+    script.flush().unwrap();
+    damage(&dir.path().join("expression.pack.0"));
+    (dir, Host::new(script))
+}
+
+fn outcome(host: &mut Host, connection: &Connection, seq: u64, body: Body) -> Outcome {
+    let request = Request {
+        seq,
+        settled: seq - 1,
+        base: host.script().ver(),
+        body,
+    };
+    let received = host
+        .receive(connection, ClientMessage::Request(request))
+        .unwrap();
+    let [(_, message)] = &received.messages[..] else {
+        panic!("one client expects one reply");
+    };
+    match message {
+        HostMessage::Committed { ver, first_id, .. } => Outcome::Committed {
+            ver: *ver,
+            first_id: *first_id,
+        },
+        HostMessage::Reply { outcome, .. } => *outcome,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn edits_continue_after_a_request_that_needs_damaged_data() {
+    let damages: [fn(&Path); 3] = [
+        |pack| fs::remove_file(pack).unwrap(),
+        |pack| fs::write(pack, "\"cut").unwrap(),
+        |pack| fs::write(pack, [0xff; 3000]).unwrap(),
+    ];
+    for damage in damages {
+        let (_dir, mut host) = damaged_host(damage);
+        let pc = host.connect(client("pc"), BTreeSet::new());
+        let edit = |edit| Body::Edit(vec![edit]);
+        let is_committed = |outcome| matches!(outcome, Outcome::Committed { .. });
+
+        let duplicate = edit(Edit::Duplicate { id: FIRST });
+        assert_eq!(outcome(&mut host, &pc, 1, duplicate), Outcome::Rejected);
+        assert_eq!(host.script().rows().len(), 1);
+
+        let text = edit(Edit::Field(set_text(FIRST, "second")));
+        assert!(is_committed(outcome(&mut host, &pc, 2, text)));
+
+        let replace = edit(Edit::Field(set_ext(FIRST, "expression", light(1))));
+        assert!(is_committed(outcome(&mut host, &pc, 3, replace)));
+        assert_eq!(outcome(&mut host, &pc, 4, Body::Undo), Outcome::Rejected);
+        assert!(is_committed(outcome(&mut host, &pc, 5, Body::Undo)));
+        assert_eq!(&*host.script().rows().get(FIRST).unwrap().text, "first");
+        let kept = host.script().ext(FIRST, &ns("expression")).unwrap();
+        assert_eq!(kept.unwrap().value, light(1));
+    }
 }
 
 #[test]

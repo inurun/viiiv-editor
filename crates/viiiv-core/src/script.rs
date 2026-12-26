@@ -34,6 +34,7 @@ pub struct Commit {
     pub ops: Vec<Op>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Ticket {
     pub(crate) client: ClientId,
     pub(crate) seq: u64,
@@ -309,7 +310,7 @@ impl Script {
             self.revert(&entry.changes[..applied]);
             return self.skip(author, direction, entry, ticket);
         }
-        let recorded = self.record(&entry.changes, self.next_id, ticket);
+        let recorded = self.record(&entry.changes, self.next_id, ticket.clone());
         if recorded.is_err() {
             self.revert(&entry.changes);
         } else {
@@ -322,6 +323,7 @@ impl Script {
                 history.replayed(direction, entry);
                 Ok(Some(commit))
             }
+            Err(Error::Corrupt { .. }) => self.skip(author, direction, entry, ticket),
             Err(error) => {
                 history.restore(direction, entry);
                 Err(error)

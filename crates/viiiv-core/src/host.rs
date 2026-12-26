@@ -160,14 +160,21 @@ impl Host {
         };
         let commit = match body {
             Body::Edit(edits) => {
-                let edited = if self.has_conflict(client, &edits, base)? {
-                    None
-                } else {
-                    match self.script.edit_with(client, edits, Some(ticket())) {
-                        Ok(commit) => Some(commit),
-                        Err(Error::MissingRow(_) | Error::NothingToCommit) => None,
-                        Err(error) => return Err(error),
+                let edited = self
+                    .has_conflict(client, &edits, base)
+                    .and_then(|has_conflict| {
+                        if has_conflict {
+                            return Ok(None);
+                        }
+                        let commit = self.script.edit_with(client, edits, Some(ticket()))?;
+                        Ok(Some(commit))
+                    });
+                let edited = match edited {
+                    Ok(commit) => commit,
+                    Err(Error::MissingRow(_) | Error::NothingToCommit | Error::Corrupt { .. }) => {
+                        None
                     }
+                    Err(error) => return Err(error),
                 };
                 if edited.is_none() {
                     self.script.settle(ticket(), Outcome::Rejected)?;

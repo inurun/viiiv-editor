@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
@@ -129,14 +130,18 @@ impl CellReader {
         let value = match &cell.data {
             Data::Inline(value) => value.clone(),
             Data::Packed(pack) => {
+                let corrupt = |error: &dyn fmt::Display| Error::corrupt(&self.path, error);
                 let file = match &mut self.pack {
                     Some(file) => file,
-                    none => none.insert(File::open(&self.path)?),
+                    none => none.insert(
+                        files::open_if_exists(&self.path)?.ok_or_else(|| corrupt(&"missing"))?,
+                    ),
                 };
                 file.seek(SeekFrom::Start(pack.offset))?;
-                let mut json = String::new();
-                file.take(pack.len).read_to_string(&mut json)?;
-                ExtValue::parse(json).map_err(|error| Error::corrupt(&self.path, error))?
+                let mut json = Vec::new();
+                file.take(pack.len).read_to_end(&mut json)?;
+                let json = String::from_utf8(json).map_err(|error| corrupt(&error))?;
+                ExtValue::parse(json).map_err(|error| corrupt(&error))?
             }
         };
         Ok(Ext {
