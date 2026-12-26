@@ -1,0 +1,862 @@
+mod common;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+
+use common::*;
+use viiiv_core::{
+    ClientId, Durability, Edit, Error, Ext, ExtValue, FieldEdit, Namespace, RowId, Script,
+};
+
+const FIRST: RowId = RowId(1);
+const SECOND: RowId = RowId(2);
+const THIRD: RowId = RowId(3);
+
+struct Fixture {
+    dir: TempDir,
+    script: Option<Script>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = TempDir::new();
+        let mut script = Script::create(dir.path(), Durability::ProcessCrash).unwrap();
+        let row = new_row("1", vec![(ns("a"), heavy(2)), (ns("b"), heavy(2))]);
+        script
+            .edit(
+                &client("me"),
+                vec![Edit::Insert {
+                    after: None,
+                    rows: vec![row],
+                }],
+            )
+            .unwrap();
+        script.flush().unwrap();
+        let mut fixture = Self {
+            dir,
+            script: Some(script),
+        };
+        fixture.crash();
+        fixture
+    }
+
+    fn with_garbage() -> Self {
+        let mut fixture = Self::new();
+        fixture.ext("other", FIRST, "a", heavy(3));
+        fixture.script().flush().unwrap();
+        fixture.crash();
+        fixture
+    }
+
+    fn script(&mut self) -> &mut Script {
+        self.script.as_mut().unwrap()
+    }
+
+    fn crash(&mut self) {
+        self.script = None;
+        let mut script = Script::open(self.dir.path(), Durability::ProcessCrash).unwrap();
+        script.load(&ns("a")).unwrap();
+        self.script = Some(script);
+    }
+
+    fn edit(&mut self, author: &str, edit: Edit) {
+        self.script().edit(&client(author), vec![edit]).unwrap();
+        self.check();
+    }
+
+    fn text(&mut self, author: &str, text: &str) {
+        self.edit(author, Edit::Field(set_text(FIRST, text)));
+    }
+
+    fn ext(&mut self, author: &str, id: RowId, name: &str, value: ExtValue) {
+        self.edit(author, Edit::Field(set_ext(id, name, value)));
+    }
+
+    fn undo(&mut self) -> bool {
+        let is_undone = self.script().undo(&client("me")).unwrap().is_some();
+        self.check();
+        is_undone
+    }
+
+    fn redo(&mut self) -> bool {
+        let is_redone = self.script().redo(&client("me")).unwrap().is_some();
+        self.check();
+        is_redone
+    }
+
+    fn step(&mut self) -> bool {
+        let is_running = self.script().step().unwrap();
+        self.check();
+        is_running
+    }
+
+    fn compact(&mut self, name: &str) {
+        assert!(self.script().begin_compaction(&ns(name)).unwrap());
+        while self.step() {}
+    }
+
+    fn check(&mut self) {
+        let copy = TempDir::copy_of(self.dir.path());
+        let recovered = Script::open(copy.path(), Durability::ProcessCrash).unwrap();
+        let script = self.script();
+        assert_eq!(content(&recovered), content(script));
+        assert_eq!(recovered.ver(), script.ver());
+    }
+
+    fn row_text(&mut self) -> String {
+        self.script().rows().get(FIRST).unwrap().text.to_string()
+    }
+
+    fn ids_with(&mut self, name: &str) -> Vec<RowId> {
+        self.script()
+            .all_ext(&ns(name))
+            .unwrap()
+            .into_keys()
+            .collect()
+    }
+
+    fn files(&self) -> Vec<String> {
+        let entries = fs::read_dir(self.dir.path()).unwrap();
+        let mut names: Vec<_> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.dir.path().join(name)).unwrap()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Content {
+    rows: Vec<(RowId, String)>,
+    ext: BTreeMap<(Namespace, RowId), Ext>,
+}
+
+fn content(script: &Script) -> Content {
+    let rows = script
+        .rows()
+        .iter()
+        .map(|row| (row.id, row.text.to_string()))
+        .collect();
+    let cells = |ns: &Namespace| {
+        let ns = ns.clone();
+        script
+            .all_ext(&ns)
+            .unwrap()
+            .into_iter()
+            .map(move |(id, ext)| ((ns.clone(), id), ext))
+    };
+    Content {
+        rows,
+        ext: script.namespaces().flat_map(cells).collect(),
+    }
+}
+
+#[test]
+fn write_back_covers_unloaded_namespace() {
+    let mut f = Fixture::new();
+    f.edit("me", Edit::Duplicate { id: FIRST });
+    assert!(!f.script().is_loaded(&ns("b")));
+    f.script().flush().unwrap();
+    assert_eq!(f.read("journal.jsonl").lines().count(), 1);
+    f.crash();
+    f.script().load(&ns("b")).unwrap();
+    assert_eq!(f.ids_with("b"), [FIRST, SECOND]);
+}
+
+#[test]
+fn duplicate_of_unwritten_duplicate_keeps_unloaded_ext() {
+    let mut f = Fixture::new();
+    f.edit("me", Edit::Duplicate { id: FIRST });
+    f.edit("me", Edit::Duplicate { id: SECOND });
+    f.script().load(&ns("b")).unwrap();
+    assert_eq!(f.ids_with("b"), [FIRST, SECOND, THIRD]);
+}
+
+#[test]
+fn undo_delete_restores_ext_of_later_loaded_namespace() {
+    let mut f = Fixture::new();
+    f.edit("me", Edit::Delete { id: FIRST });
+    f.script().load(&ns("b")).unwrap();
+    assert_eq!(f.ids_with("b"), []);
+    assert!(f.undo());
+    assert_eq!(f.ids_with("b"), [FIRST]);
+}
+
+#[test]
+fn edit_during_write_back_survives_crash() {
+    let mut f = Fixture::new();
+    f.text("me", "3");
+    assert!(f.script().begin_write_back());
+    f.text("me", "4");
+    while f.step() {
+        f.crash();
+        assert_eq!(f.row_text(), "4");
+        f.script().begin_write_back();
+    }
+    assert_eq!(f.row_text(), "4");
+}
+
+#[test]
+fn edit_between_pack_and_file_is_not_lost() {
+    let mut f = Fixture::new();
+    f.ext("me", FIRST, "a", heavy(3));
+    f.script().begin_write_back();
+    f.step();
+    f.ext("me", FIRST, "a", heavy(4));
+    while f.step() {}
+    assert_eq!(
+        f.script().ext(FIRST, &ns("a")).unwrap().unwrap().value,
+        heavy(4)
+    );
+    f.script().flush().unwrap();
+    f.crash();
+    assert_eq!(
+        f.script().ext(FIRST, &ns("a")).unwrap().unwrap().value,
+        heavy(4)
+    );
+}
+
+#[test]
+fn only_changed_files_are_written_back() {
+    let mut f = Fixture::new();
+    let before = (f.read("script.jsonl"), f.read("b.jsonl"));
+    f.ext("me", FIRST, "a", light(3));
+    f.script().flush().unwrap();
+    assert_eq!((f.read("script.jsonl"), f.read("b.jsonl")), before);
+    assert!(f.read("a.jsonl").contains(r#"{"id":1,"value":3}"#));
+}
+
+#[test]
+fn crash_between_pack_and_file_swap_keeps_old_generation() {
+    let mut f = Fixture::with_garbage();
+    assert!(f.script().begin_compaction(&ns("a")).unwrap());
+    assert!(f.step());
+    assert!(f.files().contains(&"a.pack.1".to_owned()));
+    f.crash();
+    f.check();
+    assert!(!f.files().contains(&"a.pack.1".to_owned()));
+}
+
+#[test]
+fn compaction_waits_for_write_back() {
+    let mut f = Fixture::new();
+    f.ext("other", FIRST, "a", heavy(3));
+    f.script().begin_write_back();
+    f.step();
+    assert!(!f.script().begin_compaction(&ns("a")).unwrap());
+}
+
+#[test]
+fn unwritten_duplicate_survives_compaction() {
+    let mut f = Fixture::with_garbage();
+    f.edit("me", Edit::Duplicate { id: FIRST });
+    f.compact("a");
+    f.crash();
+    assert_eq!(f.ids_with("a"), [FIRST, SECOND]);
+}
+
+#[test]
+fn compaction_keeps_undone_value() {
+    let mut f = Fixture::with_garbage();
+    f.ext("me", FIRST, "a", heavy(3));
+    f.script().flush().unwrap();
+    f.ext("other", FIRST, "a", heavy(4));
+    f.script().flush().unwrap();
+    f.edit("me", Edit::Delete { id: FIRST });
+    f.compact("a");
+    assert!(f.undo());
+    assert_eq!(
+        f.script().ext(FIRST, &ns("a")).unwrap().unwrap().value,
+        heavy(4)
+    );
+}
+
+#[test]
+fn undo_returns_to_a_packed_value_after_compaction() {
+    let mut f = Fixture::with_garbage();
+    f.ext("me", FIRST, "a", heavy(4));
+    f.script().flush().unwrap();
+    f.compact("a");
+    assert!(f.undo());
+    assert_eq!(
+        f.script().ext(FIRST, &ns("a")).unwrap().unwrap().value,
+        heavy(3)
+    );
+}
+
+#[test]
+fn compaction_keeps_a_packed_value_reachable_only_from_the_journal() {
+    let mut f = Fixture::with_garbage();
+    f.ext("me", FIRST, "a", heavy(4));
+    f.script().flush().unwrap();
+    assert!(f.undo());
+    f.text("me", "clears redo");
+    f.compact("a");
+    assert_eq!(
+        f.script().ext(FIRST, &ns("a")).unwrap().unwrap().value,
+        heavy(3)
+    );
+}
+
+#[test]
+fn redo_after_compaction() {
+    let mut f = Fixture::with_garbage();
+    f.edit("me", Edit::Duplicate { id: FIRST });
+    f.undo();
+    f.ext("other", FIRST, "a", heavy(4));
+    f.script().flush().unwrap();
+    f.compact("a");
+    assert!(f.redo());
+    assert_eq!(
+        f.script().ext(SECOND, &ns("a")).unwrap().unwrap().value,
+        heavy(3)
+    );
+}
+
+#[test]
+fn redo_of_duplicate_undone_during_compaction() {
+    let mut f = Fixture::with_garbage();
+    assert!(f.script().begin_compaction(&ns("a")).unwrap());
+    f.edit("me", Edit::Duplicate { id: FIRST });
+    f.step();
+    f.undo();
+    while f.step() {}
+    assert!(f.redo());
+    assert_eq!(f.ids_with("a"), [FIRST, SECOND]);
+}
+
+#[test]
+fn compaction_collects_only_rows_that_undo_cannot_reach() {
+    let mut f = Fixture::new();
+    f.edit("me", Edit::Delete { id: FIRST });
+    f.script().compact().unwrap();
+    assert!(f.read("a.jsonl").contains(r#""id":1"#));
+    f.crash();
+    f.script().compact().unwrap();
+    assert!(!f.read("a.jsonl").contains(r#""id":1"#));
+    assert!(!f.files().iter().any(|name| name.contains(".pack.")));
+}
+
+#[test]
+fn consecutive_undo_and_redo() {
+    let mut f = Fixture::new();
+    f.text("me", "3");
+    f.text("me", "4");
+    assert!(f.undo() && f.undo());
+    assert_eq!(f.row_text(), "1");
+    assert!(f.redo() && f.redo());
+    assert_eq!(f.row_text(), "4");
+    assert!(!f.redo());
+}
+
+#[test]
+fn undo_keeps_foreign_change() {
+    let mut f = Fixture::new();
+    f.text("me", "3");
+    f.text("other", "4");
+    assert!(!f.undo());
+    assert_eq!(f.row_text(), "4");
+}
+
+#[test]
+fn undo_of_insert_keeps_foreign_change_to_the_row() {
+    let mut f = Fixture::new();
+    f.edit("me", insert(None, "new"));
+    f.ext("other", SECOND, "a", light(3));
+    assert!(!f.undo());
+    assert!(f.script().rows().contains(SECOND));
+}
+
+#[test]
+fn row_id_is_not_reused_after_crash() {
+    let mut f = Fixture::new();
+    f.edit("me", insert(Some(FIRST), "2"));
+    f.edit("me", Edit::Delete { id: SECOND });
+    f.crash();
+    f.edit("me", Edit::Delete { id: FIRST });
+    f.script().flush().unwrap();
+    f.crash();
+    f.edit("me", insert(None, "3"));
+    assert!(f.script().rows().iter().map(|row| row.id).eq([THIRD]));
+}
+
+#[test]
+fn batch_is_applied_entirely_or_not_at_all() {
+    let mut f = Fixture::new();
+    let before = content(f.script());
+    let edits = vec![
+        insert(Some(FIRST), "2"),
+        Edit::Field(set_ext(FIRST, "a", light(3))),
+        Edit::Delete { id: FIRST },
+        Edit::Field(set_text(FIRST, "gone")),
+    ];
+    let error = f.script().edit(&client("me"), edits.clone()).unwrap_err();
+    assert!(matches!(error, Error::MissingRow(FIRST)));
+    assert_eq!(content(f.script()), before);
+    f.check();
+    f.script().edit(&client("me"), edits[..3].to_vec()).unwrap();
+    assert!(f.undo());
+    assert_eq!(content(f.script()), before);
+}
+
+#[test]
+fn torn_journal_tail_is_dropped() {
+    let mut f = Fixture::new();
+    f.text("me", "3");
+    let path = f.dir.path().join("journal.jsonl");
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(br#"{"commit":{"ver":3,"ops":[{"dele"#)
+        .unwrap();
+    f.crash();
+    assert_eq!(f.row_text(), "3");
+    f.text("me", "4");
+    f.crash();
+    assert_eq!(f.row_text(), "4");
+}
+
+#[test]
+fn partial_files_of_a_crashed_write_are_ignored() {
+    let mut f = Fixture::new();
+    fs::write(f.dir.path().join("script.jsonl.tmp"), "{").unwrap();
+    OpenOptions::new()
+        .append(true)
+        .open(f.dir.path().join("a.pack.0"))
+        .unwrap()
+        .write_all(b"\"torn")
+        .unwrap();
+    f.crash();
+    f.ext("me", FIRST, "a", heavy(3));
+    f.script().flush().unwrap();
+    f.check();
+    assert_eq!(
+        f.script().ext(FIRST, &ns("a")).unwrap().unwrap().value,
+        heavy(3)
+    );
+    assert!(!f.files().contains(&"script.jsonl.tmp".to_owned()));
+}
+
+#[test]
+fn damaged_file_is_reported_instead_of_dropped() {
+    let mut f = Fixture::new();
+    f.script = None;
+    let path = f.dir.path().join("script.jsonl");
+    let damaged = f.read("script.jsonl") + "{\"id\":\n";
+    fs::write(&path, damaged).unwrap();
+    let error = Script::open(f.dir.path(), Durability::ProcessCrash)
+        .err()
+        .unwrap();
+    assert!(matches!(error, Error::Corrupt { .. }));
+}
+
+#[test]
+fn script_has_a_single_writer() {
+    let f = Fixture::new();
+    let error = Script::open(f.dir.path(), Durability::ProcessCrash)
+        .err()
+        .unwrap();
+    assert!(matches!(error, Error::InUse(_)));
+}
+
+#[test]
+fn namespace_cannot_escape_or_shadow_script_files() {
+    for name in ["", "script", "journal", "../a", "a/b", "A", "a.pack"] {
+        assert!(Namespace::try_from(name.to_owned()).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn ext_with_line_breaks_stays_on_one_line() {
+    let mut f = Fixture::new();
+    f.ext(
+        "me",
+        FIRST,
+        "a",
+        ExtValue::parse("{\n  \"k\": \"a\\nb\"\r\n}".to_owned()).unwrap(),
+    );
+    f.script().flush().unwrap();
+    f.check();
+    assert_eq!(f.read("a.jsonl").lines().count(), 2);
+}
+
+#[test]
+fn journal_grows_with_the_edit_and_not_with_the_script() {
+    let growth = |rows: usize| {
+        let dir = TempDir::new();
+        let mut script = Script::create(dir.path(), Durability::ProcessCrash).unwrap();
+        let rows = (0..rows).map(|_| new_row("line", Vec::new())).collect();
+        script
+            .edit(&client("me"), vec![Edit::Insert { after: None, rows }])
+            .unwrap();
+        script.flush().unwrap();
+        let len = || {
+            fs::metadata(dir.path().join("journal.jsonl"))
+                .unwrap()
+                .len()
+        };
+        let before = len();
+        script
+            .edit(&client("me"), vec![Edit::Field(set_text(FIRST, "changed"))])
+            .unwrap();
+        len() - before
+    };
+    assert_eq!(growth(10), growth(3000));
+}
+
+#[derive(Clone, Debug)]
+enum Expected {
+    Row {
+        id: RowId,
+        after: Option<RowId>,
+        text: String,
+        is_insert: bool,
+    },
+    Text {
+        id: RowId,
+        before: String,
+        after: String,
+    },
+    Ext {
+        key: (Namespace, RowId),
+        before: Option<Ext>,
+        after: Option<Ext>,
+    },
+}
+
+impl Expected {
+    fn inverted(self) -> Self {
+        match self {
+            Self::Row {
+                id,
+                after,
+                text,
+                is_insert,
+            } => Self::Row {
+                id,
+                after,
+                text,
+                is_insert: !is_insert,
+            },
+            Self::Text { id, before, after } => Self::Text {
+                id,
+                before: after,
+                after: before,
+            },
+            Self::Ext { key, before, after } => Self::Ext {
+                key,
+                before: after,
+                after: before,
+            },
+        }
+    }
+
+    fn row_id(&self) -> RowId {
+        match self {
+            Self::Row { id, .. } | Self::Text { id, .. } => *id,
+            Self::Ext { key, .. } => key.1,
+        }
+    }
+
+    fn is_touched_by(&self, other: &Self) -> bool {
+        let is_same_field = match (self, other) {
+            (Self::Row { .. }, _)
+            | (_, Self::Row { .. })
+            | (Self::Text { .. }, Self::Text { .. }) => true,
+            (Self::Ext { key, .. }, Self::Ext { key: other, .. }) => key == other,
+            (Self::Text { .. }, Self::Ext { .. }) | (Self::Ext { .. }, Self::Text { .. }) => false,
+        };
+        self.row_id() == other.row_id() && is_same_field
+    }
+}
+
+#[derive(Clone)]
+struct ExpectedEntry {
+    changes: Vec<Expected>,
+    ver: u64,
+}
+
+#[derive(Default)]
+struct Model {
+    rows: Vec<(RowId, String)>,
+    ext: BTreeMap<(Namespace, RowId), Ext>,
+    stacks: HashMap<ClientId, [Vec<ExpectedEntry>; 2]>,
+    commits: Vec<(ClientId, ExpectedEntry)>,
+}
+
+impl Model {
+    fn content(&self) -> Content {
+        let exists = |id: RowId| self.rows.iter().any(|row| row.0 == id);
+        let ext = self
+            .ext
+            .iter()
+            .filter(|((_, id), _)| exists(*id))
+            .map(|(key, ext)| (key.clone(), ext.clone()));
+        Content {
+            rows: self.rows.clone(),
+            ext: ext.collect(),
+        }
+    }
+
+    fn apply(&mut self, change: &Expected) {
+        match change {
+            Expected::Row {
+                id,
+                after,
+                text,
+                is_insert: true,
+            } => {
+                let index = after.and_then(|after| self.rows.iter().position(|row| row.0 == after));
+                self.rows
+                    .insert(index.map_or(0, |index| index + 1), (*id, text.clone()));
+            }
+            Expected::Row { id, .. } => self.rows.retain(|row| row.0 != *id),
+            Expected::Text { id, before, after } => {
+                let row = self.rows.iter_mut().find(|row| row.0 == *id).unwrap();
+                assert_eq!(&row.1, before, "replaced a text nobody has seen");
+                row.1.clone_from(after);
+            }
+            Expected::Ext { key, before, after } => {
+                let old = match after {
+                    Some(ext) => self.ext.insert(key.clone(), ext.clone()),
+                    None => self.ext.remove(key),
+                };
+                let is_human = |ext: &Option<Ext>| ext.as_ref().is_some_and(|ext| !ext.auto);
+                assert!(
+                    !is_human(&old) || old == *before,
+                    "replaced a human value nobody has seen"
+                );
+            }
+        }
+    }
+
+    fn commit(&mut self, author: &ClientId, changes: Vec<Expected>, ver: u64) {
+        changes.iter().for_each(|change| self.apply(change));
+        let mut entry = ExpectedEntry { changes, ver };
+        self.commits.push((author.clone(), entry.clone()));
+        if let [
+            Expected::Row {
+                is_insert: true, ..
+            },
+            ..,
+        ] = entry.changes[..]
+        {
+            entry.changes.truncate(1);
+        }
+        let stacks = self.stacks.entry(author.clone()).or_default();
+        stacks[0].push(entry);
+        stacks[1].clear();
+    }
+
+    fn replay(&mut self, author: &ClientId, direction: usize, ver: Option<u64>) {
+        let Some(mut entry) = self.stacks.entry(author.clone()).or_default()[direction].pop()
+        else {
+            assert_eq!(ver, None);
+            return;
+        };
+        let changes: Vec<_> = match direction {
+            0 => entry
+                .changes
+                .iter()
+                .rev()
+                .cloned()
+                .map(Expected::inverted)
+                .collect(),
+            _ => entry.changes.clone(),
+        };
+        if let Some(ver) = ver {
+            changes.iter().for_each(|change| self.apply(change));
+            entry.ver = ver;
+            self.commits
+                .push((author.clone(), ExpectedEntry { changes, ver }));
+            self.stacks.get_mut(author).unwrap()[1 - direction].push(entry);
+        } else {
+            let is_foreign = self.commits.iter().any(|(by, commit)| {
+                let touches = |change: &Expected| {
+                    commit
+                        .changes
+                        .iter()
+                        .any(|other| change.is_touched_by(other))
+                };
+                by != author && commit.ver > entry.ver && changes.iter().any(touches)
+            });
+            assert!(is_foreign, "skipped without a foreign change");
+        }
+    }
+}
+
+struct Explorer {
+    dir: TempDir,
+    script: Option<Script>,
+    model: Model,
+    random: Random,
+    next_value: u64,
+}
+
+impl Explorer {
+    fn run(seed: u64) {
+        let dir = TempDir::new();
+        let script = Some(Script::create(dir.path(), Durability::ProcessCrash).unwrap());
+        let mut explorer = Self {
+            dir,
+            script,
+            model: Model::default(),
+            random: Random::new(seed),
+            next_value: 1,
+        };
+        for step in 0..80 {
+            explorer.step();
+            explorer.check(&format!("seed {seed} step {step}"));
+        }
+    }
+
+    fn step(&mut self) {
+        let author = client(if self.random.chance(3) { "other" } else { "me" });
+        let name = self.random.pick(&[ns("a"), ns("b")]).unwrap();
+        let script = self.script.as_mut().unwrap();
+        match self.random.below(20) {
+            0..=8 => self.edit(&author),
+            9..=11 => {
+                let commit = script.undo(&author).unwrap();
+                self.model
+                    .replay(&author, 0, commit.map(|commit| commit.ver));
+            }
+            12 => {
+                let commit = script.redo(&author).unwrap();
+                self.model
+                    .replay(&author, 1, commit.map(|commit| commit.ver));
+            }
+            13 => drop(script.begin_write_back()),
+            14 => drop(script.begin_compaction(&name).unwrap()),
+            15 | 16 => drop(script.step().unwrap()),
+            17 => script.load(&name).unwrap(),
+            18 => script.unload(&name),
+            _ if self.random.chance(3) => {
+                self.script = None;
+                self.script =
+                    Some(Script::open(self.dir.path(), Durability::ProcessCrash).unwrap());
+                self.model.stacks.clear();
+            }
+            _ => {}
+        }
+    }
+
+    fn edit(&mut self, author: &ClientId) {
+        let row = self.random.pick(&self.model.rows);
+        let after = row
+            .as_ref()
+            .map(|row| row.0)
+            .filter(|_| !self.random.chance(5));
+        let next_id = |commit: &viiiv_core::Commit| commit.first_id;
+        let value = self.next_value;
+        self.next_value += 1;
+        let text = value.to_string();
+        let script = self.script.as_mut().unwrap();
+        let Some((id, old_text)) = row.filter(|_| !self.random.chance(5)) else {
+            let commit = script.edit(author, vec![insert(after, &text)]).unwrap();
+            let change = Expected::Row {
+                id: next_id(&commit),
+                after,
+                text,
+                is_insert: true,
+            };
+            return self.model.commit(author, vec![change], commit.ver);
+        };
+        match self.random.below(6) {
+            0 => {
+                let commit = script.edit(author, vec![Edit::Duplicate { id }]).unwrap();
+                let copy = next_id(&commit);
+                let mut changes = vec![Expected::Row {
+                    id: copy,
+                    after: Some(id),
+                    text: old_text,
+                    is_insert: true,
+                }];
+                changes.extend(self.model.ext.iter().filter(|(key, _)| key.1 == id).map(
+                    |(key, ext)| Expected::Ext {
+                        key: (key.0.clone(), copy),
+                        before: None,
+                        after: Some(ext.clone()),
+                    },
+                ));
+                self.model.commit(author, changes, commit.ver);
+            }
+            1 => {
+                let commit = script.edit(author, vec![Edit::Delete { id }]).unwrap();
+                let index = self.model.rows.iter().position(|row| row.0 == id).unwrap();
+                let after = index.checked_sub(1).map(|index| self.model.rows[index].0);
+                let change = Expected::Row {
+                    id,
+                    after,
+                    text: old_text,
+                    is_insert: false,
+                };
+                self.model.commit(author, vec![change], commit.ver);
+            }
+            2 => {
+                let commit = script
+                    .edit(author, vec![Edit::Field(set_text(id, &text))])
+                    .unwrap();
+                self.model.commit(
+                    author,
+                    vec![Expected::Text {
+                        id,
+                        before: old_text,
+                        after: text,
+                    }],
+                    commit.ver,
+                );
+            }
+            _ => {
+                let name = self.random.pick(&["a", "b"]).unwrap();
+                let key = (ns(name), id);
+                let before = self.model.ext.get(&key).cloned();
+                let (edit, after) = if self.random.chance(5) {
+                    (FieldEdit::UnsetExt { id, ns: ns(name) }, None)
+                } else {
+                    let value = if self.random.chance(3) {
+                        light(value)
+                    } else {
+                        heavy(value)
+                    };
+                    (
+                        set_ext(id, name, value.clone()),
+                        Some(Ext { auto: false, value }),
+                    )
+                };
+                let commit = script.edit(author, vec![Edit::Field(edit)]).unwrap();
+                self.model.commit(
+                    author,
+                    vec![Expected::Ext { key, before, after }],
+                    commit.ver,
+                );
+            }
+        }
+    }
+
+    fn check(&self, context: &str) {
+        let script = self.script.as_ref().unwrap();
+        let expected = self.model.content();
+        assert_eq!(content(script), expected, "memory at {context}");
+        assert_eq!(
+            script.rows().len(),
+            expected.rows.len(),
+            "row ids at {context}"
+        );
+        let copy = TempDir::copy_of(self.dir.path());
+        let recovered = Script::open(copy.path(), Durability::ProcessCrash).unwrap();
+        assert_eq!(content(&recovered), expected, "disk at {context}");
+        assert_eq!(recovered.ver(), script.ver(), "version at {context}");
+    }
+}
+
+#[test]
+fn random_interleavings_keep_every_invariant() {
+    explore(40, Explorer::run);
+}

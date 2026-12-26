@@ -1,0 +1,762 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File, TryLockError};
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::cells::{self, Cell, Cells, Compaction, Frozen};
+use crate::error::{Error, Result};
+use crate::files::{self, Durability, Format};
+use crate::history::{Change, Direction, History, Touches};
+use crate::journal::{Journal, JournalCommit, Outcome, Receipt, Seen};
+use crate::model::{
+    ClientId, Edit, Ext, ExtValue, Field, FieldEdit, Key, Namespace, NewRow, Op, Row, RowId, Ver,
+};
+use crate::rows::Rows;
+
+const SCRIPT_FILE: &str = "script.jsonl";
+const JOURNAL_FILE: &str = "journal.jsonl";
+const LOCK_FILE: &str = "lock";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Header {
+    format: Format,
+    ver: Ver,
+    next_id: RowId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub ver: Ver,
+    pub first_id: RowId,
+    pub ops: Vec<Op>,
+}
+
+pub(crate) struct Ticket {
+    pub(crate) client: ClientId,
+    pub(crate) seq: u64,
+    pub(crate) settled: u64,
+}
+
+impl Ticket {
+    fn receipt(self, outcome: Outcome) -> Receipt {
+        let Self {
+            client,
+            seq,
+            settled,
+        } = self;
+        Receipt {
+            client,
+            seq,
+            settled,
+            outcome,
+        }
+    }
+}
+
+struct WriteBack {
+    journal_end: u64,
+    namespaces: Vec<Namespace>,
+    packed: Option<Frozen>,
+}
+
+enum Task {
+    Idle,
+    WriteBack(WriteBack),
+    Compaction(Namespace, Compaction),
+}
+
+pub struct Script {
+    dir: PathBuf,
+    durability: Durability,
+    _lock: File,
+    ver: Ver,
+    opened_ver: Ver,
+    next_id: RowId,
+    rows: Rows,
+    has_unwritten_rows: bool,
+    namespaces: BTreeMap<Namespace, Cells>,
+    journal: Journal,
+    touches: Touches,
+    histories: HashMap<ClientId, History>,
+    task: Task,
+}
+
+impl Script {
+    pub fn create(dir: &Path, durability: Durability) -> Result<Self> {
+        fs::create_dir_all(dir)?;
+        let lock = lock(dir)?;
+        let path = dir.join(SCRIPT_FILE);
+        if path.try_exists()? {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+        }
+        write_script(
+            &path,
+            durability,
+            Header {
+                format: Format,
+                ver: 0,
+                next_id: RowId(1),
+            },
+            &Rows::default(),
+        )?;
+        Self::open_locked(dir, durability, lock)
+    }
+
+    pub fn open(dir: &Path, durability: Durability) -> Result<Self> {
+        if !dir.join(SCRIPT_FILE).try_exists()? {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        }
+        Self::open_locked(dir, durability, lock(dir)?)
+    }
+
+    fn open_locked(dir: &Path, durability: Durability, lock: File) -> Result<Self> {
+        let (header, mut rows) = read_script(&dir.join(SCRIPT_FILE))?;
+        let mut namespaces = open_namespaces(dir)?;
+        let (journal, commits) = Journal::open(dir.join(JOURNAL_FILE), durability)?;
+
+        let mut ver = namespaces
+            .values()
+            .map(Cells::ver)
+            .fold(header.ver, Ver::max);
+        let last_id = rows.iter().map(|row| row.id.0).max().unwrap_or(0);
+        let mut next_id = header.next_id.max(RowId(last_id + 1));
+        let mut has_unwritten_rows = false;
+        for commit in commits {
+            ver = ver.max(commit.ver);
+            for op in commit.ops {
+                if let Op::Insert { row, .. } = &op {
+                    next_id = next_id.max(RowId(row.id.0 + 1));
+                }
+                let (id, ns, cell) = match op {
+                    Op::SetExt {
+                        id,
+                        ns,
+                        auto,
+                        value,
+                    } => (id, ns, Some(Cell::inline(auto, value))),
+                    Op::UnsetExt { id, ns } => (id, ns, None),
+                    Op::Insert { .. } | Op::Delete { .. } | Op::SetText { .. } => {
+                        if commit.ver > header.ver {
+                            rows.apply(op);
+                            has_unwritten_rows = true;
+                        }
+                        continue;
+                    }
+                };
+                let cells = namespace(&mut namespaces, dir, &ns);
+                if commit.ver > cells.ver() {
+                    cells.set(id, commit.ver, cell);
+                }
+            }
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+            durability,
+            _lock: lock,
+            ver,
+            opened_ver: ver,
+            next_id,
+            rows,
+            has_unwritten_rows,
+            namespaces,
+            journal,
+            touches: Touches::default(),
+            histories: HashMap::new(),
+            task: Task::Idle,
+        })
+    }
+
+    pub fn ver(&self) -> Ver {
+        self.ver
+    }
+
+    pub fn rows(&self) -> &Rows {
+        &self.rows
+    }
+
+    pub fn namespaces(&self) -> impl Iterator<Item = &Namespace> {
+        self.namespaces.keys()
+    }
+
+    pub fn load(&mut self, ns: &Namespace) -> Result<()> {
+        self.namespaces.get_mut(ns).map_or(Ok(()), Cells::load)
+    }
+
+    pub fn unload(&mut self, ns: &Namespace) {
+        if let Some(cells) = self.namespaces.get_mut(ns) {
+            cells.unload();
+        }
+    }
+
+    pub fn is_loaded(&self, ns: &Namespace) -> bool {
+        self.namespaces.get(ns).is_some_and(Cells::is_loaded)
+    }
+
+    pub fn ext(&self, id: RowId, ns: &Namespace) -> Result<Option<Ext>> {
+        let Some(cells) = self.namespaces.get(ns).filter(|_| self.rows.contains(id)) else {
+            return Ok(None);
+        };
+        cells.get(id)?.map(|cell| cells.resolve(&cell)).transpose()
+    }
+
+    pub fn all_ext(&self, ns: &Namespace) -> Result<BTreeMap<RowId, Ext>> {
+        let Some(cells) = self.namespaces.get(ns) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut reader = cells.reader();
+        let existing = cells
+            .all()?
+            .into_iter()
+            .filter(|(id, _)| self.rows.contains(*id));
+        existing
+            .map(|(id, cell)| Ok((id, reader.read(&cell)?)))
+            .collect()
+    }
+
+    pub fn edit(&mut self, author: &ClientId, edits: Vec<Edit>) -> Result<Commit> {
+        self.edit_with(author, edits, None)
+    }
+
+    pub(crate) fn edit_with(
+        &mut self,
+        author: &ClientId,
+        edits: Vec<Edit>,
+        ticket: Option<Ticket>,
+    ) -> Result<Commit> {
+        let first_id = self.next_id;
+        let mut changes = Vec::new();
+        let applied = edits
+            .into_iter()
+            .try_for_each(|edit| self.apply_edit(edit, &mut changes));
+        let commit = applied
+            .and_then(|()| self.record(&changes, first_id, ticket))
+            .inspect_err(|_| {
+                self.revert(&changes);
+                self.next_id = first_id;
+            })?;
+        self.touches.stamp(&changes, self.ver, author);
+        // Ext given to a new row stays in place while undo hides the row.
+        changes.retain(|change| !change.is_ext() || change.row_id() < first_id);
+        let entry = self.touches.mark(changes, self.ver);
+        self.histories
+            .entry(author.clone())
+            .or_default()
+            .record(entry);
+        Ok(commit)
+    }
+
+    pub(crate) fn write_auto(
+        &mut self,
+        values: Vec<(RowId, Namespace, ExtValue)>,
+    ) -> Result<Commit> {
+        let mut changes = Vec::with_capacity(values.len());
+        let applied = values.into_iter().try_for_each(|(id, ns, value)| {
+            let before = self.cell(id, &ns)?;
+            self.apply_new(
+                Change::Ext {
+                    id,
+                    ns,
+                    before,
+                    after: Some(Cell::inline(true, value)),
+                },
+                &mut changes,
+            )
+        });
+        let commit = applied
+            .and_then(|()| self.record(&changes, self.next_id, None))
+            .inspect_err(|_| self.revert(&changes))?;
+        self.touches.stamp_auto(&changes, self.ver);
+        Ok(commit)
+    }
+
+    pub fn undo(&mut self, author: &ClientId) -> Result<Option<Commit>> {
+        self.replay(author, Direction::Undo, None)
+    }
+
+    pub fn redo(&mut self, author: &ClientId) -> Result<Option<Commit>> {
+        self.replay(author, Direction::Redo, None)
+    }
+
+    pub(crate) fn replay(
+        &mut self,
+        author: &ClientId,
+        direction: Direction,
+        ticket: Option<Ticket>,
+    ) -> Result<Option<Commit>> {
+        let Some(entry) = self
+            .histories
+            .get_mut(author)
+            .and_then(|history| history.pop(direction))
+        else {
+            return Ok(None);
+        };
+        if !self.touches.precede(&entry) {
+            return Ok(None);
+        }
+        let applied = entry
+            .changes
+            .iter()
+            .take_while(|change| self.apply(change))
+            .count();
+        if applied < entry.changes.len() {
+            self.revert(&entry.changes[..applied]);
+            return Ok(None);
+        }
+        let recorded = self.record(&entry.changes, self.next_id, ticket);
+        if recorded.is_err() {
+            self.revert(&entry.changes);
+        } else {
+            self.touches.stamp(&entry.changes, self.ver, author);
+            self.touches.advance(&entry);
+        }
+        let history = self.histories.entry(author.clone()).or_default();
+        match recorded {
+            Ok(commit) => {
+                history.replayed(direction, entry);
+                Ok(Some(commit))
+            }
+            Err(error) => {
+                history.restore(direction, entry);
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn seen(&self, client: &ClientId, seq: u64) -> Seen {
+        self.journal.seen(client, seq)
+    }
+
+    pub(crate) fn settle(&mut self, ticket: Ticket, outcome: Outcome) -> Result<()> {
+        Ok(self.journal.append(None, Some(ticket.receipt(outcome)))?)
+    }
+
+    pub(crate) fn field_ver(&self, key: &Key) -> Ver {
+        self.touches.ver(key).unwrap_or(self.opened_ver)
+    }
+
+    pub(crate) fn is_unchanged_by_others(
+        &self,
+        key: &Key,
+        since: Ver,
+        client: &ClientId,
+    ) -> Result<bool> {
+        let ver = match (self.touches.ver_by_others(key, client), &key.1) {
+            (Some(ver), _) => ver,
+            (None, Field::Ext(ns)) if self.is_auto(key.0, ns)? => 0,
+            (None, _) => self.opened_ver,
+        };
+        Ok(ver <= since)
+    }
+
+    pub(crate) fn is_row_unchanged_by_others(
+        &self,
+        id: RowId,
+        since: Ver,
+        client: &ClientId,
+    ) -> bool {
+        self.opened_ver
+            .max(self.touches.row_ver_by_others(id, client))
+            <= since
+    }
+
+    pub(crate) fn is_auto(&self, id: RowId, ns: &Namespace) -> Result<bool> {
+        Ok(self.cell(id, ns)?.is_none_or(|cell| cell.auto))
+    }
+
+    pub fn begin_write_back(&mut self) -> bool {
+        if !matches!(self.task, Task::Idle) || !self.journal.has_records() {
+            return false;
+        }
+        let unwritten = self
+            .namespaces
+            .iter()
+            .filter(|(_, cells)| cells.is_unwritten());
+        self.task = Task::WriteBack(WriteBack {
+            journal_end: self.journal.len(),
+            namespaces: unwritten.map(|(ns, _)| ns.clone()).collect(),
+            packed: None,
+        });
+        true
+    }
+
+    pub fn begin_compaction(&mut self, ns: &Namespace) -> Result<bool> {
+        let (Task::Idle, Some(cells)) = (&self.task, self.namespaces.get(ns)) else {
+            return Ok(false);
+        };
+        let histories = || self.histories.values();
+        let undoable: HashSet<RowId> = histories()
+            .flat_map(History::changes)
+            .map(Change::row_id)
+            .collect();
+        let keep = |id| self.rows.contains(id) || undoable.contains(&id);
+        let history_packs = histories()
+            .flat_map(|history| history.cells(ns))
+            .filter_map(Cell::pack_ref);
+        let Some(compaction) = cells.plan_compaction(keep, history_packs)? else {
+            return Ok(false);
+        };
+        self.task = Task::Compaction(ns.clone(), compaction);
+        Ok(true)
+    }
+
+    /// Performs one durable step of the running task. Edits may be committed between steps.
+    /// Returns whether the task is still running.
+    pub fn step(&mut self) -> Result<bool> {
+        match &mut self.task {
+            Task::Idle => return Ok(false),
+            Task::WriteBack(task) => {
+                if let Some(ns) = task.namespaces.last() {
+                    let cells = namespace(&mut self.namespaces, &self.dir, ns);
+                    if let Some(frozen) = &task.packed {
+                        cells.write_file(frozen, self.durability)?;
+                        task.packed = None;
+                        task.namespaces.pop();
+                    } else {
+                        task.packed = Some(cells.write_pack(self.ver, self.durability)?);
+                    }
+                    return Ok(true);
+                }
+                if self.has_unwritten_rows {
+                    let header = Header {
+                        format: Format,
+                        ver: self.ver,
+                        next_id: self.next_id,
+                    };
+                    write_script(
+                        &self.dir.join(SCRIPT_FILE),
+                        self.durability,
+                        header,
+                        &self.rows,
+                    )?;
+                    self.has_unwritten_rows = false;
+                    return Ok(true);
+                }
+                self.journal.discard_until(task.journal_end)?;
+            }
+            Task::Compaction(ns, compaction) => {
+                let cells = namespace(&mut self.namespaces, &self.dir, ns);
+                if !compaction.is_copied() {
+                    cells.copy_pack(compaction, self.durability)?;
+                    return Ok(true);
+                }
+                cells.finish_compaction(compaction, self.durability)?;
+                for cell in self
+                    .histories
+                    .values_mut()
+                    .flat_map(|history| history.cells_mut(ns))
+                {
+                    compaction.relocate(cell);
+                }
+            }
+        }
+        self.task = Task::Idle;
+        Ok(false)
+    }
+
+    pub fn flush(&mut self) -> Result<()> {
+        while self.step()? {}
+        self.begin_write_back();
+        while self.step()? {}
+        Ok(())
+    }
+
+    pub fn compact(&mut self) -> Result<()> {
+        self.flush()?;
+        let namespaces: Vec<_> = self.namespaces().cloned().collect();
+        for ns in namespaces {
+            self.begin_compaction(&ns)?;
+            while self.step()? {}
+        }
+        Ok(())
+    }
+
+    fn cell(&self, id: RowId, ns: &Namespace) -> Result<Option<Cell>> {
+        self.namespaces
+            .get(ns)
+            .map_or(Ok(None), |cells| cells.get(id))
+    }
+
+    fn apply_edit(&mut self, edit: Edit, changes: &mut Vec<Change>) -> Result<()> {
+        match edit {
+            Edit::Insert { mut after, rows } => {
+                if let Some(missing) = after.filter(|id| !self.rows.contains(*id)) {
+                    return Err(Error::MissingRow(missing));
+                }
+                for NewRow { kind, text, ext } in rows {
+                    let id = self.take_id();
+                    self.apply_new(
+                        Change::Insert {
+                            after,
+                            row: Row { id, kind, text },
+                        },
+                        changes,
+                    )?;
+                    for (ns, value) in ext {
+                        let after = Some(Cell::inline(false, value));
+                        self.apply_new(
+                            Change::Ext {
+                                id,
+                                ns,
+                                before: None,
+                                after,
+                            },
+                            changes,
+                        )?;
+                    }
+                    after = Some(id);
+                }
+                Ok(())
+            }
+            Edit::Duplicate { id: source } => {
+                let mut row = self.row(source)?.clone();
+                row.id = self.take_id();
+                let id = row.id;
+                let mut copies = Vec::new();
+                for (ns, cells) in &self.namespaces {
+                    if let Some(cell) = cells.get(source)? {
+                        copies.push(Change::Ext {
+                            id,
+                            ns: ns.clone(),
+                            before: None,
+                            after: Some(cell),
+                        });
+                    }
+                }
+                self.apply_new(
+                    Change::Insert {
+                        after: Some(source),
+                        row,
+                    },
+                    changes,
+                )?;
+                copies
+                    .into_iter()
+                    .try_for_each(|copy| self.apply_new(copy, changes))
+            }
+            Edit::Delete { id } => {
+                let row = self.row(id)?.clone();
+                self.apply_new(
+                    Change::Delete {
+                        after: self.rows.previous(id),
+                        row,
+                    },
+                    changes,
+                )
+            }
+            Edit::Field(FieldEdit::SetText { id, text }) => {
+                let before = self.row(id)?.text.clone();
+                self.apply_new(
+                    Change::Text {
+                        id,
+                        before,
+                        after: text,
+                    },
+                    changes,
+                )
+            }
+            Edit::Field(FieldEdit::SetExt { id, ns, value }) => {
+                let before = self.cell(id, &ns)?;
+                self.apply_new(
+                    Change::Ext {
+                        id,
+                        ns,
+                        before,
+                        after: Some(Cell::inline(false, value)),
+                    },
+                    changes,
+                )
+            }
+            Edit::Field(FieldEdit::UnsetExt { id, ns }) => {
+                let before = self.cell(id, &ns)?;
+                self.apply_new(
+                    Change::Ext {
+                        id,
+                        ns,
+                        before,
+                        after: None,
+                    },
+                    changes,
+                )
+            }
+        }
+    }
+
+    fn row(&self, id: RowId) -> Result<&Row> {
+        self.rows.get(id).ok_or(Error::MissingRow(id))
+    }
+
+    fn take_id(&mut self) -> RowId {
+        let id = self.next_id;
+        self.next_id = RowId(id.0 + 1);
+        id
+    }
+
+    fn apply_new(&mut self, change: Change, changes: &mut Vec<Change>) -> Result<()> {
+        if !self.apply(&change) {
+            return Err(Error::MissingRow(change.row_id()));
+        }
+        changes.push(change);
+        Ok(())
+    }
+
+    fn apply(&mut self, change: &Change) -> bool {
+        match change {
+            Change::Insert { after, row } => self.rows.insert(*after, row.clone()),
+            Change::Delete { row, .. } => self.rows.remove(row.id),
+            Change::Text { id, after, .. } => self.rows.set_text(*id, after.clone()),
+            Change::Ext { id, ns, after, .. } => {
+                let exists = self.rows.contains(*id);
+                if exists {
+                    namespace(&mut self.namespaces, &self.dir, ns).set(
+                        *id,
+                        self.ver + 1,
+                        after.clone(),
+                    );
+                }
+                exists
+            }
+        }
+    }
+
+    fn revert(&mut self, changes: &[Change]) {
+        for change in changes.iter().rev() {
+            self.apply(&change.clone().inverted());
+        }
+    }
+
+    fn record(
+        &mut self,
+        changes: &[Change],
+        first_id: RowId,
+        ticket: Option<Ticket>,
+    ) -> Result<Commit> {
+        if changes.is_empty() {
+            return Err(Error::NothingToCommit);
+        }
+        let ver = self.ver + 1;
+        let ops = changes
+            .iter()
+            .map(|change| self.op(change))
+            .collect::<Result<_>>()?;
+        let commit = JournalCommit { ver, ops };
+        let receipt = ticket.map(|ticket| ticket.receipt(Outcome::Committed { ver, first_id }));
+        self.journal.append(Some(&commit), receipt)?;
+        self.ver = ver;
+        self.has_unwritten_rows |= !changes.iter().all(Change::is_ext);
+        Ok(Commit {
+            ver,
+            first_id,
+            ops: commit.ops,
+        })
+    }
+
+    fn op(&self, change: &Change) -> Result<Op> {
+        Ok(match change {
+            Change::Insert { after, row } => Op::Insert {
+                after: *after,
+                row: row.clone(),
+            },
+            Change::Delete { row, .. } => Op::Delete { id: row.id },
+            Change::Text { id, after, .. } => Op::SetText {
+                id: *id,
+                text: after.clone(),
+            },
+            Change::Ext {
+                id,
+                ns,
+                after: Some(cell),
+                ..
+            } => {
+                let Ext { auto, value } = self.namespaces[ns].resolve(cell)?;
+                Op::SetExt {
+                    id: *id,
+                    ns: ns.clone(),
+                    auto,
+                    value,
+                }
+            }
+            Change::Ext {
+                id,
+                ns,
+                after: None,
+                ..
+            } => Op::UnsetExt {
+                id: *id,
+                ns: ns.clone(),
+            },
+        })
+    }
+}
+
+fn namespace<'a>(
+    namespaces: &'a mut BTreeMap<Namespace, Cells>,
+    dir: &Path,
+    ns: &Namespace,
+) -> &'a mut Cells {
+    namespaces
+        .entry(ns.clone())
+        .or_insert_with(|| Cells::create(dir.join(Cells::file_name(ns))))
+}
+
+fn lock(dir: &Path) -> Result<File> {
+    let file = File::create(dir.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(Error::InUse(dir.to_owned())),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+fn open_namespaces(dir: &Path) -> Result<BTreeMap<Namespace, Cells>> {
+    let mut namespaces = BTreeMap::new();
+    let mut packs = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if files::is_temporary(&path) {
+            fs::remove_file(path)?;
+        } else if cells::is_pack(&path) {
+            packs.push(path);
+        } else if path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        {
+            let name = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            if let Ok(ns) = Namespace::try_from(name.to_owned()) {
+                namespaces.insert(ns, Cells::open(path)?);
+            }
+        }
+    }
+    let current: HashSet<PathBuf> = namespaces.values().map(Cells::pack_path).collect();
+    for pack in packs.into_iter().filter(|pack| !current.contains(pack)) {
+        fs::remove_file(pack)?;
+    }
+    Ok(namespaces)
+}
+
+fn read_script(path: &Path) -> Result<(Header, Rows)> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let header: Header = files::read_header(path, &mut reader)?;
+    let mut rows = Rows::default();
+    for line in files::lines(&files::read_body(&mut reader)?) {
+        let row: Row = files::parse(path, line)?;
+        let id = row.id;
+        if !rows.insert(rows.last(), row) {
+            return Err(Error::corrupt(path, format!("row {id} appears twice")));
+        }
+    }
+    Ok((header, rows))
+}
+
+fn write_script(path: &Path, durability: Durability, header: Header, rows: &Rows) -> Result<()> {
+    Ok(durability.replace(path, |writer| {
+        files::write_line(writer, &header)?;
+        rows.iter()
+            .try_for_each(|row| files::write_line(writer, row))
+    })?)
+}

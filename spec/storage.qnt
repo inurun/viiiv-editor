@@ -217,6 +217,7 @@ module storage {
     { ...c, ext: values.fold(rest, (acc, v) => acc.put(key, v)) }
   }
 
+  // mine でない編集は、ほかの人の編集。自動処理は人の値を上書きせず Undo も妨げないので、ここでは扱わない
   // scope は Undo が衝突を調べる範囲、touched は実際に触れた欄
   pure def edit(x: State, ops: List[Op], change: Change, scope: Set[Key], touched: Set[Key],
                 rowExt: Set[(str, int)], committed: Content, mine: bool): State = {

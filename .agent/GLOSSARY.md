@@ -13,9 +13,9 @@
 | **Project**            | 設定・Plugin・Script をまとめた 1 フォルダ                  |
 | **Script**             | 1 本の台本（`scripts/<台本>/`）                        |
 | **Line** / **Section** | Script を構成するフラットな行。台詞行（`line`）と区切り行（`section`） |
-| **Journal**            | JSONL へ反映する前の、Commit 済み Op のログ                 |
-| **Pack**               | 重い Persisted を追記するファイル（`<名前空間>.pack`）          |
-| **Index**              | Host がメモリ上に持つ、行 ID の索引。いつでも再構築できる              |
+| **Journal**            | JSONL へ反映する前の Commit 済み Op と、再送に返す結果のログ      |
+| **Pack**               | 重い Persisted を追記するファイル（`<名前空間>.pack.<世代>`）      |
+| **Index**              | Host がメモリ上に持つ、行の並びと行 ID の索引。いつでも再構築できる      |
 
 
 ## データ・状態

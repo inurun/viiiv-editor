@@ -1,0 +1,47 @@
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::model::RowId;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    Corrupt { path: PathBuf, reason: String },
+    InUse(PathBuf),
+    InvalidNamespace(String),
+    MissingRow(RowId),
+    NothingToCommit,
+}
+
+impl Error {
+    pub(crate) fn corrupt(path: &Path, reason: impl fmt::Display) -> Self {
+        Self::Corrupt {
+            path: path.to_owned(),
+            reason: reason.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::Corrupt { path, reason } => write!(f, "{}: {reason}", path.display()),
+            Self::InUse(path) => write!(f, "{}: in use by another process", path.display()),
+            Self::InvalidNamespace(name) => write!(f, "invalid namespace: {name:?}"),
+            Self::MissingRow(id) => write!(f, "row {id} does not exist"),
+            Self::NothingToCommit => f.write_str("nothing to commit"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}

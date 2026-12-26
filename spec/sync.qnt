@@ -17,6 +17,8 @@ module sync {
   type Kind = SetField | DeleteRow | RunEffect | Fetch
   type Request = {
     kind: Kind, seq: int, field: str, value: int,
+    // ここまでの要求は、すべて応答を受け取った
+    settled: int,
     baseVer: int,
     // 検査専用。利用者が操作したときに見えていた版
     shownVer: int,
@@ -36,6 +38,7 @@ module sync {
     ver: int,
     fields: str -> Field,
     results: (str, int) -> Result,
+    settled: str -> int,
     sentVer: str -> int,
     restartVer: int,
   }
@@ -86,7 +89,7 @@ module sync {
     { ...x, host: { ...x.host, sentVer: x.host.sentVer.put(c, x.host.ver) } }
   pure def valuesOf(h: Host, names: Set[str]): str -> Versioned =
     names.mapBy(f => { value: h.fields.get(f).value, ver: h.fields.get(f).ver })
-  pure val FETCH: Request = { kind: Fetch, seq: 0, field: "", value: 0, baseVer: 0, shownVer: 0 }
+  pure val FETCH: Request = { kind: Fetch, seq: 0, field: "", value: 0, settled: 0, baseVer: 0, shownVer: 0 }
 
   // ---------- Host ----------
 
@@ -151,15 +154,25 @@ module sync {
     }
   }
 
+  // 応答を受け取り終えた要求の結果は、再送されないので捨てる
+  pure def remember(x: State, c: str, r: Request, result: Result): State = {
+    pure val settled = if (r.settled > x.host.settled.get(c)) r.settled else x.host.settled.get(c)
+    pure val results = x.host.results.put((c, r.seq), result)
+    pure val kept = results.keys().filter(k => k._1 != c or k._2 > settled)
+    { ...x, host: { ...x.host,
+      settled: x.host.settled.put(c, settled), results: kept.mapBy(k => results.get(k)) } }
+  }
+
   // live は今の接続から届いた要求か。切れた接続から遅れて届いた要求には応答できない
   pure def handle(x: State, c: str, r: Request, live: bool): State = {
     pure val id = (c, r.seq)
     if (r.kind == Fetch) { if (live) sendSnapshot(x, c) else x }
+    else if (r.seq <= x.host.settled.get(c)) x
     else if (x.host.results.keys().contains(id)) reply(x, c, r.seq, x.host.results.get(id), live)
     else {
       pure val ok = accepts(x.host, r)
       pure val result = { ok: ok, ver: if (ok and r.kind != RunEffect) x.host.ver + 1 else 0 }
-      pure val y = { ...x, host: { ...x.host, results: x.host.results.put(id, result) } }
+      pure val y = remember(x, c, r, result)
       if (not(ok)) reply(auditRejected(y, c, r), c, r.seq, result, live)
       else {
         pure val count = if (x.timesApplied.keys().contains(id)) x.timesApplied.get(id) else 0
@@ -263,7 +276,8 @@ module sync {
   }
   pure def request(x: State, c: str, r: Request): State = {
     pure val client = x.client.get(c)
-    pure val numbered = { ...r, seq: client.seq + 1 }
+    pure val settled = if (client.pending == List()) client.seq else client.pending.head().seq - 1
+    pure val numbered = { ...r, seq: client.seq + 1, settled: settled }
     sendUp(setClient(x, c, { ...client,
       seq: numbered.seq, pending: client.pending.append(numbered), heardVer: -1 }), c, numbered)
   }
@@ -271,7 +285,7 @@ module sync {
     | Editing(e) => {
         pure val slot = x.client.get(c).slot.put(fieldName, Editing({ ...e, sent: true }))
         request(setClient(x, c, { ...x.client.get(c), slot: slot }), c,
-          { kind: SetField, seq: 0, field: fieldName, value: e.value, baseVer: e.baseVer, shownVer: e.baseVer })
+          { kind: SetField, seq: 0, field: fieldName, value: e.value, settled: 0, baseVer: e.baseVer, shownVer: e.baseVer })
       }
     | Empty => x
     | Rejected(_) => x
@@ -305,7 +319,7 @@ module sync {
     val initial = Map("text" -> 0, "expression" -> 0, "row" -> 1)
     become({
       host: {
-        ver: 0, restartVer: 0, results: Map(), sentVer: CLIENTS.mapBy(_ => 0),
+        ver: 0, restartVer: 0, results: Map(), settled: CLIENTS.mapBy(_ => 0), sentVer: CLIENTS.mapBy(_ => 0),
         fields: FIELDS.mapBy(f => { value: initial.get(f), ver: 0, humanVer: 0, auto: f == "expression" }) },
       client: CLIENTS.mapBy(c => {
         val view = if (c == "pc") FIELDS else mobileView
@@ -353,10 +367,10 @@ module sync {
     become(setClient(s, c, { ...client(c),
       slot: client(c).slot.put(fieldName, Empty), unsettled: client(c).unsettled.put(fieldName, Set()) }), "discard") }
   action runEffect(c: str): bool = all {
-    isIdle(c), become(request(s, c, { kind: RunEffect, seq: 0, field: "text", value: 0,
+    isIdle(c), become(request(s, c, { kind: RunEffect, seq: 0, field: "text", value: 0, settled: 0,
       baseVer: client(c).ver, shownVer: client(c).ver }), "runEffect") }
   action deleteRow(c: str): bool = all {
-    isIdle(c), become(request(s, c, { kind: DeleteRow, seq: 0, field: "row", value: 0,
+    isIdle(c), become(request(s, c, { kind: DeleteRow, seq: 0, field: "row", value: 0, settled: 0,
       baseVer: client(c).ver, shownVer: client(c).ver }), "deleteRow") }
 
   action hostReceive(c: str): bool = all {

@@ -1,1 +1,24 @@
+mod cells;
+mod error;
+mod files;
+mod history;
+mod host;
+mod journal;
+mod message;
+mod model;
+mod replica;
+mod rows;
+mod script;
 
+pub use error::{Error, Result};
+pub use files::Durability;
+pub use host::{AutoWrite, Connection, Host, Received};
+pub use journal::Outcome;
+pub use message::{Body, ClientMessage, HostMessage, Request};
+pub use model::{
+    ClientId, Edit, Ext, ExtValue, Field, FieldEdit, Key, Kind, Namespace, NewRow, Op, Row, RowId,
+    Ver,
+};
+pub use replica::{Replica, Slot};
+pub use rows::Rows;
+pub use script::{Commit, Script};
