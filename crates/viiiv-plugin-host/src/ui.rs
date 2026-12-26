@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
 
+const MAX_NODES: usize = 1_000;
+const MAX_DEPTH: usize = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Direction {
@@ -53,11 +56,13 @@ pub struct UiNode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Flaw {
+    Size,
     Duplicate,
     Root,
     Orphan,
     LeafParent,
     Cycle,
+    Depth,
     Slot,
     Range,
     Length,
@@ -88,6 +93,9 @@ impl TryFrom<Vec<UiNode>> for UiTree {
 }
 
 fn find_flaw(nodes: &[UiNode]) -> Option<(Flaw, &str)> {
+    if let Some(extra) = nodes.get(MAX_NODES) {
+        return Some((Flaw::Size, &extra.id));
+    }
     let mut by_id = HashMap::new();
     let mut slots = HashSet::new();
     for node in nodes {
@@ -142,16 +150,21 @@ fn find_flaw(nodes: &[UiNode]) -> Option<(Flaw, &str)> {
         return Some((Flaw::Root, roots.get(1).unwrap_or(&"missing")));
     };
 
-    let mut reached = HashSet::from([root]);
+    let mut depths = HashMap::from([(root, 1)]);
     let mut pending = vec![root];
     while let Some(id) = pending.pop() {
+        let depth = depths[id] + 1;
         for child in children.remove(id).unwrap_or_default() {
-            reached.insert(child);
+            depths.insert(child, depth);
             pending.push(child);
         }
     }
-    let unreached = nodes.iter().find(|node| !reached.contains(&*node.id))?;
-    Some((Flaw::Cycle, &unreached.id))
+    let find = |flaw, is_flawed: &dyn Fn(Option<&usize>) -> bool| {
+        let node = nodes.iter().find(|node| is_flawed(depths.get(&*node.id)))?;
+        Some((flaw, node.id.as_str()))
+    };
+    find(Flaw::Cycle, &|depth| depth.is_none())
+        .or_else(|| find(Flaw::Depth, &|depth| depth.is_some_and(|d| *d > MAX_DEPTH)))
 }
 
 impl From<api::UiNode> for UiNode {
@@ -211,6 +224,20 @@ mod tests {
             let flaw = find_flaw(&case.nodes).map(|(flaw, _)| flaw);
             assert_eq!(flaw, case.flaw, "{}", case.name);
         }
+    }
+
+    #[test]
+    fn rejects_too_many_nodes() {
+        let node = |index: usize| UiNode {
+            id: index.to_string(),
+            parent: (index > 0).then(|| "0".to_owned()),
+            kind: UiKind::Stack {
+                direction: Direction::Row,
+            },
+        };
+        let nodes: Vec<_> = (0..=MAX_NODES).map(node).collect();
+        assert_eq!(find_flaw(&nodes[..MAX_NODES]), None);
+        assert_eq!(find_flaw(&nodes), Some((Flaw::Size, "1000")));
     }
 
     #[test]

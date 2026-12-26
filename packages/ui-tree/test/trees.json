@@ -146,5 +146,50 @@
         "max": 1.0
       }
     ]
+  },
+  {
+    "name": "deepest allowed",
+    "flaw": null,
+    "nodes": [
+      { "id": "0", "parent": null, "kind": "stack", "direction": "row" },
+      { "id": "1", "parent": "0", "kind": "stack", "direction": "row" },
+      { "id": "2", "parent": "1", "kind": "stack", "direction": "row" },
+      { "id": "3", "parent": "2", "kind": "stack", "direction": "row" },
+      { "id": "4", "parent": "3", "kind": "stack", "direction": "row" },
+      { "id": "5", "parent": "4", "kind": "stack", "direction": "row" },
+      { "id": "6", "parent": "5", "kind": "stack", "direction": "row" },
+      { "id": "7", "parent": "6", "kind": "stack", "direction": "row" },
+      { "id": "8", "parent": "7", "kind": "stack", "direction": "row" },
+      { "id": "9", "parent": "8", "kind": "stack", "direction": "row" },
+      { "id": "10", "parent": "9", "kind": "stack", "direction": "row" },
+      { "id": "11", "parent": "10", "kind": "stack", "direction": "row" },
+      { "id": "12", "parent": "11", "kind": "stack", "direction": "row" },
+      { "id": "13", "parent": "12", "kind": "stack", "direction": "row" },
+      { "id": "14", "parent": "13", "kind": "stack", "direction": "row" },
+      { "id": "15", "parent": "14", "kind": "stack", "direction": "row" }
+    ]
+  },
+  {
+    "name": "too deep",
+    "flaw": "depth",
+    "nodes": [
+      { "id": "0", "parent": null, "kind": "stack", "direction": "row" },
+      { "id": "1", "parent": "0", "kind": "stack", "direction": "row" },
+      { "id": "2", "parent": "1", "kind": "stack", "direction": "row" },
+      { "id": "3", "parent": "2", "kind": "stack", "direction": "row" },
+      { "id": "4", "parent": "3", "kind": "stack", "direction": "row" },
+      { "id": "5", "parent": "4", "kind": "stack", "direction": "row" },
+      { "id": "6", "parent": "5", "kind": "stack", "direction": "row" },
+      { "id": "7", "parent": "6", "kind": "stack", "direction": "row" },
+      { "id": "8", "parent": "7", "kind": "stack", "direction": "row" },
+      { "id": "9", "parent": "8", "kind": "stack", "direction": "row" },
+      { "id": "10", "parent": "9", "kind": "stack", "direction": "row" },
+      { "id": "11", "parent": "10", "kind": "stack", "direction": "row" },
+      { "id": "12", "parent": "11", "kind": "stack", "direction": "row" },
+      { "id": "13", "parent": "12", "kind": "stack", "direction": "row" },
+      { "id": "14", "parent": "13", "kind": "stack", "direction": "row" },
+      { "id": "15", "parent": "14", "kind": "stack", "direction": "row" },
+      { "id": "16", "parent": "15", "kind": "stack", "direction": "row" }
+    ]
   }
 ]

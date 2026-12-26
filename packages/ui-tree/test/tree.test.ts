@@ -37,6 +37,13 @@ test("agrees with the Host on every shared tree", () => {
   }
 });
 
+test("rejects too many nodes", () => {
+  const nodes = [stack("root", null)];
+  while (nodes.length < 1_000) nodes.push(text(`${nodes.length}`, "root"));
+  buildTree(nodes);
+  assert.throws(() => buildTree([...nodes, text("extra", "root")]), { flaw: "size" });
+});
+
 test("an empty line has no bars", () => {
   assert.equal(buildTree(accentTree({ id: 1, text: "" })).ui, "declarative");
 });

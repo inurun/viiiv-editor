@@ -1,3 +1,6 @@
+const MAX_NODES = 1_000;
+const MAX_DEPTH = 16;
+
 type Range = { min: number; max: number };
 
 export type UiNode = { id: string; parent: string | null } & (
@@ -20,7 +23,17 @@ export type UiTree = {
   ui: "declarative" | "custom";
 };
 
-type Flaw = "duplicate" | "root" | "orphan" | "leaf-parent" | "cycle" | "slot" | "range" | "length";
+type Flaw =
+  | "size"
+  | "depth"
+  | "duplicate"
+  | "root"
+  | "orphan"
+  | "leaf-parent"
+  | "cycle"
+  | "slot"
+  | "range"
+  | "length";
 
 export class UiTreeError extends Error {
   readonly flaw: Flaw;
@@ -32,6 +45,9 @@ export class UiTreeError extends Error {
 }
 
 export function buildTree(nodes: readonly UiNode[]): UiTree {
+  const extraNode = nodes[MAX_NODES];
+  if (extraNode) throw new UiTreeError("size", extraNode.id);
+
   const byId = new Map<string, UiNode>();
   const slots = new Set<string>();
   for (const node of nodes) {
@@ -66,12 +82,14 @@ export function buildTree(nodes: readonly UiNode[]): UiTree {
   const [root, extra] = roots;
   if (!root || extra) throw new UiTreeError("root", extra?.id ?? "missing");
 
-  const reached = new Set([root.id]);
-  for (const id of reached) {
-    for (const child of children.get(id) ?? []) reached.add(child.id);
+  const depths = new Map([[root.id, 1]]);
+  for (const [id, depth] of depths) {
+    for (const child of children.get(id) ?? []) depths.set(child.id, depth + 1);
   }
-  const unreached = nodes.find((node) => !reached.has(node.id));
+  const unreached = nodes.find((node) => !depths.has(node.id));
   if (unreached) throw new UiTreeError("cycle", unreached.id);
+  const deep = nodes.find((node) => (depths.get(node.id) ?? 0) > MAX_DEPTH);
+  if (deep) throw new UiTreeError("depth", deep.id);
 
   const ui = nodes.some((node) => node.kind === "canvas") ? "custom" : "declarative";
   return { root, children, ui };
