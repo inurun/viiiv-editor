@@ -3,11 +3,12 @@
   "private": true,
   "license": "MIT OR Apache-2.0",
   "scripts": {
-    "lint": "oxlint --deny-warnings apps",
-    "format": "oxfmt apps",
-    "format:check": "oxfmt --check apps",
+    "lint": "oxlint --deny-warnings apps packages",
+    "format": "oxfmt apps packages",
+    "format:check": "oxfmt --check apps packages",
     "typecheck": "pnpm -r typecheck",
-    "build": "pnpm -r build"
+    "build": "pnpm -r build",
+    "test": "pnpm -r test"
   },
   "devDependencies": {
     "oxfmt": "0.84.0",

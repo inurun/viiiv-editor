@@ -42,6 +42,7 @@ jobs:
               - ".github/workflows/**"
             web:
               - "apps/**"
+              - "packages/**"
               - "package.json"
               - "pnpm-*.yaml"
               - ".oxlintrc.json"
@@ -116,6 +117,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
+      - run: pnpm test
       - run: pnpm build
       - run: pnpm --filter @viiiv/mobile exec expo config --type public
       - run: pnpm --filter @viiiv/mobile exec expo export --platform ios --platform android

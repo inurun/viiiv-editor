@@ -1,0 +1,124 @@
+import { barAt, paint, valueAt, type Slots, type UiNode, type UiTree } from "@viiiv/ui-tree";
+import { useEffect, useRef, type PointerEvent } from "react";
+
+import { useSlot } from "./useSlot";
+
+type Props<Kind extends UiNode["kind"]> = {
+  node: Extract<UiNode, { kind: Kind }>;
+  slots: Slots;
+};
+
+export function TreeView({
+  tree,
+  node = tree.root,
+  slots,
+  act,
+}: {
+  tree: UiTree;
+  node?: UiNode;
+  slots: Slots;
+  act: (action: string) => void;
+}) {
+  switch (node.kind) {
+    case "stack":
+      return (
+        <div className={`stack ${node.direction}`}>
+          {tree.children.get(node.id)?.map((child) => (
+            <TreeView act={act} key={child.id} node={child} slots={slots} tree={tree} />
+          ))}
+        </div>
+      );
+    case "text":
+      return <p>{node.text}</p>;
+    case "button":
+      return (
+        <button onClick={() => act(node.action)} type="button">
+          {node.label}
+        </button>
+      );
+    case "slider":
+      return <Slider node={node} slots={slots} />;
+    case "canvas":
+      return <Bars node={node} slots={slots} />;
+  }
+}
+
+function Slider({ node, slots }: Props<"slider">) {
+  const slot = useSlot(slots, node.slot);
+  const commit = () => void slots.commit(node.slot);
+  return (
+    <label>
+      <input
+        max={node.max}
+        min={node.min}
+        onBlur={commit}
+        onChange={(event) => slots.input(node.slot, Number(event.target.value))}
+        onKeyUp={commit}
+        onPointerUp={commit}
+        step="0.01"
+        type="range"
+        value={(slot?.value as number | undefined) ?? node.value}
+      />
+      <Rejection slots={slots} slotKey={node.slot} />
+    </label>
+  );
+}
+
+const WIDTH = 640;
+const HEIGHT = 160;
+
+function Bars({ node, slots }: Props<"canvas">) {
+  const slot = useSlot(slots, node.slot);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const values = (slot?.value as number[] | undefined) ?? node.values;
+
+  useEffect(() => {
+    const context = canvas.current?.getContext("2d");
+    if (!context) return;
+    const width = WIDTH / values.length;
+    context.clearRect(0, 0, WIDTH, HEIGHT);
+    context.fillStyle = slot?.state === "rejected" ? "crimson" : "steelblue";
+    values.forEach((value, at) => {
+      const height = ((value - node.min) / (node.max - node.min)) * (HEIGHT - 16);
+      context.fillRect(at * width + 1, HEIGHT - 16 - height, width - 2, height);
+    });
+    context.fillStyle = "gray";
+    node.labels.forEach((label, at) => context.fillText(label, at * width + 2, HEIGHT - 4));
+  }, [values, slot?.state, node]);
+
+  function drag(event: PointerEvent<HTMLCanvasElement>) {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    const current = (slots.get(node.slot)?.value as number[] | undefined) ?? node.values;
+    const at = barAt(event.clientX - box.left, box.width, current.length);
+    const fraction = 1 - (event.clientY - box.top) / (box.height * (1 - 16 / HEIGHT));
+    slots.input(node.slot, paint(current, at, valueAt(fraction, node.min, node.max)));
+  }
+
+  return (
+    <div>
+      <canvas
+        height={HEIGHT}
+        onLostPointerCapture={() => slots.commit(node.slot)}
+        onPointerDown={(event) => {
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag(event);
+        }}
+        onPointerMove={drag}
+        ref={canvas}
+        width={WIDTH}
+      />
+      <Rejection slots={slots} slotKey={node.slot} />
+    </div>
+  );
+}
+
+function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string }) {
+  const slot = useSlot(slots, slotKey);
+  if (slot?.state !== "rejected") return null;
+  return (
+    <button onClick={() => slots.discard(slotKey)} type="button">
+      {slot.reason}（破棄）
+    </button>
+  );
+}

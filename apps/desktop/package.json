@@ -11,6 +11,8 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@tauri-apps/api": "~2.13.0",
+    "@viiiv/ui-tree": "workspace:*",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

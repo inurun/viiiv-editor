@@ -4,6 +4,7 @@
 | --- | --- |
 | [`apps/desktop/`](apps/desktop/) | Tauri and React client |
 | [`apps/mobile/`](apps/mobile/) | Expo client |
+| [`packages/ui-tree/`](packages/ui-tree/) | UI tree and slots shared by the clients |
 | [`crates/`](crates/) | Rust workspace |
 | [`spec/`](spec/README.md) | Quint models of storage and sync |
 | [`docs/use-cases.md`](docs/use-cases.md) | Use cases that test the design |

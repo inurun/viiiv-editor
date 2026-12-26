@@ -4,8 +4,55 @@
 }
 
 body {
-  display: grid;
-  place-items: center;
-  min-height: 100vh;
   margin: 0;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.rows {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.row {
+  display: flex;
+  height: 32px;
+  align-items: center;
+  gap: 8px;
+}
+
+.row input {
+  flex: 1;
+}
+
+.row.section input {
+  font-weight: bold;
+}
+
+.row.selected {
+  background: color-mix(in srgb, steelblue 25%, transparent);
+}
+
+.matches {
+  max-height: 120px;
+  margin: 0;
+  overflow-y: auto;
+}
+
+.stack {
+  display: flex;
+  gap: 8px;
+}
+
+.stack.column {
+  flex-direction: column;
+}
+
+canvas {
+  max-width: 100%;
+  touch-action: none;
 }
