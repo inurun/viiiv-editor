@@ -62,18 +62,44 @@ fn a_plugin_that_cannot_be_trusted_is_not_installed() {
     for flaw in ["claims-built-in", "shell"] {
         assert!(matches!(inspect(flaw), Err(Error::InvalidManifest(_))));
     }
+}
 
-    let importing = f.dir.path().join("importing.wasm");
-    let component = br#"(component (import "read-file" (func)))"#;
-    fs::write(&importing, component).unwrap();
-    let error = f.runtime.inspect(&importing, Tier::ThirdParty);
-    assert!(matches!(error, Err(Error::InvalidComponent(_))));
+#[test]
+fn an_import_is_the_only_reason_to_refuse_an_otherwise_valid_plugin() {
+    let f = Fixture::new();
+    let inspect = |definitions| {
+        let wasm = f.extended(definitions);
+        f.runtime.inspect(&wasm, Tier::ThirdParty)
+    };
+    assert!(inspect("").is_ok());
+    let Err(Error::InvalidComponent(reason)) = inspect(r#"(import "read-file" (func))"#) else {
+        panic!("an import was accepted");
+    };
+    assert!(reason.contains("read-file"), "{reason}");
+}
+
+#[test]
+fn a_plugin_cannot_multiply_instances_tables_or_memories() {
+    let f = Fixture::new();
+    let inspect = |module: &str, count| {
+        let instance = "(core instance (instantiate $extra))".repeat(count);
+        let wasm = f.extended(&format!("(core module $extra {module}) {instance}"));
+        f.runtime.inspect(&wasm, Tier::ThirdParty)
+    };
+    assert!(inspect("", 1).is_ok());
+    for (module, count) in [("", 8), ("(table 0 funcref)", 4), ("(memory 0)", 1)] {
+        let result = inspect(module, count);
+        assert!(
+            matches!(result, Err(Error::Failed(Failure::OutOfMemory))),
+            "{module}: {result:?}"
+        );
+    }
 }
 
 #[test]
 fn a_reply_is_taken_entirely_or_not_at_all() {
     let f = Fixture::new();
-    for flaw in ["undeclared", "bad-json"] {
+    for flaw in ["undeclared", "bad-json", "many-writes", "many-reads"] {
         assert!(matches!(update(&f, flaw), Err(Error::InvalidRequest(_))));
     }
     assert!(matches!(update(&f, "none"), Err(Error::Unapproved(_))));
@@ -82,7 +108,9 @@ fn a_reply_is_taken_entirely_or_not_at_all() {
 #[test]
 fn an_approved_command_runs_only_as_declared() {
     let f = Fixture::new();
-    fs::write(f.dir.path().join("voice.rs"), "").unwrap();
+    let artifacts = f.dir.path().join("artifacts/com.example.hostile");
+    fs::create_dir_all(&artifacts).unwrap();
+    fs::write(artifacts.join("voice.rs"), "").unwrap();
     let run = |flaw: &str| {
         let installed = f.runtime.inspect(&f.hostile(flaw), Tier::ThirdParty);
         let installed = installed.unwrap();
@@ -91,7 +119,7 @@ fn an_approved_command_runs_only_as_declared() {
         let answer = plugin.update(&f.script, run_event()).unwrap();
         answer.recv().unwrap()
     };
-    for flaw in ["escape", "bad-choice"] {
+    for flaw in ["escape", "persisted", "bad-choice", "many-jobs"] {
         assert!(matches!(run(flaw), Err(Error::InvalidRequest(_))));
     }
     let reply = run("none").unwrap();
@@ -197,9 +225,66 @@ fn damaged_code_is_compiled_again() {
     assert!(matches!(error, Err(Error::InvalidComponent(_))));
 }
 
+#[test]
+fn a_stored_manifest_that_breaks_the_rules_is_asked_for_again() {
+    let f = Fixture::new();
+    let wasm = f.hostile("none");
+    let inspect = || f.runtime.inspect(&wasm, Tier::ThirdParty).unwrap();
+    let original = inspect().manifest().clone();
+    let stored = cached(&f, "json");
+    let json = fs::read_to_string(&stored).unwrap();
+    fs::write(&stored, json.replace("rustc", "cmd.exe.")).unwrap();
+    assert_eq!(*inspect().manifest(), original);
+}
+
+#[test]
+fn a_cache_that_cannot_be_written_does_not_stop_plugins() {
+    let f = Fixture::new();
+    let cache = f.dir.path().join("cache");
+    fs::remove_dir_all(&cache).unwrap();
+    fs::write(&cache, "").unwrap();
+    let plugin = f.load(&f.plain_speaker(), Tier::BuiltIn);
+    let tree = plugin.render(&f.script, FIRST).unwrap().recv().unwrap();
+    assert!(tree.is_ok());
+}
+
+#[test]
+fn calls_beyond_the_queue_are_turned_away_before_rows_are_read() {
+    let f = Fixture::new();
+    let plugin = f.load_hostile("loop");
+    let answers: Vec<_> = (0..64).map(|_| plugin.render(&f.script, FIRST)).collect();
+    let missing = RowId(u64::MAX);
+    assert!(matches!(
+        plugin.render(&f.script, missing),
+        Err(Error::Busy)
+    ));
+    for answer in answers {
+        assert!(answer.unwrap().recv().unwrap().is_err());
+    }
+    assert!(matches!(
+        plugin.render(&f.script, missing),
+        Err(Error::Core(_))
+    ));
+}
+
+#[test]
+fn rows_too_large_for_a_plugin_are_not_copied() {
+    let mut f = Fixture::new();
+    let plugin = f.load_hostile("none");
+    f.set_ext("hostile", &format!("\"{}\"", "x".repeat(4 << 20)));
+    let answer = plugin.render(&f.script, FIRST);
+    assert!(matches!(answer, Err(Error::InputTooLarge)));
+    let answer = plugin.render(&f.script, RowId(2)).unwrap();
+    assert!(answer.recv().unwrap().is_ok());
+}
+
 fn cached_code(f: &Fixture) -> PathBuf {
+    cached(f, "cwasm")
+}
+
+fn cached(f: &Fixture, extension: &str) -> PathBuf {
     let entries = fs::read_dir(f.dir.path().join("cache")).unwrap();
     let mut paths = entries.map(|entry| entry.unwrap().path());
-    let is_code = |path: &PathBuf| path.extension().is_some_and(|e| e == "cwasm");
-    paths.find(is_code).unwrap()
+    let is_wanted = |path: &PathBuf| path.extension().is_some_and(|e| e == extension);
+    paths.find(is_wanted).unwrap()
 }

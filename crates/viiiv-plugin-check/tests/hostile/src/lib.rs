@@ -32,7 +32,7 @@ impl Guest for Hostile {
                         Argument::Choice(vec!["crate-name".into(), "file-names".into()]),
                         Argument::Path,
                     ],
-                    folder: Folder::Project,
+                    folder: Folder::Artifacts,
                 }),
             ],
         };
@@ -43,7 +43,7 @@ impl Guest for Hostile {
                 name: "shell".into(),
                 program: "sh".into(),
                 args: Vec::new(),
-                folder: Folder::Project,
+                folder: Folder::Artifacts,
             })),
             _ => {}
         }
@@ -69,6 +69,9 @@ impl Guest for Hostile {
                 }
             }
             "huge" => nodes.push(text("huge", "root", "x".repeat(5 << 20))),
+            "crowd" => {
+                nodes.extend((0..1_000).map(|n| text(&n.to_string(), "root", String::new())));
+            }
             "orphan" => nodes.push(text("orphan", "missing", String::new())),
             "cycle" => {
                 nodes.push(node("a", Some("b"), UiKind::Stack(Direction::Row)));
@@ -119,6 +122,20 @@ impl Guest for Hostile {
         };
         let bad = match flaw() {
             "undeclared" => job("other", &[]),
+            "many-writes" => return Ok((0..1_001).map(|_| write(row, None)).collect()),
+            "many-reads" => {
+                let range = RowRange {
+                    around: row,
+                    before: 0,
+                    after: 500,
+                };
+                return Ok(vec![Request::ReadRows(range); 2]);
+            }
+            "many-jobs" => {
+                let values = ["crate-name", "voice.rs"];
+                return Ok((0..17).map(|_| job("crate-name", &values)).collect());
+            }
+            "persisted" => job("crate-name", &["crate-name", "../../script/script.jsonl"]),
             "escape" => job("crate-name", &["crate-name", "../secret.rs"]),
             "bad-choice" => job("crate-name", &["sysroot", "voice.rs"]),
             "missing-row" => write(u64::MAX, None),

@@ -11,5 +11,9 @@ viiiv-core = { path = "../viiiv-core" }
 viiiv-plugin-host = { path = "../viiiv-plugin-host" }
 wit-component = "0.254"
 
+[dev-dependencies]
+wasmprinter = "0.254"
+wat = "~1.254"
+
 [lints]
 workspace = true

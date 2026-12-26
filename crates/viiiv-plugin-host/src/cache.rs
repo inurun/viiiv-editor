@@ -23,7 +23,7 @@ impl WasmHash {
     }
 }
 
-/// Holds only what can be rebuilt from the Wasm files. Entries of another wasmtime version are never found.
+/// Holds only what can be rebuilt from the Wasm files, so callers may ignore a failed store. Entries of another wasmtime version are never found.
 pub(crate) struct Cache {
     dir: PathBuf,
     compatibility: u64,
@@ -87,6 +87,9 @@ fn replace(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let temporary = path.with_added_extension(format!("{}-{count}.tmp", std::process::id()));
-    fs::write(&temporary, parts.concat())?;
-    fs::rename(temporary, path)
+    let result = fs::write(&temporary, parts.concat()).and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }

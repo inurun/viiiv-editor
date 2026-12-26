@@ -7,21 +7,29 @@ use viiiv_core::Namespace;
 
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
+use crate::job::is_portable_name;
 
-const SHELLS: [&str; 14] = [
+const SHELLS: [&str; 21] = [
     "ash",
     "bash",
     "busybox",
     "cmd",
     "csh",
     "dash",
+    "elvish",
     "env",
     "fish",
     "ksh",
+    "mksh",
     "nu",
     "powershell",
+    "powershell_ise",
     "pwsh",
     "sh",
+    "tcsh",
+    "toybox",
+    "wsl",
+    "xonsh",
     "zsh",
 ];
 
@@ -48,7 +56,11 @@ impl TryFrom<String> for PluginId {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         };
-        if id.len() <= Self::MAX_BYTES && id.contains('.') && id.split('.').all(is_part) {
+        let is_valid = id.len() <= Self::MAX_BYTES
+            && id.contains('.')
+            && id.split('.').all(is_part)
+            && is_portable_name(&id);
+        if is_valid {
             Ok(Self(id))
         } else {
             Err(Error::InvalidManifest(format!("id {id:?}")))
@@ -74,7 +86,7 @@ pub enum Tier {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Folder {
-    Project,
+    Artifacts,
     PluginData,
 }
 
@@ -126,6 +138,7 @@ impl fmt::Display for Capability {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Unchecked")]
 pub struct Manifest {
     pub id: PluginId,
     pub version: Version,
@@ -134,26 +147,54 @@ pub struct Manifest {
     pub capabilities: BTreeSet<Capability>,
 }
 
+/// The only way to a `Manifest`, so a cached one passes the same checks as a new one.
+#[derive(Deserialize)]
+struct Unchecked {
+    id: PluginId,
+    version: Version,
+    tier: Tier,
+    namespace: Namespace,
+    capabilities: BTreeSet<Capability>,
+}
+
+impl TryFrom<Unchecked> for Manifest {
+    type Error = Error;
+
+    fn try_from(manifest: Unchecked) -> Result<Self> {
+        let Unchecked {
+            id,
+            version,
+            tier,
+            namespace,
+            capabilities,
+        } = manifest;
+        let mut names = HashSet::new();
+        for Command { name, program, .. } in capabilities.iter().filter_map(Capability::command) {
+            if !is_bare_name(name) || !names.insert(name) {
+                return Err(Error::InvalidManifest(format!("command name {name:?}")));
+            }
+            if !is_bare_name(program) || is_shell(program) {
+                return Err(Error::InvalidManifest(format!("program {program:?}")));
+            }
+        }
+        Ok(Self {
+            id,
+            version,
+            tier,
+            namespace,
+            capabilities,
+        })
+    }
+}
+
 impl TryFrom<api::Manifest> for Manifest {
     type Error = Error;
 
     fn try_from(manifest: api::Manifest) -> Result<Self> {
         let version = Version::parse(&manifest.version)
             .map_err(|error| Error::InvalidManifest(format!("version: {error}")))?;
-        let capabilities: BTreeSet<_> = manifest
-            .capabilities
-            .into_iter()
-            .map(Capability::try_from)
-            .collect::<Result<_>>()?;
-        let mut names = HashSet::new();
-        let mut commands = capabilities.iter().filter_map(Capability::command);
-        if let Some(command) = commands.find(|command| !names.insert(&command.name)) {
-            return Err(Error::InvalidManifest(format!(
-                "command {:?} is declared twice",
-                command.name
-            )));
-        }
-        Ok(Self {
+        let capabilities = manifest.capabilities.into_iter().map(Capability::try_from);
+        Self::try_from(Unchecked {
             id: manifest.id.try_into()?,
             version,
             tier: match manifest.tier {
@@ -163,7 +204,7 @@ impl TryFrom<api::Manifest> for Manifest {
                 api::Tier::ThirdParty => Tier::ThirdParty,
             },
             namespace: namespace(manifest.namespace)?,
-            capabilities,
+            capabilities: capabilities.collect::<Result<_>>()?,
         })
     }
 }
@@ -172,30 +213,18 @@ impl TryFrom<api::Capability> for Capability {
     type Error = Error;
 
     fn try_from(capability: api::Capability) -> Result<Self> {
-        let api::Command {
-            name,
-            program,
-            args,
-            folder,
-        } = match capability {
-            api::Capability::ReadExt(ns) => return Ok(Self::ReadExt(namespace(ns)?)),
-            api::Capability::RunCommand(command) => command,
-        };
-        if !is_bare_name(&name) {
-            return Err(Error::InvalidManifest(format!("command name {name:?}")));
-        }
-        if !is_bare_name(&program) || is_shell(&program) {
-            return Err(Error::InvalidManifest(format!("program {program:?}")));
-        }
-        Ok(Self::RunCommand(Command {
-            name,
-            program,
-            args: args.into_iter().map(Argument::from).collect(),
-            folder: match folder {
-                api::Folder::Project => Folder::Project,
-                api::Folder::PluginData => Folder::PluginData,
-            },
-        }))
+        Ok(match capability {
+            api::Capability::ReadExt(ns) => Self::ReadExt(namespace(ns)?),
+            api::Capability::RunCommand(command) => Self::RunCommand(Command {
+                name: command.name,
+                program: command.program,
+                args: command.args.into_iter().map(Argument::from).collect(),
+                folder: match command.folder {
+                    api::Folder::Artifacts => Folder::Artifacts,
+                    api::Folder::PluginData => Folder::PluginData,
+                },
+            }),
+        })
     }
 }
 
@@ -213,8 +242,10 @@ fn namespace(name: String) -> Result<Namespace> {
     Namespace::try_from(name).map_err(|error| Error::InvalidManifest(error.to_string()))
 }
 
+/// Windows ignores dots at the end, which would hide the extension from `is_shell`.
 fn is_bare_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !name.ends_with('.')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
@@ -241,7 +272,7 @@ mod tests {
                 name: "run".into(),
                 program: program.into(),
                 args: Vec::new(),
-                folder: api::Folder::Project,
+                folder: api::Folder::Artifacts,
             })],
         }
     }
@@ -252,8 +283,31 @@ mod tests {
             assert!(Manifest::try_from(declared(program)).is_ok(), "{program}");
         }
         for program in [
-            "", ".", "..", "/bin/ls", "a/b", "a\\b", "C:x", "-x", "a b", "sh", "CMD.exe", "pwsh",
-            "tool.bat", "tool.CMD",
+            "",
+            ".",
+            "..",
+            "/bin/ls",
+            "a/b",
+            "a\\b",
+            "C:x",
+            "-x",
+            "a b",
+            "sh",
+            "CMD.exe",
+            "pwsh",
+            "tool.bat",
+            "tool.CMD",
+            "cmd.exe.",
+            "tool.bat.",
+            "tool.cmd..",
+            "ffmpeg.",
+            "tcsh",
+            "mksh",
+            "wsl.exe",
+            "powershell_ise",
+            "elvish",
+            "xonsh",
+            "toybox",
         ] {
             assert!(Manifest::try_from(declared(program)).is_err(), "{program}");
         }
@@ -261,10 +315,11 @@ mod tests {
 
     #[test]
     fn broken_fields_are_rejected() {
-        let broken: [fn(&mut api::Manifest); 7] = [
+        let broken: [fn(&mut api::Manifest); 8] = [
             |m| m.id = "test".into(),
             |m| m.id = "com..test".into(),
             |m| m.id = "com.example/../test".into(),
+            |m| m.id = "con.example".into(),
             |m| m.version = "1".into(),
             |m| m.namespace = "../script".into(),
             |m| {
@@ -283,6 +338,17 @@ mod tests {
             let mut manifest = declared("ffmpeg");
             break_it(&mut manifest);
             assert!(Manifest::try_from(manifest).is_err());
+        }
+    }
+
+    #[test]
+    fn a_stored_manifest_passes_the_same_checks() {
+        let manifest = Manifest::try_from(declared("ffmpeg")).unwrap();
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert_eq!(serde_json::from_str::<Manifest>(&json).unwrap(), manifest);
+        for program in ["sh", "cmd.exe.", "/bin/ls"] {
+            let json = json.replace("ffmpeg", program);
+            assert!(serde_json::from_str::<Manifest>(&json).is_err());
         }
     }
 }

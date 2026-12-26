@@ -39,7 +39,7 @@
 | 更新            | アプリ本体と Plugin は UI からアップデートできる                                        |
 | Plugin の実行    | Rust で書く Wasm（Component Model / WIT）。開発テンプレートと Conformance Test を提供する                  |
 | Plugin の隔離   | Plugin は何も import しない。行を受け取り、要求をデータで返し、Host が検査して実行する。失敗した Plugin だけを止める |
-| Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない） |
+| Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない）。Plugin が渡せるパスは Artifact などを置く Plugin 専用のフォルダの中だけで、Persisted は指せない |
 | 元に戻せない作用      | 人の操作だけで始め、自動でやり直さない                                                                    |
 | UI の責任        | Declarative UI は Core、Custom UI は Plugin が PC・モバイル両方の可用性を担保する                          |
 | UI の反応        | 楽観的 UI。拒否した値は黙って巻き戻さない                                                                 |

@@ -92,6 +92,16 @@ impl Fixture {
         path
     }
 
+    /// Adds definitions to a plugin that is valid without them.
+    pub fn extended(&self, definitions: &str) -> PathBuf {
+        let path = self.hostile("none");
+        let text = wasmprinter::print_file(&path).unwrap();
+        let body = text.trim_end().strip_suffix(')').unwrap();
+        let bytes = wat::parse_str(format!("{body}\n{definitions})")).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
     pub fn load(&self, wasm: &Path, source: Tier) -> Plugin {
         let installed = self.runtime.inspect(wasm, source).unwrap();
         self.load_approved(&installed, &BTreeSet::new())

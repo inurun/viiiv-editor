@@ -29,9 +29,12 @@ fn every_flaw_is_reported() {
         ("huge", "too much"),
         ("orphan", "Orphan"),
         ("cycle", "Cycle"),
+        ("crowd", "Size"),
         ("undeclared", "not declared"),
         ("bad-json", "invalid request"),
         ("missing-row", "does not exist"),
+        ("many-writes", "too many writes"),
+        ("many-reads", "too many rows"),
         ("all-rows", "too many rows"),
     ] {
         let report = check(&f.hostile(flaw), Tier::ThirdParty).unwrap();

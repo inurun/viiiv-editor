@@ -47,12 +47,14 @@ interface api {
   variant argument {
     literal(string),
     choice(list<string>),
-    /// A relative path that stays inside `folder`, with `/` as the separator.
+    /// A relative path that stays inside `folder`, with `/` as the separator and names that Windows accepts.
     path,
   }
 
   enum folder {
-    project,
+    /// The plugin's own folder in the project, for files that can be made again.
+    artifacts,
+    /// The plugin's own folder outside the project.
     plugin-data,
   }
 
@@ -77,6 +79,7 @@ interface api {
   }
 
   /// The parent is a `stack` in the same list; exactly one node has none. Siblings keep the order of the list.
+  /// A tree has at most 1,000 nodes and 16 levels.
   record ui-node {
     id: string,
     parent: option<string>,
@@ -166,7 +169,6 @@ interface api {
     value: option<json>,
   }
 
-  /// At most 1,000 rows.
   record row-range {
     around: row-id,
     before: u32,
@@ -188,5 +190,6 @@ interface api {
   render: func(row: row) -> list<ui-node>;
 
   /// The Host performs either all requests or none. An error is shown to the user.
+  /// One answer has at most 1,000 writes, 1,000 rows to read over all ranges, and 16 jobs.
   update: func(event: event) -> result<list<request>, string>;
 }

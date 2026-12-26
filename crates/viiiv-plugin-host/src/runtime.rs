@@ -85,7 +85,7 @@ impl Runtime {
                 let mut sandbox =
                     Sandbox::new(self.machine.clone(), &component).map_err(Error::Failed)?;
                 let manifest = Manifest::try_from(sandbox.describe()?)?;
-                self.cache.store_manifest(hash, &manifest)?;
+                let _ = self.cache.store_manifest(hash, &manifest);
                 manifest
             }
         };
@@ -134,7 +134,7 @@ impl Runtime {
             Some(component) => component,
             None => {
                 let component = Component::from_binary(engine, &wasm()?).map_err(invalid)?;
-                self.cache.store_component(hash, &component)?;
+                let _ = self.cache.store_component(hash, &component);
                 component
             }
         };

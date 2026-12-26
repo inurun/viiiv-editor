@@ -9,6 +9,9 @@ use crate::error::{Error, Failure, Result};
 use crate::runtime::Limits;
 
 const MAX_TABLE_ELEMENTS: usize = 100_000;
+const MAX_INSTANCES: usize = 8;
+const MAX_TABLES: usize = 4;
+const MAX_MEMORIES: usize = 1;
 
 pub(crate) struct Machine {
     pub(crate) engine: Engine,
@@ -58,6 +61,18 @@ impl ResourceLimiter for Usage {
         }
         self.admit(is_admitted)
     }
+
+    fn instances(&self) -> usize {
+        MAX_INSTANCES
+    }
+
+    fn tables(&self) -> usize {
+        MAX_TABLES
+    }
+
+    fn memories(&self) -> usize {
+        MAX_MEMORIES
+    }
 }
 
 /// One instance that can reach nothing but its own memory.
@@ -81,7 +96,14 @@ impl Sandbox {
         let mut store = Store::new(&machine.engine, usage);
         store.limiter(|usage| usage);
         store.set_hostcall_fuel(machine.limits.result_bytes);
-        let bindings = run(&machine, &mut store, |store| component.instantiate(store))?;
+        let bindings =
+            run(&machine, &mut store, |store| component.instantiate(store)).map_err(|failure| {
+                match failure {
+                    // Without a result yet, only the counts in `Usage` can be the reason.
+                    Failure::InvalidResult => Failure::OutOfMemory,
+                    failure => failure,
+                }
+            })?;
         Ok(Self {
             machine,
             store,

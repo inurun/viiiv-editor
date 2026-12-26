@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use viiiv_core::{RowId, Script};
 
@@ -21,7 +21,9 @@ type Call = Box<dyn FnOnce(&mut Instance) + Send>;
 /// After a failure every call fails until the plugin is loaded again.
 pub struct Plugin {
     access: Arc<Access>,
-    calls: SyncSender<Call>,
+    calls: Sender<Call>,
+    /// One more reference per waiting call.
+    waiting: Arc<()>,
 }
 
 impl Plugin {
@@ -30,7 +32,7 @@ impl Plugin {
         component: PluginPre<Usage>,
         access: Access,
     ) -> Result<Self> {
-        let (calls, waiting) = mpsc::sync_channel::<Call>(MAX_WAITING_CALLS);
+        let (calls, waiting) = mpsc::channel::<Call>();
         std::thread::Builder::new()
             .name(access.manifest.id.as_str().to_owned())
             .spawn(move || {
@@ -42,6 +44,7 @@ impl Plugin {
         Ok(Self {
             access: Arc::new(access),
             calls,
+            waiting: Arc::new(()),
         })
     }
 
@@ -50,21 +53,34 @@ impl Plugin {
     }
 
     pub fn render(&self, script: &Script, row: RowId) -> Result<Answer<UiTree>> {
+        let waiting = self.wait()?;
         let row = self.access.row(script, row)?;
-        self.call(move |sandbox| {
+        self.call(waiting, move |sandbox| {
             let nodes = sandbox.render(&row)?.into_iter().map(UiNode::from);
             UiTree::try_from(nodes.collect::<Vec<_>>())
         })
     }
 
     pub fn update(&self, script: &Script, event: Event) -> Result<Answer<Reply>> {
+        let waiting = self.wait()?;
         let event = self.access.event(script, event)?;
         let access = self.access.clone();
-        self.call(move |sandbox| access.reply(sandbox.update(&event)?))
+        self.call(waiting, move |sandbox| {
+            access.reply(sandbox.update(&event)?)
+        })
+    }
+
+    /// Comes before copying rows, so calls that are turned away cost nothing.
+    fn wait(&self) -> Result<Arc<()>> {
+        if Arc::strong_count(&self.waiting) > MAX_WAITING_CALLS {
+            return Err(Error::Busy);
+        }
+        Ok(self.waiting.clone())
     }
 
     fn call<T: Send + 'static>(
         &self,
+        waiting: Arc<()>,
         run: impl FnOnce(&mut Sandbox) -> Result<T> + Send + 'static,
     ) -> Result<Answer<T>> {
         let (sender, answer) = mpsc::channel();
@@ -76,12 +92,11 @@ impl Plugin {
             if let Err(Error::Failed(failure)) = result {
                 *instance = Err(failure);
             }
+            drop(waiting);
             let _ = sender.send(result);
         };
-        match self.calls.try_send(Box::new(call)) {
-            Ok(()) => Ok(answer),
-            Err(TrySendError::Full(_)) => Err(Error::Busy),
-            Err(TrySendError::Disconnected(_)) => Err(Error::Failed(Failure::Trap)),
-        }
+        let stopped = |_| Error::Failed(Failure::Trap);
+        self.calls.send(Box::new(call)).map_err(stopped)?;
+        Ok(answer)
     }
 }

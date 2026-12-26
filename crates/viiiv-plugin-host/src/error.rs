@@ -31,6 +31,8 @@ pub enum Error {
     /// The error that the plugin itself returned.
     Refused(String),
     Failed(Failure),
+    /// The rows of one call exceed what a plugin may be given.
+    InputTooLarge,
     Busy,
 }
 
@@ -57,6 +59,7 @@ impl fmt::Display for Error {
             Self::Unapproved(name) => write!(f, "capability not approved: {name}"),
             Self::Refused(reason) => f.write_str(reason),
             Self::Failed(failure) => write!(f, "plugin {failure}"),
+            Self::InputTooLarge => f.write_str("rows are too large for a plugin"),
             Self::Busy => f.write_str("plugin has too many calls waiting"),
         }
     }

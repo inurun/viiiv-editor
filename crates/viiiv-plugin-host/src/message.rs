@@ -7,7 +7,10 @@ use crate::error::{Error, Result};
 use crate::job::{Folders, Job};
 use crate::manifest::{Capability, Manifest};
 
+const MAX_WRITES: usize = 1_000;
 const MAX_ROWS: usize = 1_000;
+const MAX_JOBS: usize = 16;
+const MAX_INPUT_BYTES: usize = 4 << 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SlotValue {
@@ -77,8 +80,18 @@ pub(crate) struct Access {
 
 impl Access {
     pub(crate) fn row(&self, script: &Script, id: RowId) -> Result<api::Row> {
+        let mut budget = MAX_INPUT_BYTES;
+        self.row_within(&mut budget, script, id)
+    }
+
+    fn row_within(&self, budget: &mut usize, script: &Script, id: RowId) -> Result<api::Row> {
+        let mut spend = |bytes| {
+            *budget = budget.checked_sub(bytes).ok_or(Error::InputTooLarge)?;
+            Ok::<_, Error>(())
+        };
         let missing = viiiv_core::Error::MissingRow(id);
         let row = script.rows().get(id).ok_or(missing)?;
+        spend(row.text.len())?;
         let granted = self
             .approved
             .iter()
@@ -89,6 +102,7 @@ impl Access {
         let mut ext = Vec::new();
         for ns in std::iter::once(&self.manifest.namespace).chain(granted) {
             if let Some(found) = script.ext(id, ns)? {
+                spend(found.value.as_json().len())?;
                 ext.push(api::Ext {
                     namespace: ns.as_str().to_owned(),
                     auto: found.auto,
@@ -124,8 +138,10 @@ impl Access {
                 },
             }),
             Event::Rows(range) => {
+                let mut budget = MAX_INPUT_BYTES;
                 let rows = range.ids(script.rows()).into_iter();
-                api::Event::Rows(rows.map(|id| self.row(script, id)).collect::<Result<_>>()?)
+                let rows = rows.map(|id| self.row_within(&mut budget, script, id));
+                api::Event::Rows(rows.collect::<Result<_>>()?)
             }
             Event::JobFinished { id, output } => {
                 api::Event::JobFinished(api::JobResult { id, output })
@@ -149,6 +165,19 @@ impl Access {
                 api::Request::StartJob(job) => reply.jobs.push(self.job(job)?),
             }
         }
+        let rows = reply
+            .reads
+            .iter()
+            .map(|range| range.before + range.after + 1);
+        for (count, max, what) in [
+            (reply.writes.len(), MAX_WRITES, "writes"),
+            (rows.sum(), MAX_ROWS, "rows"),
+            (reply.jobs.len(), MAX_JOBS, "jobs"),
+        ] {
+            if count > max {
+                return Err(Error::InvalidRequest(format!("too many {what}")));
+            }
+        }
         Ok(reply)
     }
 
@@ -164,9 +193,13 @@ impl Access {
             return Err(Error::InvalidRequest(reason));
         };
         match capability.command() {
-            Some(command) if self.approved.contains(capability) => {
-                Job::new(job.id, command, job.values, &self.folders)
-            }
+            Some(command) if self.approved.contains(capability) => Job::new(
+                job.id,
+                command,
+                job.values,
+                &self.folders,
+                &self.manifest.id,
+            ),
             _ => Err(Error::Unapproved(job.command)),
         }
     }

@@ -1,3 +1,4 @@
+use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -5,12 +6,15 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
-use crate::manifest::{Argument, Command, Folder};
+use crate::manifest::{Argument, Command, Folder, PluginId};
 
 const MAX_OUTPUT_BYTES: u64 = 4 << 20;
 const EXIT_POLL: Duration = Duration::from_millis(10);
 
-/// Both paths must be absolute.
+const ARTIFACTS: &str = "artifacts";
+const WINDOWS_DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+
+/// Both paths must be absolute. `plugin_data` belongs to one plugin and holds no Persisted data.
 #[derive(Clone, Debug)]
 pub struct Folders {
     pub project: PathBuf,
@@ -23,7 +27,9 @@ pub struct Job {
     id: String,
     program: String,
     args: Vec<Value>,
-    folder: PathBuf,
+    root: PathBuf,
+    /// Folders below `root` that lead to the only place the job may name.
+    inner: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -38,6 +44,7 @@ impl Job {
         command: &Command,
         values: Vec<String>,
         folders: &Folders,
+        plugin: &PluginId,
     ) -> Result<Self> {
         let mut values = values.into_iter();
         let mut args = Vec::with_capacity(command.args.len());
@@ -57,15 +64,19 @@ impl Job {
         if values.next().is_some() {
             return Err(mismatch(command));
         }
-        let folder = match command.folder {
-            Folder::Project => &folders.project,
-            Folder::PluginData => &folders.plugin_data,
+        let (root, inner) = match command.folder {
+            Folder::Artifacts => {
+                let inner = vec![ARTIFACTS.to_owned(), plugin.as_str().to_owned()];
+                (&folders.project, inner)
+            }
+            Folder::PluginData => (&folders.plugin_data, Vec::new()),
         };
         Ok(Self {
             id,
             program: command.program.clone(),
             args,
-            folder: folder.clone(),
+            root: root.clone(),
+            inner,
         })
     }
 
@@ -86,15 +97,16 @@ impl Job {
     }
 
     fn spawn(&self) -> io::Result<Child> {
+        let folder = open_folder(&self.root, &self.inner)?;
         let mut command = std::process::Command::new(&self.program);
         for arg in &self.args {
             match arg {
                 Value::Text(text) => command.arg(text),
-                Value::Path(path) => command.arg(resolve(&self.folder, path)?),
+                Value::Path(path) => command.arg(resolve(&folder, path)?),
             };
         }
         command
-            .current_dir(&self.folder)
+            .current_dir(&folder)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -106,12 +118,43 @@ fn mismatch(command: &Command) -> Error {
     Error::InvalidRequest(format!("arguments of command {:?}", command.name))
 }
 
-/// `:` and `\` separate drives, streams and folders on Windows.
 fn is_inner_path(path: &str) -> bool {
-    !path.contains([':', '\\', '\0'])
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']))
+    path.split('/').all(is_portable_name)
+}
+
+/// Whether every platform takes `name` as one ordinary file name.
+pub(crate) fn is_portable_name(name: &str) -> bool {
+    let is_forbidden = |c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c);
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_lowercase();
+    let port = stem.strip_prefix("com").or(stem.strip_prefix("lpt"));
+    let mut number = port.unwrap_or_default().chars();
+    let is_port = matches!(
+        (number.next(), number.next()),
+        (Some('1'..='9' | '¹' | '²' | '³'), None)
+    );
+    !name.is_empty()
+        && !name.contains(is_forbidden)
+        && !name.ends_with(['.', ' '])
+        && !is_port
+        && !WINDOWS_DEVICES.contains(&&*stem)
+}
+
+/// Refuses links, because one could make Persisted data look like a folder of the plugin.
+fn open_folder(root: &Path, inner: &[String]) -> io::Result<PathBuf> {
+    let mut folder = root.to_owned();
+    for name in inner {
+        folder.push(name);
+        match fs::create_dir(&folder) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        if !folder.symlink_metadata()?.is_dir() {
+            let reason = format!("{} is not a folder", folder.display());
+            return Err(io::Error::new(io::ErrorKind::NotADirectory, reason));
+        }
+    }
+    Ok(folder)
 }
 
 /// Refuses links that lead out of the folder. The path itself may not exist yet.
@@ -170,14 +213,15 @@ mod tests {
             name: "test".into(),
             program: "test".into(),
             args,
-            folder: Folder::Project,
+            folder: Folder::Artifacts,
         };
         let folders = Folders {
             project: "/project".into(),
             plugin_data: "/data".into(),
         };
         let values = values.iter().map(|value| (*value).to_owned()).collect();
-        Job::new("1".into(), &command, values, &folders)
+        let plugin = PluginId::try_from("com.example.test".to_owned()).unwrap();
+        Job::new("1".into(), &command, values, &folders, &plugin)
     }
 
     #[test]
@@ -202,7 +246,9 @@ mod tests {
 
     #[test]
     fn paths_stay_inside_the_folder() {
-        assert!(job(vec![Argument::Path], &["a/b.wav"]).is_ok());
+        for path in ["a/b.wav", "声/1 (2).wav", "console", "com", "com10", "lpt0"] {
+            assert!(job(vec![Argument::Path], &[path]).is_ok(), "{path}");
+        }
         for path in [
             "",
             "/",
@@ -233,7 +279,8 @@ mod tests {
             id: "1".into(),
             program: program.into(),
             args,
-            folder,
+            root: folder,
+            inner: Vec::new(),
         };
         job.run(Duration::from_millis(300))
     }
@@ -263,7 +310,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (inside, outside) = (dir.path().join("inside"), dir.path().join("outside"));
         for folder in [&inside, &outside] {
-            std::fs::create_dir(folder).unwrap();
+            fs::create_dir(folder).unwrap();
         }
         std::os::unix::fs::symlink(&outside, inside.join("link")).unwrap();
         std::os::unix::fs::symlink("missing", inside.join("dangling")).unwrap();
@@ -271,5 +318,25 @@ mod tests {
         for path in ["link", "link/voice.wav", "dangling"] {
             assert!(resolve(&inside, path).is_err(), "{path}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persisted_data_cannot_pose_as_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("scripts");
+        fs::create_dir(&script).unwrap();
+        let artifacts = dir.path().join(ARTIFACTS);
+        let inner = [ARTIFACTS.to_owned(), "plugin".to_owned()];
+        std::os::unix::fs::symlink(&script, &artifacts).unwrap();
+        assert!(open_folder(dir.path(), &inner).is_err());
+        assert_eq!(fs::read_dir(&script).unwrap().count(), 0);
+
+        fs::remove_file(&artifacts).unwrap();
+        let folder = open_folder(dir.path(), &inner).unwrap();
+        assert_eq!(folder, artifacts.join("plugin"));
+        fs::remove_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&script, &folder).unwrap();
+        assert!(open_folder(dir.path(), &inner).is_err());
     }
 }
