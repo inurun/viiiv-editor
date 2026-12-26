@@ -35,6 +35,7 @@
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |
 | 自動処理の書き込み     | 直接書く方式と Accept を待つ方式を Plugin が選ぶ。人の値は上書きしない                                            |
 | Plugin の配布     | アプリ内の Plugin ストアからインストールできる。区分は Built-in / Official / Verified / Third-party                 |
+| 更新            | アプリ本体と Plugin は UI からアップデートできる                                        |
 | Plugin の実行    | Rust で書く Wasm（Component Model / WIT）。開発テンプレートと Conformance Test を提供する                  |
 | Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない） |
 | 元に戻せない作用      | 人の操作だけで始め、自動でやり直さない                                                                    |
