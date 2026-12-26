@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use common::*;
 use viiiv_core::{
     AutoWrite, Body, ClientId, ClientMessage, Connection, Durability, Edit, Ext, Field, FieldEdit,
-    Host, HostMessage, Key, Namespace, Replica, Request, RowId, Rows, Script, Slot, Ver,
+    Host, HostMessage, Key, Namespace, Op, Replica, Request, RowId, Rows, Script, Slot, Ver,
 };
 
 const PC: usize = 0;
@@ -65,28 +65,6 @@ impl Content {
                 .map(|row| row.1.clone()),
             Field::Ext(_) => self.ext.get(key).map(|ext| ext.value.as_json().to_owned()),
         }
-    }
-
-    fn changed_keys(&self, new: &Self) -> BTreeSet<Key> {
-        let ids: BTreeSet<_> = self.rows.iter().chain(&new.rows).map(|row| row.0).collect();
-        let mut keys = BTreeSet::new();
-        for id in ids {
-            if self.has_row(id) != new.has_row(id) {
-                keys.insert((id, Field::Row));
-                continue;
-            }
-            let ext = self
-                .ext
-                .keys()
-                .chain(new.ext.keys())
-                .filter(|key| key.0 == id)
-                .cloned();
-            keys.extend(
-                ext.chain([(id, Field::Text)])
-                    .filter(|key| self.value(key) != new.value(key)),
-            );
-        }
-        keys
     }
 }
 
@@ -205,13 +183,31 @@ impl World {
         }
         assert_eq!(ver as usize, self.history.len());
         let new = Content::of(script);
-        for key in self.now().changed_keys(&new) {
-            let is_auto = new.ext.get(&key).is_some_and(|ext| ext.auto);
+        for op in self.last_ops() {
+            let is_auto = matches!(op, Op::SetExt { auto: true, .. });
             let by = by.filter(|_| !is_auto).cloned();
-            self.changes.push(Change { key, ver, by });
+            self.changes.push(Change {
+                key: op.key(),
+                ver,
+                by,
+            });
         }
         self.history.push(new);
         true
+    }
+
+    fn last_ops(&self) -> Vec<Op> {
+        #[derive(serde::Deserialize)]
+        struct Line {
+            commit: Commit,
+        }
+        #[derive(serde::Deserialize)]
+        struct Commit {
+            ops: Vec<Op>,
+        }
+        let journal = std::fs::read_to_string(self.dir.path().join("journal.jsonl")).unwrap();
+        let line: Line = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+        line.commit.ops
     }
 
     fn is_changed_by_others(
@@ -235,6 +231,10 @@ impl World {
         self.deliver(received.messages);
         let is_applied = self.log_commit(Some(&id)) || received.run_effect;
         let Some(request) = request else { return };
+        if request.seq > 1 && !self.handled.contains(&(id.clone(), request.seq - 1)) {
+            assert!(!is_applied, "applied before an earlier request");
+            return;
+        }
         let is_first = self.handled.insert((id.clone(), request.seq));
         if is_applied {
             let count = self.applied.entry((id.clone(), request.seq)).or_default();
@@ -250,7 +250,7 @@ impl World {
         let Body::Edit(edits) = body else { return };
         let before = &self.history[self.history.len() - 2];
         let is_auto = |key: &Key| {
-            matches!(key.1, Field::Ext(_)) && before.ext.get(key).is_none_or(|ext| ext.auto)
+            matches!(key.1, Field::Ext(_)) && before.ext.get(key).is_some_and(|ext| ext.auto)
         };
         for edit in edits {
             match edit {
@@ -920,19 +920,7 @@ impl World {
             0..=6 => {
                 let Some(id) = row else { return };
                 let value = self.take_value();
-                let edit = if random.chance(2) {
-                    set_text(id, &value.to_string())
-                } else {
-                    set_ext(
-                        id,
-                        "expression",
-                        if random.chance(3) {
-                            heavy(value)
-                        } else {
-                            light(value)
-                        },
-                    )
-                };
+                let edit = random_edit(id, value, random);
                 self.type_in(c, edit);
             }
             7..=11 => {
@@ -955,12 +943,13 @@ impl World {
             12 | 13 => {
                 let id = row.unwrap_or(FIRST);
                 let value = self.take_value();
-                let body = match random.below(8) {
+                let body = match random.below(9) {
                     0 | 1 => Body::Edit(vec![insert(row, &value.to_string())]),
                     2 => Body::Edit(vec![Edit::Duplicate { id }]),
                     3 => Body::Edit(vec![Edit::Delete { id }]),
                     4 | 5 => Body::Undo,
                     6 => Body::Redo,
+                    7 => Body::Edit(vec![Edit::Field(random_edit(id, value, random))]),
                     _ => Body::Effect {
                         inputs: vec![key(id, random)],
                     },
@@ -1001,6 +990,118 @@ impl World {
             _ => {}
         }
     }
+}
+
+fn random_edit(id: RowId, value: u64, random: &mut Random) -> FieldEdit {
+    match random.below(8) {
+        0..=3 => set_text(id, &value.to_string()),
+        4 | 5 => set_ext(id, "expression", light(value)),
+        6 => set_ext(id, "expression", heavy(value)),
+        _ => unset_expression(id),
+    }
+}
+
+fn unset_expression(id: RowId) -> FieldEdit {
+    FieldEdit::UnsetExt {
+        id,
+        ns: ns("expression"),
+    }
+}
+
+#[test]
+fn later_edit_waits_for_a_lost_undo() {
+    let mut w = World::start();
+    w.edit_text(PC);
+    w.settle(PC);
+    assert!(w.request(PC, Body::Undo));
+    w.drop_up(PC);
+    let typed = w.type_text(PC);
+    assert!(w.send(PC, &TEXT));
+    let ver = w.host().script().ver();
+    w.host_receive(PC);
+    assert_eq!(w.host().script().ver(), ver);
+    w.settle(PC);
+    assert_eq!(w.host_value(&TEXT), Some(typed));
+    assert_eq!(w.slot(PC, &TEXT), None);
+    w.check();
+}
+
+#[test]
+fn only_one_edit_per_field_is_in_flight() {
+    let mut w = World::start();
+    let old = Body::Edit(vec![Edit::Field(set_text(FIRST, "old"))]);
+    assert!(w.request(PC, old.clone()));
+    assert!(!w.request(PC, old));
+    w.drop_up(PC);
+    let typed = w.type_text(PC);
+    assert!(!w.send(PC, &TEXT));
+    w.settle(PC);
+    assert_eq!(w.host_value(&TEXT), Some("old".to_owned()));
+    assert!(w.send(PC, &TEXT));
+    w.settle(PC);
+    assert_eq!(w.host_value(&TEXT), Some(typed));
+}
+
+#[test]
+fn unset_before_restart_is_not_overwritten_unseen() {
+    let mut w = World::new(true);
+    w.type_expression(PC);
+    w.send(PC, &expression());
+    w.settle(PC);
+    w.settle(MOBILE);
+    w.type_expression(PC);
+    assert!(w.type_in(MOBILE, unset_expression(FIRST)));
+    w.send(MOBILE, &expression());
+    w.host_receive(MOBILE);
+    w.restart();
+    w.refetch(PC);
+    w.send(PC, &expression());
+    w.settle(PC);
+    assert_eq!(w.host_value(&expression()), None);
+    assert!(matches!(w.slot(PC, &expression()), Some(Slot::Rejected(_))));
+}
+
+fn edit_text_request(seq: u64, settled: u64, base: Ver, text: &str) -> ClientMessage {
+    ClientMessage::Request(Request {
+        seq,
+        settled,
+        base,
+        body: Body::Edit(vec![Edit::Field(set_text(FIRST, text))]),
+    })
+}
+
+#[test]
+fn version_before_restart_stays_stale_after_own_edit() {
+    let mut w = World::start();
+    let stale = w.host().script().ver();
+    w.edit_text(MOBILE);
+    w.restart();
+    let connection = w.host().connect(client("new"), BTreeSet::new());
+    let seen = w.host().script().ver();
+    let host = w.host();
+    host.receive(&connection, edit_text_request(1, 0, seen, "seen"))
+        .unwrap();
+    host.receive(&connection, edit_text_request(2, 1, stale, "stale"))
+        .unwrap();
+    assert_eq!(&*host.script().rows().get(FIRST).unwrap().text, "seen");
+}
+
+#[test]
+fn request_claiming_its_own_outcome_is_ignored() {
+    let mut w = World::start();
+    let connection = w.host().connect(client("new"), BTreeSet::new());
+    let host = w.host();
+    let ver = host.script().ver();
+    for (seq, settled) in [(1, 1), (1, u64::MAX), (u64::MAX, u64::MAX), (0, 0)] {
+        let request = edit_text_request(seq, settled, ver, "x");
+        assert!(
+            host.receive(&connection, request)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+    }
+    assert_eq!(host.script().ver(), ver);
 }
 
 #[test]

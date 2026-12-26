@@ -40,7 +40,8 @@ struct Record<C> {
 }
 
 pub(crate) enum Seen {
-    Never,
+    Next,
+    AfterGap,
     Unsettled(Outcome),
     Settled,
 }
@@ -56,14 +57,19 @@ struct Inbox {
 struct Ledger(BTreeMap<ClientId, Inbox>);
 
 impl Ledger {
-    fn seen(&self, client: &ClientId, seq: u64) -> Seen {
-        let Some(inbox) = self.0.get(client) else {
-            return Seen::Never;
-        };
-        match inbox.outcomes.get(&seq) {
-            Some(outcome) => Seen::Unsettled(*outcome),
-            None if seq <= inbox.settled => Seen::Settled,
-            None => Seen::Never,
+    fn seen(&self, client: &ClientId, seq: u64, settled: u64) -> Seen {
+        let mut handled = settled;
+        if let Some(inbox) = self.0.get(client) {
+            if let Some(outcome) = inbox.outcomes.get(&seq) {
+                return Seen::Unsettled(*outcome);
+            }
+            let last = inbox.outcomes.keys().next_back().copied();
+            handled = handled.max(inbox.settled).max(last.unwrap_or(0));
+        }
+        match seq.checked_sub(handled) {
+            None | Some(0) => Seen::Settled,
+            Some(1) => Seen::Next,
+            Some(_) => Seen::AfterGap,
         }
     }
 
@@ -71,7 +77,7 @@ impl Ledger {
         let inbox = self.0.entry(receipt.client).or_default();
         inbox.settled = inbox.settled.max(receipt.settled);
         inbox.outcomes.insert(receipt.seq, receipt.outcome);
-        inbox.outcomes = inbox.outcomes.split_off(&(inbox.settled + 1));
+        inbox.outcomes.retain(|seq, _| *seq > inbox.settled);
     }
 }
 
@@ -147,8 +153,8 @@ impl Journal {
         self.len
     }
 
-    pub(crate) fn seen(&self, client: &ClientId, seq: u64) -> Seen {
-        self.ledger.seen(client, seq)
+    pub(crate) fn seen(&self, client: &ClientId, seq: u64, settled: u64) -> Seen {
+        self.ledger.seen(client, seq, settled)
     }
 
     pub(crate) fn append(

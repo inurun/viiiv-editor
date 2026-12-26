@@ -7,14 +7,17 @@ module sync {
   pure val EDITABLE = Set("text", "expression")
   pure val SENT_FIRST = Set("text", "row")
   pure val SENT_LATER = Set("expression")
+  // 人が消した Ext の値
+  pure val ABSENT = -1
 
   // ---------- 型 ----------
 
   type Versioned = { value: int, ver: int }
-  type Field = { value: int, ver: int, humanVer: int, auto: bool }
+  // humanVer は Client ごとに、最後に人の値を書いた版
+  type Field = { value: int, ver: int, humanVer: str -> int, auto: bool }
 
-  // SetField は値の編集、DeleteRow は行の削除、RunEffect は元に戻せない操作、Fetch は取り直し
-  type Kind = SetField | DeleteRow | RunEffect | Fetch
+  // SetField は値の編集、Undo は自分の SetField の取り消し、DeleteRow は行の削除、RunEffect は元に戻せない操作、Fetch は取り直し
+  type Kind = SetField | Undo | DeleteRow | RunEffect | Fetch
   type Request = {
     kind: Kind, seq: int, field: str, value: int,
     // ここまでの要求は、すべて応答を受け取った
@@ -39,6 +42,7 @@ module sync {
     fields: str -> Field,
     results: (str, int) -> Result,
     settled: str -> int,
+    undo: str -> List[{ field: str, value: int, auto: bool, ver: int }],
     sentVer: str -> int,
     restartVer: int,
   }
@@ -70,7 +74,7 @@ module sync {
     // 検査専用
     drops: int,
     history: List[str -> int],
-    commits: Set[{ field: str, ver: int, by: str }],
+    commits: Set[{ field: str, ver: int, by: str, auto: bool }],
     timesApplied: (str, int) -> int,
     violations: Set[str],
   }
@@ -93,26 +97,33 @@ module sync {
 
   // ---------- Host ----------
 
+  pure def canWriteAuto(h: Host): bool = h.fields.get("expression").auto or h.fields.get("expression").value == ABSENT
+  pure def top(h: Host, c: str): { field: str, value: int, auto: bool, ver: int } =
+    h.undo.get(c)[h.undo.get(c).length() - 1]
   pure def rowExists(h: Host): bool = h.fields.get("row").value == 1
 
-  // 人の Op は人の変更とだけ衝突する。元に戻せない操作は対象の欄の版だけを見る
-  pure def accepts(h: Host, r: Request): bool = rowExists(h) and match r.kind {
-    | SetField => h.fields.get(r.field).humanVer <= r.baseVer
-    | DeleteRow => FIELDS.forall(f => h.fields.get(f).humanVer <= r.baseVer)
+  // 人の Op は、ほかの人の変更とだけ衝突する。自分の Op は送った順に適用する
+  pure def unchangedByOthers(h: Host, c: str, fieldName: str, since: int): bool =
+    CLIENTS.exclude(Set(c)).forall(other => h.fields.get(fieldName).humanVer.get(other) <= since)
+  // 元に戻せない操作は対象の欄の版だけを見る
+  pure def accepts(h: Host, c: str, r: Request): bool = rowExists(h) and match r.kind {
+    | SetField => unchangedByOthers(h, c, r.field, r.baseVer)
+    | Undo => h.undo.get(c) != List() and unchangedByOthers(h, c, top(h, c).field, top(h, c).ver)
+    | DeleteRow => FIELDS.forall(f => unchangedByOthers(h, c, f, r.baseVer))
     | RunEffect => h.fields.get(r.field).ver <= r.baseVer
     | Fetch => true
   }
 
   // author は応答を受け取る Client。いなければ "" で、全員に差分として配る
-  pure def commit(x: State, fieldName: str, value: int, by: str, author: str, seq: int): State = {
+  pure def commit(x: State, fieldName: str, value: int, auto: bool, by: str, author: str, seq: int): State = {
     pure val ver = x.host.ver + 1
-    pure val auto = by == "auto"
-    pure val humanVer = if (auto) x.host.fields.get(fieldName).humanVer else ver
+    pure val old = x.host.fields.get(fieldName).humanVer
+    pure val humanVer = if (auto) old else old.put(by, ver)
     pure val committed = { ...x,
       host: { ...x.host, ver: ver,
         fields: x.host.fields.put(fieldName, { value: value, ver: ver, humanVer: humanVer, auto: auto }) },
       history: x.history.append(x.history[x.history.length() - 1].put(fieldName, value)),
-      commits: x.commits.union(Set({ field: fieldName, ver: ver, by: by })) }
+      commits: x.commits.union(Set({ field: fieldName, ver: ver, by: by, auto: auto })) }
     CLIENTS.filter(c => x.client.get(c).connected).fold(committed, (acc, c) => {
       pure val change = { prevVer: x.host.sentVer.get(c), ver: ver, field: fieldName, value: value }
       if (c == author)
@@ -136,12 +147,19 @@ module sync {
   }
 
   pure def changedByOthers(x: State, c: str, fieldName: str, since: int): bool =
-    x.commits.exists(k => k.field == fieldName and k.ver > since and not(Set(c, "auto").contains(k.by)))
-  pure def auditAccepted(x: State, c: str, r: Request): State = match r.kind {
-    | SetField => report(x, changedByOthers(x, c, r.field, r.shownVer), "overwroteUnseenEdit")
-    | DeleteRow => report(x, FIELDS.exists(f => changedByOthers(x, c, f, r.shownVer)), "deletedUnseenEdit")
-    | RunEffect => x
-    | Fetch => x
+    x.commits.exists(k => k.field == fieldName and k.ver > since and k.by != c and not(k.auto))
+  // 自動処理の値は計算し直せるので、上書きしても失われたとはみなさない
+  pure def losesUnseen(x: State, c: str, fieldName: str, since: int): bool =
+    not(x.host.fields.get(fieldName).auto) and changedByOthers(x, c, fieldName, since)
+  pure def auditAccepted(x: State, c: str, r: Request): State = {
+    pure val y = report(x, x.timesApplied.keys().exists(k => k._1 == c and k._2 > r.seq), "appliedOutOfOrder")
+    match r.kind {
+      | SetField => report(y, losesUnseen(x, c, r.field, r.shownVer), "overwroteUnseenEdit")
+      | Undo => report(y, losesUnseen(x, c, top(x.host, c).field, top(x.host, c).ver), "overwroteUnseenEdit")
+      | DeleteRow => report(y, FIELDS.exists(f => losesUnseen(x, c, f, r.shownVer)), "deletedUnseenEdit")
+      | RunEffect => y
+      | Fetch => y
+    }
   }
   // Host の再起動をまたいだ Op の安全側の拒否は許す
   pure def auditRejected(x: State, c: str, r: Request): State = {
@@ -149,6 +167,7 @@ module sync {
     match r.kind {
       | SetField => report(x, not(unavoidable) and not(changedByOthers(x, c, r.field, r.shownVer)), "rejectedWithoutConflict")
       | RunEffect => report(x, not(unavoidable) and x.host.fields.get(r.field).ver <= r.shownVer, "rejectedWithoutConflict")
+      | Undo => x
       | DeleteRow => x
       | Fetch => x
     }
@@ -163,22 +182,45 @@ module sync {
       settled: x.host.settled.put(c, settled), results: kept.mapBy(k => results.get(k)) } }
   }
 
+  // 先に送られた要求がまだ届いていなければ、再送を待つ
+  pure def isNext(h: Host, c: str, r: Request): bool =
+    (r.settled + 1).to(r.seq - 1).forall(seq => seq <= h.settled.get(c) or h.results.keys().contains((c, seq)))
+  pure def applyEdit(x: State, c: str, r: Request, live: bool): State = {
+    pure val author = if (live) c else ""
+    if (r.kind == Undo) {
+      pure val e = top(x.host, c)
+      pure val rest = x.host.undo.get(c).slice(0, x.host.undo.get(c).length() - 1)
+      commit({ ...x, host: { ...x.host, undo: x.host.undo.put(c, rest) } }, e.field, e.value, e.auto, c, author, r.seq)
+    } else {
+      pure val old = x.host.fields.get(r.field)
+      pure val entry = { field: r.field, value: old.value, auto: old.auto, ver: x.host.ver + 1 }
+      pure val undo = if (r.kind == SetField) x.host.undo.put(c, x.host.undo.get(c).append(entry)) else x.host.undo
+      commit({ ...x, host: { ...x.host, undo: undo } }, r.field, r.value, false, c, author, r.seq)
+    }
+  }
+
   // live は今の接続から届いた要求か。切れた接続から遅れて届いた要求には応答できない
   pure def handle(x: State, c: str, r: Request, live: bool): State = {
     pure val id = (c, r.seq)
     if (r.kind == Fetch) { if (live) sendSnapshot(x, c) else x }
     else if (r.seq <= x.host.settled.get(c)) x
     else if (x.host.results.keys().contains(id)) reply(x, c, r.seq, x.host.results.get(id), live)
+    else if (not(isNext(x.host, c, r))) x
     else {
-      pure val ok = accepts(x.host, r)
+      pure val ok = accepts(x.host, c, r)
       pure val result = { ok: ok, ver: if (ok and r.kind != RunEffect) x.host.ver + 1 else 0 }
       pure val y = remember(x, c, r, result)
-      if (not(ok)) reply(auditRejected(y, c, r), c, r.seq, result, live)
+      if (not(ok)) {
+        // 取り消せなかった編集は、もう一度取り消そうとしない
+        pure val undo = if (r.kind == Undo and x.host.undo.get(c) != List())
+          x.host.undo.put(c, x.host.undo.get(c).slice(0, x.host.undo.get(c).length() - 1)) else x.host.undo
+        reply(auditRejected({ ...y, host: { ...y.host, undo: undo } }, c, r), c, r.seq, result, live)
+      }
       else {
         pure val count = if (x.timesApplied.keys().contains(id)) x.timesApplied.get(id) else 0
         pure val z = auditAccepted({ ...y, timesApplied: x.timesApplied.put(id, count + 1) }, c, r)
         if (r.kind == RunEffect) reply(z, c, r.seq, result, live)
-        else commit(z, r.field, r.value, c, if (live) c else "", r.seq)
+        else applyEdit(z, c, r, live)
       }
     }
   }
@@ -211,7 +253,7 @@ module sync {
           slot: rest.slot.put(r.field, settleSlot(rest.slot.get(r.field), r.value, result)),
           unsettled: if (result.ok) rest.unsettled.put(r.field, rest.unsettled.get(r.field).exclude(Set(r.value))) else rest.unsettled }
         else rest
-      if (result.ok and r.kind != RunEffect) confirm(settled, r.field, { value: r.value, ver: result.ver }) else settled
+      if (result.ok and Set(SetField, DeleteRow).contains(r.kind)) confirm(settled, r.field, { value: r.value, ver: result.ver }) else settled
     })
 
   pure def advance(x: State, c: str, client: Client, prevVer: int, ver: int): State =
@@ -228,7 +270,10 @@ module sync {
           advance(x, c, if (client.fetching) client else updated, d.prevVer, d.ver)
         }
       | Committed(k) =>
-          advance(x, c, refresh(settle(client, k.seq, { ok: true, ver: k.ver }), k.field), k.prevVer, k.ver)
+          {
+            pure val settled = settle(client, k.seq, { ok: true, ver: k.ver })
+            advance(x, c, refresh(confirm(settled, k.field, { value: k.value, ver: k.ver }), k.field), k.prevVer, k.ver)
+          }
       | Reply(r) => {
           pure val y = setClient(x, c, settle(client, r.seq, r.result))
           if (not(client.fetching) and r.result.ver > client.ver)
@@ -262,7 +307,7 @@ module sync {
 
   // ---------- Client の操作 ----------
 
-  pure def typeValue(x: State, c: str, fieldName: str): State = {
+  pure def typeValue(x: State, c: str, fieldName: str, value: int): State = {
     pure val client = x.client.get(c)
     pure val baseVer = match client.slot.get(fieldName) {
       | Editing(e) => e.baseVer
@@ -270,8 +315,8 @@ module sync {
       | Rejected(_) => client.confirmed.get(fieldName).ver
     }
     { ...setClient(x, c, { ...client,
-        slot: client.slot.put(fieldName, Editing({ value: x.nextValue, baseVer: baseVer, sent: false })),
-        unsettled: client.unsettled.put(fieldName, Set(x.nextValue)) }),
+        slot: client.slot.put(fieldName, Editing({ value: value, baseVer: baseVer, sent: false })),
+        unsettled: client.unsettled.put(fieldName, Set(value)) }),
       nextValue: x.nextValue + 1 }
   }
   pure def request(x: State, c: str, r: Request): State = {
@@ -306,7 +351,8 @@ module sync {
     { ...y,
       host: { ...x.host, restartVer: x.host.ver, fields: FIELDS.mapBy(f => {
         pure val old = x.host.fields.get(f)
-        { ...old, ver: x.host.ver, humanVer: if (old.auto) 0 else x.host.ver } }) },
+        { ...old, ver: x.host.ver, humanVer: CLIENTS.mapBy(_ => if (old.auto) 0 else x.host.ver) } }),
+        undo: CLIENTS.mapBy(_ => List()) },
       lateUp: CLIENTS.mapBy(_ => List()),
       jobs: Set() }
   }
@@ -319,8 +365,8 @@ module sync {
     val initial = Map("text" -> 0, "expression" -> 0, "row" -> 1)
     become({
       host: {
-        ver: 0, restartVer: 0, results: Map(), settled: CLIENTS.mapBy(_ => 0), sentVer: CLIENTS.mapBy(_ => 0),
-        fields: FIELDS.mapBy(f => { value: initial.get(f), ver: 0, humanVer: 0, auto: f == "expression" }) },
+        ver: 0, restartVer: 0, results: Map(), settled: CLIENTS.mapBy(_ => 0), undo: CLIENTS.mapBy(_ => List()), sentVer: CLIENTS.mapBy(_ => 0),
+        fields: FIELDS.mapBy(f => { value: initial.get(f), ver: 0, humanVer: CLIENTS.mapBy(_ => 0), auto: f == "expression" }) },
       client: CLIENTS.mapBy(c => {
         val view = if (c == "pc") FIELDS else mobileView
         { view: view, connected: true, fetching: false, ver: 0, snapshotVer: 0,
@@ -354,7 +400,10 @@ module sync {
   }
 
   action typeInto(c: str, fieldName: str): bool = all {
-    client(c).connected, seesRow(c), client(c).fresh.contains(fieldName), become(typeValue(s, c, fieldName), "typeInto") }
+    client(c).connected, seesRow(c), client(c).fresh.contains(fieldName), become(typeValue(s, c, fieldName, s.nextValue), "typeInto") }
+  action unset(c: str): bool = all {
+    client(c).connected, seesRow(c), client(c).fresh.contains("expression"),
+    become(typeValue(s, c, "expression", ABSENT), "unset") }
   // 送信中の Op は欄ごとに 1 つ
   def canSend(c: str, fieldName: str): bool = and {
     client(c).connected, hasUnsent(c, fieldName),
@@ -369,6 +418,10 @@ module sync {
   action runEffect(c: str): bool = all {
     isIdle(c), become(request(s, c, { kind: RunEffect, seq: 0, field: "text", value: 0, settled: 0,
       baseVer: client(c).ver, shownVer: client(c).ver }), "runEffect") }
+  action undo(c: str): bool = all {
+    client(c).connected, not(client(c).fetching), seesRow(c),
+    become(request(s, c, { kind: Undo, seq: 0, field: "", value: 0, settled: 0,
+      baseVer: client(c).ver, shownVer: client(c).ver }), "undo") }
   action deleteRow(c: str): bool = all {
     isIdle(c), become(request(s, c, { kind: DeleteRow, seq: 0, field: "row", value: 0, settled: 0,
       baseVer: client(c).ver, shownVer: client(c).ver }), "deleteRow") }
@@ -408,8 +461,8 @@ module sync {
       nondet job = s.jobs.oneOf()
       val rest = { ...s, jobs: s.jobs.exclude(Set(job)) }
       val inputUnchanged = s.host.fields.get("text").ver == job.inputVer
-      if (rowExists(s.host) and inputUnchanged and s.host.fields.get("expression").auto)
-        become(report(commit(rest, "expression", job.output, "auto", "", 0), not(inputUnchanged), "wroteStaleResult"), "autoWrite")
+      if (rowExists(s.host) and inputUnchanged and canWriteAuto(s.host))
+        become(report(commit(rest, "expression", job.output, true, "auto", "", 0), not(inputUnchanged), "wroteStaleResult"), "autoWrite")
       else become(rest, "discardJob")
     } }
 
@@ -435,6 +488,7 @@ module sync {
     nondet luck = 1.to(10).oneOf()
     any {
       all { luck <= 6, typeInto(c, fieldName) }, send(c, fieldName), discard(c, fieldName), all { luck <= 3, runEffect(c) },
+      all { luck <= 3, undo(c) }, all { luck <= 2, unset(c) },
       all { luck == 1, deleteRow(c) },
       hostReceive(c), hostReceive(c), clientReceive(c), clientReceive(c), clientReceiveLater(c), hostReceiveLate(c), heartbeat(c),
       startJob, finishJob,
@@ -463,10 +517,14 @@ module sync {
     })))
   invariant requestAppliesAtMostOnce = s.timesApplied.keys().forall(id => s.timesApplied.get(id) == 1)
   invariant autoNeverOverwritesHuman = s.commits.filter(k => k.by == "auto").forall(auto =>
-    not(s.commits.exists(k => k.field == auto.field and k.by != "auto" and k.ver < auto.ver)))
+    s.commits.filter(k => k.field == auto.field and not(k.auto) and k.ver < auto.ver).forall(human => or {
+      s.history[human.ver].get(human.field) == ABSENT,
+      s.commits.exists(k => k.field == auto.field and human.ver < k.ver and k.ver < auto.ver),
+    }))
   invariant autoWritesOnlyFreshResults = not(s.violations.contains("wroteStaleResult"))
   invariant nothingUnseenIsLost = s.violations.intersect(Set("overwroteUnseenEdit", "deletedUnseenEdit")) == Set()
   invariant rejectsOnlyRealConflicts = not(s.violations.contains("rejectedWithoutConflict"))
+  invariant ownEditsApplyInOrder = not(s.violations.contains("appliedOutOfOrder"))
   invariant fetchesOnlyAfterLoss = not(s.violations.contains("fetchedWithoutLoss"))
 
   observation recoveredFromDrop = s.drops > 0 and CLIENTS.forall(c => isQuiet(c)) and s.host.ver > 1
@@ -480,7 +538,8 @@ module sync {
 
   val safe = and {
     quietClientMatchesHost, confirmedMatchesOneVersion, unsettledInputStaysVisible, requestAppliesAtMostOnce,
-    autoNeverOverwritesHuman, autoWritesOnlyFreshResults, nothingUnseenIsLost, rejectsOnlyRealConflicts, fetchesOnlyAfterLoss,
+    autoNeverOverwritesHuman, autoWritesOnlyFreshResults, nothingUnseenIsLost, rejectsOnlyRealConflicts, ownEditsApplyInOrder,
+    fetchesOnlyAfterLoss,
   }
   def hostValue(fieldName: str): int = s.host.fields.get(fieldName).value
   def confirmedValue(c: str, fieldName: str): int = client(c).confirmed.get(fieldName).value
@@ -522,6 +581,22 @@ module sync {
   run editBasedOnVersionBeforeRestartIsRejectedTest =
     start.then(typeInto("pc", "text")).then(edit("mobile", "text")).then(restart).then(refetch("pc"))
       .then(send("pc", "text")).then(hostReceive("pc")).expect(safe and hostValue("text") == 2)
+  run laterEditWaitsForLostUndoTest =
+    start.then(edit("pc", "text")).then(clientReceive("pc")).then(undo("pc")).then(dropUp("pc"))
+      .then(typeInto("pc", "text")).then(send("pc", "text")).then(hostReceive("pc")).expect(safe and hostValue("text") == 1)
+      .then(heartbeat("pc")).then(clientReceive("pc")).then(hostReceive("pc")).expect(safe and hostValue("text") == 0)
+      .then(hostReceive("pc")).expect(safe and hostValue("text") == 2)
+  run undoKeepsEditOfOthersTest =
+    start.then(edit("pc", "text")).then(clientReceive("mobile")).then(edit("mobile", "text"))
+      .then(clientReceive("pc")).then(clientReceive("pc"))
+      .then(undo("pc")).then(hostReceive("pc")).expect(safe and hostValue("text") == 2)
+  run ownUndoDoesNotConflictWithOwnTypingTest =
+    start.then(edit("pc", "text")).then(clientReceive("pc")).then(typeInto("pc", "text")).then(undo("pc")).then(send("pc", "text"))
+      .then(hostReceive("pc")).then(hostReceive("pc")).expect(safe and hostValue("text") == 2)
+  run unsetBeforeRestartIsNotOverwrittenUnseenTest =
+    initWith(FIELDS).then(typeInto("pc", "expression")).then(unset("mobile")).then(send("mobile", "expression")).then(hostReceive("mobile"))
+      .then(restart).then(refetch("pc")).then(send("pc", "expression")).then(hostReceive("pc"))
+      .expect(safe and hostValue("expression") == ABSENT)
   run lostLastDiffIsRecoveredTest =
     start.then(edit("mobile", "text")).then(dropDown("pc")).then(heartbeat("pc")).then(clientReceive("pc"))
       .then(hostReceive("pc")).then(clientReceive("pc")).then(clientReceiveLater("pc")).then(heartbeat("pc")).then(clientReceive("pc"))

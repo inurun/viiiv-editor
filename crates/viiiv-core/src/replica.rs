@@ -130,9 +130,7 @@ impl Replica {
     }
 
     pub fn send(&mut self, key: &Key) -> Option<ClientMessage> {
-        let is_in_flight =
-            |pending: &Pending| pending.slot.as_ref().is_some_and(|edit| edit.key() == *key);
-        if self.link == Link::Offline || self.pending.iter().any(is_in_flight) {
+        if self.link == Link::Offline || self.is_in_flight(key) {
             return None;
         }
         let Some(Slot::Editing {
@@ -169,7 +167,10 @@ impl Replica {
             Body::Edit(edits) => edits.iter().all(|edit| match edit {
                 Edit::Insert { .. } => true,
                 Edit::Duplicate { id } | Edit::Delete { id } => is_settled_row(*id),
-                Edit::Field(edit) => is_settled_row(edit.key().0) && self.is_fresh(&edit.key()),
+                Edit::Field(edit) => {
+                    let key = edit.key();
+                    is_settled_row(key.0) && self.is_fresh(&key) && !self.is_in_flight(&key)
+                }
             }),
             Body::Effect { inputs } => inputs
                 .iter()
@@ -236,6 +237,15 @@ impl Replica {
                 Vec::new()
             }
         }
+    }
+
+    fn is_in_flight(&self, key: &Key) -> bool {
+        self.pending().any(|request| match &request.body {
+            Body::Edit(edits) => edits
+                .iter()
+                .any(|edit| matches!(edit, Edit::Field(edit) if edit.key() == *key)),
+            Body::Undo | Body::Redo | Body::Effect { .. } => false,
+        })
     }
 
     fn confirm_later(&mut self, ns: Namespace, cells: Vec<(RowId, Ext)>) {

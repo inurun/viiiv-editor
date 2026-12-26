@@ -128,7 +128,7 @@ impl Host {
         {
             if self.are_unchanged(&inputs, inputs_ver)
                 && self.script.rows().contains(id)
-                && self.script.is_auto(id, &ns)?
+                && self.script.can_write_auto(id, &ns)?
             {
                 accepted.push((id, ns, value));
             }
@@ -148,10 +148,10 @@ impl Host {
             base,
             body,
         } = request;
-        match self.script.seen(client, seq) {
-            Seen::Settled => return Ok(Received::default()),
+        match self.script.seen(client, seq, settled) {
+            Seen::Next => {}
             Seen::Unsettled(outcome) => return Ok(self.reply(connection, seq, outcome)),
-            Seen::Never => {}
+            Seen::AfterGap | Seen::Settled => return Ok(Received::default()),
         }
         let ticket = || Ticket {
             client: client.clone(),
@@ -159,12 +159,21 @@ impl Host {
             settled,
         };
         let commit = match body {
-            Body::Edit(edits) if self.has_conflict(client, &edits, base)? => None,
-            Body::Edit(edits) => match self.script.edit_with(client, edits, Some(ticket())) {
-                Ok(commit) => Some(commit),
-                Err(Error::MissingRow(_) | Error::NothingToCommit) => None,
-                Err(error) => return Err(error),
-            },
+            Body::Edit(edits) => {
+                let edited = if self.has_conflict(client, &edits, base)? {
+                    None
+                } else {
+                    match self.script.edit_with(client, edits, Some(ticket())) {
+                        Ok(commit) => Some(commit),
+                        Err(Error::MissingRow(_) | Error::NothingToCommit) => None,
+                        Err(error) => return Err(error),
+                    }
+                };
+                if edited.is_none() {
+                    self.script.settle(ticket(), Outcome::Rejected)?;
+                }
+                edited
+            }
             Body::Undo => self
                 .script
                 .replay(client, Direction::Undo, Some(ticket()))?,
@@ -193,10 +202,7 @@ impl Host {
                     run_effect: false,
                 })
             }
-            None => {
-                self.script.settle(ticket(), Outcome::Rejected)?;
-                Ok(self.reply(connection, seq, Outcome::Rejected))
-            }
+            None => Ok(self.reply(connection, seq, Outcome::Rejected)),
         }
     }
 

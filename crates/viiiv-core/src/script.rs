@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::cells::{self, Cell, Cells, Compaction, Frozen};
 use crate::error::{Error, Result};
 use crate::files::{self, Durability, Format};
-use crate::history::{Change, Direction, History, Touches};
+use crate::history::{Change, Direction, Entry, History, Touches};
 use crate::journal::{Journal, JournalCommit, Outcome, Receipt, Seen};
 use crate::model::{
     ClientId, Edit, Ext, ExtValue, Field, FieldEdit, Key, Namespace, NewRow, Op, Row, RowId, Ver,
@@ -73,7 +73,6 @@ pub struct Script {
     durability: Durability,
     _lock: File,
     ver: Ver,
-    opened_ver: Ver,
     next_id: RowId,
     rows: Rows,
     has_unwritten_rows: bool,
@@ -157,13 +156,12 @@ impl Script {
             durability,
             _lock: lock,
             ver,
-            opened_ver: ver,
             next_id,
             rows,
             has_unwritten_rows,
             namespaces,
             journal,
-            touches: Touches::default(),
+            touches: Touches::new(ver),
             histories: HashMap::new(),
             task: Task::Idle,
         })
@@ -291,10 +289,10 @@ impl Script {
             .get_mut(author)
             .and_then(|history| history.pop(direction))
         else {
-            return Ok(None);
+            return self.reject(ticket).map(|()| None);
         };
         if !self.touches.precede(&entry) {
-            return Ok(None);
+            return self.skip(author, direction, entry, ticket);
         }
         let applied = entry
             .changes
@@ -303,7 +301,7 @@ impl Script {
             .count();
         if applied < entry.changes.len() {
             self.revert(&entry.changes[..applied]);
-            return Ok(None);
+            return self.skip(author, direction, entry, ticket);
         }
         let recorded = self.record(&entry.changes, self.next_id, ticket);
         if recorded.is_err() {
@@ -325,8 +323,27 @@ impl Script {
         }
     }
 
-    pub(crate) fn seen(&self, client: &ClientId, seq: u64) -> Seen {
-        self.journal.seen(client, seq)
+    fn skip(
+        &mut self,
+        author: &ClientId,
+        direction: Direction,
+        entry: Entry,
+        ticket: Option<Ticket>,
+    ) -> Result<Option<Commit>> {
+        let rejected = self.reject(ticket);
+        if rejected.is_err() {
+            let history = self.histories.entry(author.clone()).or_default();
+            history.restore(direction, entry);
+        }
+        rejected.map(|()| None)
+    }
+
+    fn reject(&mut self, ticket: Option<Ticket>) -> Result<()> {
+        ticket.map_or(Ok(()), |ticket| self.settle(ticket, Outcome::Rejected))
+    }
+
+    pub(crate) fn seen(&self, client: &ClientId, seq: u64, settled: u64) -> Seen {
+        self.journal.seen(client, seq, settled)
     }
 
     pub(crate) fn settle(&mut self, ticket: Ticket, outcome: Outcome) -> Result<()> {
@@ -334,7 +351,7 @@ impl Script {
     }
 
     pub(crate) fn field_ver(&self, key: &Key) -> Ver {
-        self.touches.ver(key).unwrap_or(self.opened_ver)
+        self.touches.ver(key)
     }
 
     pub(crate) fn is_unchanged_by_others(
@@ -345,8 +362,8 @@ impl Script {
     ) -> Result<bool> {
         let ver = match (self.touches.ver_by_others(key, client), &key.1) {
             (Some(ver), _) => ver,
-            (None, Field::Ext(ns)) if self.is_auto(key.0, ns)? => 0,
-            (None, _) => self.opened_ver,
+            (None, Field::Ext(ns)) => self.touches.untouched_ver(self.cell(key.0, ns)?.as_ref()),
+            (None, Field::Row | Field::Text) => self.touches.untouched_ver(None),
         };
         Ok(ver <= since)
     }
@@ -357,12 +374,10 @@ impl Script {
         since: Ver,
         client: &ClientId,
     ) -> bool {
-        self.opened_ver
-            .max(self.touches.row_ver_by_others(id, client))
-            <= since
+        self.touches.row_ver_by_others(id, client) <= since
     }
 
-    pub(crate) fn is_auto(&self, id: RowId, ns: &Namespace) -> Result<bool> {
+    pub(crate) fn can_write_auto(&self, id: RowId, ns: &Namespace) -> Result<bool> {
         Ok(self.cell(id, ns)?.is_none_or(|cell| cell.auto))
     }
 

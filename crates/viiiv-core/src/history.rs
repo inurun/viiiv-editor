@@ -71,6 +71,13 @@ impl Change {
         )
     }
 
+    fn cell_before(&self) -> Option<&Cell> {
+        match self {
+            Self::Ext { before, .. } => before.as_ref(),
+            Self::Insert { .. } | Self::Delete { .. } | Self::Text { .. } => None,
+        }
+    }
+
     fn key(&self) -> Key {
         let field = match self {
             Self::Insert { .. } | Self::Delete { .. } => Field::Row,
@@ -107,9 +114,9 @@ struct HumanTouch {
     ver_by_others: Ver,
 }
 
-#[derive(Default)]
 struct Touch {
     ver: Ver,
+    floor: Ver,
     human: Option<HumanTouch>,
     mark: Ver,
 }
@@ -119,7 +126,7 @@ impl Touch {
         match &self.human {
             Some(human) if human.by == *client => human.ver_by_others,
             Some(human) => human.ver,
-            None => 0,
+            None => self.floor,
         }
     }
 }
@@ -214,12 +221,29 @@ impl History {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Touches(HashMap<RowId, Vec<(Field, Touch)>>);
+pub(crate) struct Touches {
+    opened_ver: Ver,
+    rows: HashMap<RowId, Vec<(Field, Touch)>>,
+}
 
 impl Touches {
-    pub(crate) fn ver(&self, (id, field): &Key) -> Option<Ver> {
-        self.find(*id, field).map(|touch| touch.ver)
+    pub(crate) fn new(opened_ver: Ver) -> Self {
+        Self {
+            opened_ver,
+            rows: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn untouched_ver(&self, cell: Option<&Cell>) -> Ver {
+        match cell {
+            Some(Cell { auto: true, .. }) => 0,
+            Some(_) | None => self.opened_ver,
+        }
+    }
+
+    pub(crate) fn ver(&self, (id, field): &Key) -> Ver {
+        self.find(*id, field)
+            .map_or(self.opened_ver, |touch| touch.ver)
     }
 
     pub(crate) fn ver_by_others(&self, (id, field): &Key, client: &ClientId) -> Option<Ver> {
@@ -228,11 +252,10 @@ impl Touches {
     }
 
     pub(crate) fn row_ver_by_others(&self, id: RowId, client: &ClientId) -> Ver {
-        let touches = self.0.get(&id).into_iter().flatten();
+        let touches = self.rows.get(&id).into_iter().flatten();
         touches
             .map(|(_, touch)| touch.ver_by_others(client))
-            .max()
-            .unwrap_or(0)
+            .fold(self.opened_ver, Ver::max)
     }
 
     pub(crate) fn stamp_auto(&mut self, changes: &[Change], ver: Ver) {
@@ -285,7 +308,7 @@ impl Touches {
     pub(crate) fn advance(&mut self, entry: &Entry) {
         for (change, transition) in entry.changes.iter().zip(&entry.transitions) {
             let (id, scope) = scope(change);
-            for (field, touch) in self.0.entry(id).or_default() {
+            for (field, touch) in self.rows.entry(id).or_default() {
                 if scope.as_ref().is_none_or(|scope| scope == field) {
                     let mark = transition.after.iter().find(|(marked, _)| marked == field);
                     touch.mark = mark.map_or(0, |(_, ver)| *ver);
@@ -296,7 +319,7 @@ impl Touches {
 
     fn marks(&self, change: &Change) -> Marks {
         let (id, scope) = scope(change);
-        let touches = self.0.get(&id).into_iter().flatten();
+        let touches = self.rows.get(&id).into_iter().flatten();
         touches
             .filter(|(field, touch)| {
                 touch.mark > 0 && scope.as_ref().is_none_or(|scope| scope == field)
@@ -306,7 +329,7 @@ impl Touches {
     }
 
     fn find(&self, id: RowId, field: &Field) -> Option<&Touch> {
-        self.0
+        self.rows
             .get(&id)?
             .iter()
             .find(|(touched, _)| touched == field)
@@ -315,12 +338,19 @@ impl Touches {
 
     fn touch(&mut self, change: &Change) -> &mut Touch {
         let (id, field) = change.key();
-        let touches = self.0.entry(id).or_default();
+        let floor = self.untouched_ver(change.cell_before());
+        let touches = self.rows.entry(id).or_default();
         let index = touches
             .iter()
             .position(|(touched, _)| *touched == field)
             .unwrap_or_else(|| {
-                touches.push((field, Touch::default()));
+                let touch = Touch {
+                    ver: self.opened_ver,
+                    floor,
+                    human: None,
+                    mark: 0,
+                };
+                touches.push((field, touch));
                 touches.len() - 1
             });
         &mut touches[index].1
