@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { accentTree, buildTree, type UiNode } from "../src/index.ts";
+import trees from "./trees.json" with { type: "json" };
 
 const stack = (id: string, parent: string | null): UiNode => ({
   id,
@@ -16,8 +17,6 @@ const text = (id: string, parent: string | null): UiNode => ({
   text: id,
 });
 
-const flawOf = (nodes: UiNode[], flaw: string) => assert.throws(() => buildTree(nodes), { flaw });
-
 test("keeps children in node order", () => {
   const tree = buildTree([text("b", "a"), stack("a", null), text("c", "a")]);
   assert.equal(tree.root.id, "a");
@@ -27,42 +26,15 @@ test("keeps children in node order", () => {
   );
 });
 
-test("rejects broken trees", () => {
-  flawOf([stack("a", null), stack("a", "a")], "duplicate");
-  flawOf([], "root");
-  flawOf([stack("a", null), stack("b", null)], "root");
-  flawOf([stack("a", null), text("b", "missing")], "orphan");
-  flawOf([stack("a", null), text("b", "a"), text("c", "b")], "leaf-parent");
-  flawOf([stack("a", null), stack("b", "c"), stack("c", "b")], "cycle");
-  flawOf([stack("a", null), stack("b", "b")], "cycle");
-});
-
-const slider = (id: string, slot: string, max = 1): UiNode => ({
-  id,
-  parent: "a",
-  kind: "slider",
-  slot,
-  value: 0,
-  fallback: 0,
-  min: 0,
-  max,
-});
-
-test("rejects broken controls", () => {
-  flawOf([stack("a", null), slider("b", "s"), slider("c", "s")], "slot");
-  flawOf([stack("a", null), slider("b", "s", 0)], "range");
-  const canvas: UiNode = {
-    id: "b",
-    parent: "a",
-    kind: "canvas",
-    slot: "s",
-    values: [0],
-    fallback: [0],
-    labels: [],
-    min: 0,
-    max: 1,
-  };
-  flawOf([stack("a", null), canvas], "length");
+test("agrees with the Host on every shared tree", () => {
+  for (const { name, nodes, flaw } of trees as {
+    name: string;
+    nodes: UiNode[];
+    flaw: string | null;
+  }[]) {
+    if (flaw) assert.throws(() => buildTree(nodes), { flaw }, name);
+    else buildTree(nodes);
+  }
 });
 
 test("an empty line has no bars", () => {

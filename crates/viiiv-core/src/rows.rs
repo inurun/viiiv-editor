@@ -50,7 +50,7 @@ impl Rows {
         self.iter().filter(move |row| row.text.contains(query))
     }
 
-    pub(crate) fn previous(&self, id: RowId) -> Option<RowId> {
+    pub fn previous(&self, id: RowId) -> Option<RowId> {
         self.nodes.get(&id).and_then(|node| node.prev)
     }
 

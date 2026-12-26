@@ -1,0 +1,150 @@
+[
+  {
+    "name": "every kind",
+    "flaw": null,
+    "nodes": [
+      { "id": "text", "parent": "root", "kind": "text", "text": "台詞" },
+      { "id": "root", "parent": null, "kind": "stack", "direction": "column" },
+      { "id": "controls", "parent": "root", "kind": "stack", "direction": "row" },
+      {
+        "id": "button",
+        "parent": "controls",
+        "kind": "button",
+        "label": "Reset",
+        "action": "reset"
+      },
+      {
+        "id": "slider",
+        "parent": "controls",
+        "kind": "slider",
+        "slot": "speed",
+        "value": 1.5,
+        "fallback": 1.0,
+        "min": 0.5,
+        "max": 2.0
+      },
+      {
+        "id": "canvas",
+        "parent": "root",
+        "kind": "canvas",
+        "slot": "pitch",
+        "values": [0.5],
+        "fallback": [0.25],
+        "labels": ["あ"],
+        "min": 0.0,
+        "max": 1.0
+      }
+    ]
+  },
+  {
+    "name": "same id twice",
+    "flaw": "duplicate",
+    "nodes": [
+      { "id": "a", "parent": null, "kind": "stack", "direction": "row" },
+      { "id": "a", "parent": "a", "kind": "text", "text": "" }
+    ]
+  },
+  { "name": "empty", "flaw": "root", "nodes": [] },
+  {
+    "name": "two roots",
+    "flaw": "root",
+    "nodes": [
+      { "id": "a", "parent": null, "kind": "stack", "direction": "row" },
+      { "id": "b", "parent": null, "kind": "stack", "direction": "row" }
+    ]
+  },
+  {
+    "name": "missing parent",
+    "flaw": "orphan",
+    "nodes": [
+      { "id": "a", "parent": null, "kind": "stack", "direction": "row" },
+      { "id": "b", "parent": "missing", "kind": "text", "text": "" }
+    ]
+  },
+  {
+    "name": "child of a text",
+    "flaw": "leaf-parent",
+    "nodes": [
+      { "id": "a", "parent": null, "kind": "stack", "direction": "row" },
+      { "id": "b", "parent": "a", "kind": "text", "text": "" },
+      { "id": "c", "parent": "b", "kind": "text", "text": "" }
+    ]
+  },
+  {
+    "name": "two stacks inside each other",
+    "flaw": "cycle",
+    "nodes": [
+      { "id": "a", "parent": null, "kind": "stack", "direction": "row" },
+      { "id": "b", "parent": "c", "kind": "stack", "direction": "row" },
+      { "id": "c", "parent": "b", "kind": "stack", "direction": "row" }
+    ]
+  },
+  {
+    "name": "stack inside itself",
+    "flaw": "cycle",
+    "nodes": [
+      { "id": "a", "parent": null, "kind": "stack", "direction": "row" },
+      { "id": "b", "parent": "b", "kind": "stack", "direction": "row" }
+    ]
+  },
+  {
+    "name": "shared slot",
+    "flaw": "slot",
+    "nodes": [
+      { "id": "a", "parent": null, "kind": "stack", "direction": "row" },
+      {
+        "id": "b",
+        "parent": "a",
+        "kind": "slider",
+        "slot": "s",
+        "value": 0.0,
+        "fallback": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      {
+        "id": "c",
+        "parent": "a",
+        "kind": "slider",
+        "slot": "s",
+        "value": 0.0,
+        "fallback": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      }
+    ]
+  },
+  {
+    "name": "empty range",
+    "flaw": "range",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "kind": "slider",
+        "slot": "s",
+        "value": 0.0,
+        "fallback": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      }
+    ]
+  },
+  {
+    "name": "values without labels",
+    "flaw": "length",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "kind": "canvas",
+        "slot": "s",
+        "values": [0.0],
+        "fallback": [0.0],
+        "labels": [],
+        "min": 0.0,
+        "max": 1.0
+      }
+    ]
+  }
+]

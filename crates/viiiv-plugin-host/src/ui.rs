@@ -1,0 +1,241 @@
+use std::collections::{HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::bindings::exports::viiiv::plugin::api;
+use crate::error::{Error, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Row,
+    Column,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slider {
+    pub slot: String,
+    pub value: f64,
+    pub fallback: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Canvas {
+    pub slot: String,
+    pub values: Vec<f64>,
+    pub fallback: Vec<f64>,
+    pub labels: Vec<String>,
+    pub min: f64,
+    pub max: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UiKind {
+    Stack { direction: Direction },
+    Text { text: String },
+    Button { label: String, action: String },
+    Slider(Slider),
+    Canvas(Canvas),
+}
+
+/// Serializes to the `UiNode` of `packages/ui-tree`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiNode {
+    pub id: String,
+    pub parent: Option<String>,
+    #[serde(flatten)]
+    pub kind: UiKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Flaw {
+    Duplicate,
+    Root,
+    Orphan,
+    LeafParent,
+    Cycle,
+    Slot,
+    Range,
+    Length,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct UiTree(Vec<UiNode>);
+
+impl UiTree {
+    pub fn nodes(&self) -> &[UiNode] {
+        &self.0
+    }
+}
+
+impl TryFrom<Vec<UiNode>> for UiTree {
+    type Error = Error;
+
+    fn try_from(nodes: Vec<UiNode>) -> Result<Self> {
+        match find_flaw(&nodes) {
+            None => Ok(Self(nodes)),
+            Some((flaw, node)) => Err(Error::InvalidUi {
+                flaw,
+                node: node.to_owned(),
+            }),
+        }
+    }
+}
+
+fn find_flaw(nodes: &[UiNode]) -> Option<(Flaw, &str)> {
+    let mut by_id = HashMap::new();
+    let mut slots = HashSet::new();
+    for node in nodes {
+        let id = node.id.as_str();
+        if by_id.insert(id, node).is_some() {
+            return Some((Flaw::Duplicate, id));
+        }
+        let (slot, min, max, values) = match &node.kind {
+            UiKind::Stack { .. } | UiKind::Text { .. } | UiKind::Button { .. } => continue,
+            UiKind::Slider(slider) => {
+                let values = vec![slider.value, slider.fallback];
+                (&slider.slot, slider.min, slider.max, values)
+            }
+            UiKind::Canvas(canvas) => {
+                let values = [&canvas.values[..], &canvas.fallback].concat();
+                (&canvas.slot, canvas.min, canvas.max, values)
+            }
+        };
+        if !slots.insert(slot) {
+            return Some((Flaw::Slot, id));
+        }
+        // JSON cannot carry NaN and infinity to the clients.
+        let is_finite = [min, max].iter().chain(&values).all(|v| v.is_finite());
+        if min >= max || !is_finite {
+            return Some((Flaw::Range, id));
+        }
+        if let UiKind::Canvas(canvas) = &node.kind
+            && [canvas.values.len(), canvas.fallback.len()] != [canvas.labels.len(); 2]
+        {
+            return Some((Flaw::Length, id));
+        }
+    }
+
+    let mut roots = Vec::new();
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for node in nodes {
+        let id = node.id.as_str();
+        let Some(parent) = node.parent.as_deref() else {
+            roots.push(id);
+            continue;
+        };
+        match by_id.get(parent) {
+            None => return Some((Flaw::Orphan, id)),
+            Some(UiNode {
+                kind: UiKind::Stack { .. },
+                ..
+            }) => children.entry(parent).or_default().push(id),
+            Some(_) => return Some((Flaw::LeafParent, id)),
+        }
+    }
+    let [root] = roots[..] else {
+        return Some((Flaw::Root, roots.get(1).unwrap_or(&"missing")));
+    };
+
+    let mut reached = HashSet::from([root]);
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        for child in children.remove(id).unwrap_or_default() {
+            reached.insert(child);
+            pending.push(child);
+        }
+    }
+    let unreached = nodes.iter().find(|node| !reached.contains(&*node.id))?;
+    Some((Flaw::Cycle, &unreached.id))
+}
+
+impl From<api::UiNode> for UiNode {
+    fn from(node: api::UiNode) -> Self {
+        let kind = match node.kind {
+            api::UiKind::Stack(direction) => UiKind::Stack {
+                direction: match direction {
+                    api::Direction::Row => Direction::Row,
+                    api::Direction::Column => Direction::Column,
+                },
+            },
+            api::UiKind::Text(text) => UiKind::Text { text },
+            api::UiKind::Button(api::Button { label, action }) => UiKind::Button { label, action },
+            api::UiKind::Slider(slider) => UiKind::Slider(Slider {
+                slot: slider.slot,
+                value: slider.value,
+                fallback: slider.fallback,
+                min: slider.min,
+                max: slider.max,
+            }),
+            api::UiKind::Canvas(canvas) => UiKind::Canvas(Canvas {
+                slot: canvas.slot,
+                values: canvas.values,
+                fallback: canvas.fallback,
+                labels: canvas.labels,
+                min: canvas.min,
+                max: canvas.max,
+            }),
+        };
+        Self {
+            id: node.id,
+            parent: node.parent,
+            kind,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        nodes: Vec<UiNode>,
+        flaw: Option<Flaw>,
+    }
+
+    #[test]
+    fn agrees_with_the_clients_on_every_shared_tree() {
+        let json = include_str!("../../../packages/ui-tree/test/trees.json");
+        let cases: Vec<Case> = serde_json::from_str(json).unwrap();
+        let originals: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+        for (case, original) in cases.into_iter().zip(originals) {
+            let serialized = serde_json::to_value(&case.nodes).unwrap();
+            assert_eq!(serialized, original["nodes"], "{}", case.name);
+            let flaw = find_flaw(&case.nodes).map(|(flaw, _)| flaw);
+            assert_eq!(flaw, case.flaw, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn rejects_numbers_that_json_cannot_carry() {
+        let slider = |value, max| {
+            let kind = UiKind::Slider(Slider {
+                slot: "s".into(),
+                value,
+                fallback: 0.0,
+                min: 0.0,
+                max,
+            });
+            [UiNode {
+                id: "a".into(),
+                parent: None,
+                kind,
+            }]
+        };
+        assert_eq!(find_flaw(&slider(0.0, 1.0)), None);
+        for nodes in [
+            slider(f64::NAN, 1.0),
+            slider(0.0, f64::NAN),
+            slider(0.0, f64::INFINITY),
+        ] {
+            assert_eq!(find_flaw(&nodes), Some((Flaw::Range, "a")));
+        }
+    }
+}
