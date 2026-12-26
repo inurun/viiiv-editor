@@ -3,6 +3,14 @@ import { useCallback, useRef, useState } from "react";
 
 import { ipc, type Row, type Window } from "./ipc";
 
+function reuse(previous: readonly Row[], next: Row[]) {
+  const known = new Map(previous.map((row) => [row.id, row]));
+  return next.map((row) => {
+    const old = known.get(row.id);
+    return old && JSON.stringify(old) === JSON.stringify(row) ? old : row;
+  });
+}
+
 export type Script = ReturnType<typeof useScript>;
 
 export function useScript() {
@@ -14,7 +22,6 @@ export function useScript() {
   const selectedId = useRef<number | null>(null);
   const loading = useRef<Promise<void> | null>(null);
   const isStale = useRef(false);
-  const epoch = useRef(0);
 
   const reload = useCallback(() => {
     isStale.current = true;
@@ -28,8 +35,8 @@ export function useScript() {
             ipc.window(start, count),
             id === null ? null : ipc.row(id),
           ]);
-          setWindow(nextWindow);
-          setSelected(row);
+          setWindow((previous) => ({ ...nextWindow, rows: reuse(previous.rows, nextWindow.rows) }));
+          setSelected((previous) => row && reuse(previous ? [previous] : [], [row])[0]!);
         }
       } finally {
         loading.current = null;
@@ -52,19 +59,19 @@ export function useScript() {
   );
 
   const createOwnSlots = () => {
-    const owner = epoch.current;
+    const writer = ipc.writer();
     return createSlots(async (key, value) => {
-      if (owner !== epoch.current) return;
       const [field, id] = key.split(":") as [string, string];
-      if (field === "text") await ipc.setText(Number(id), value as string);
-      else await ipc.setExt(Number(id), field, value);
-      await reload();
+      if (field === "text") await writer.setText(Number(id), value as string);
+      else if (value === null) await writer.unsetExt(Number(id), field);
+      else await writer.setExt(Number(id), field, value);
+      // The write is committed, so a failed reload must not mark the slot as rejected.
+      await reload().catch((reason) => setError(String(reason)));
     });
   };
 
   const open = (dir: string) =>
     run(async () => {
-      epoch.current++;
       await ipc.openScript(dir);
       range.current = { start: 0, count: 100 };
       selectedId.current = null;

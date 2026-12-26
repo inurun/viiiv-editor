@@ -15,7 +15,7 @@ export function createMock() {
     await new Promise((resolve) => setTimeout(resolve, ROUND_TRIP_MS));
     const [field, id] = key.split(":") as [keyof AccentLine, string];
     if (field === "text" && value === "") throw new Error("台詞が空です");
-    edited.set(Number(id), { ...line(Number(id)), [field]: value });
+    edited.set(Number(id), { ...line(Number(id)), [field]: value ?? undefined });
     version++;
     listeners.forEach((listener) => listener());
   }

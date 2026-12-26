@@ -11,32 +11,51 @@ export type Row = {
 };
 
 export type Window = { start: number; total: number; rows: Row[] };
-export type Summary = { total: number; ver: number };
 export type Match = { index: number; id: number; text: string };
 
 let writes: Promise<unknown> = Promise.resolve();
+let openings = 0;
 
 const read = <T>(command: string, args?: Record<string, unknown>) =>
   writes.then(() => invoke<T>(command, args));
 
 // Tauri runs async commands concurrently, so writes are chained to keep the order of user actions.
-function write<T>(command: string, args?: Record<string, unknown>) {
-  const next = read<T>(command, args);
+function chain<T>(run: () => Promise<T>) {
+  const next = writes.then(run);
   writes = next.catch(() => {});
   return next;
 }
 
+const write = <T>(command: string, args?: Record<string, unknown>) =>
+  chain(() => invoke<T>(command, args));
+
+function writer() {
+  const opening = openings;
+  const own = (command: string, args: Record<string, unknown>) =>
+    chain(async () => {
+      if (opening !== openings) throw new Error("別の Script を開いています");
+      await invoke<void>(command, args);
+    });
+  return {
+    setText: (id: number, text: string) => own("set_text", { id, text }),
+    setExt: (id: number, ns: string, value: unknown) => own("set_ext", { id, ns, value }),
+    unsetExt: (id: number, ns: string) => own("unset_ext", { id, ns }),
+  };
+}
+
 export const ipc = {
-  openScript: (dir: string) => write<Summary>("open_script", { dir }),
-  summary: () => read<Summary>("summary"),
+  openScript: (dir: string) =>
+    chain(async () => {
+      await invoke<void>("open_script", { dir });
+      openings++;
+    }),
+  writer,
   window: (start: number, count: number) => read<Window>("window", { start, count }),
   row: (id: number) => read<Row | null>("row", { id }),
   search: (query: string) => read<Match[]>("search", { query }),
   insertRow: (after: number | null, kind: Kind, text: string) =>
     write<number>("insert_row", { after, kind, text }),
   deleteRow: (id: number) => write<void>("delete_row", { id }),
-  setText: (id: number, text: string) => write<void>("set_text", { id, text }),
-  setExt: (id: number, ns: string, value: unknown) => write<void>("set_ext", { id, ns, value }),
   undo: () => write<void>("undo"),
   redo: () => write<void>("redo"),
   flush: () => write<void>("flush"),

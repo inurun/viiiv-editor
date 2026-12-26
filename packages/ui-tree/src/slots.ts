@@ -1,10 +1,15 @@
-export type SlotValue = string | number | readonly number[];
+export type SlotValue = string | number | readonly number[] | null;
 
 export type Slot =
   | { state: "editing"; value: SlotValue }
   | { state: "rejected"; value: SlotValue; reason: string };
 
 export type Slots = ReturnType<typeof createSlots>;
+
+export function slotValue<V extends SlotValue>(slot: Slot | undefined, value: V, fallback = value) {
+  if (!slot) return value;
+  return (slot.value as V | null) ?? fallback;
+}
 
 export function createSlots(send: (key: string, value: SlotValue) => Promise<void>) {
   const slots = new Map<string, Slot>();
@@ -31,9 +36,10 @@ export function createSlots(send: (key: string, value: SlotValue) => Promise<voi
       await send(key, sent);
     } catch (error) {
       inFlight.delete(key);
-      queued.delete(key);
-      const value = slots.get(key)?.value ?? sent;
-      set(key, { state: "rejected", value, reason: String(error) });
+      const isSuperseded = slots.get(key)?.value !== sent;
+      const isQueued = queued.delete(key);
+      if (!isSuperseded) set(key, { state: "rejected", value: sent, reason: String(error) });
+      else if (isQueued) await commit(key);
       return;
     }
     inFlight.delete(key);

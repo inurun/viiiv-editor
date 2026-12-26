@@ -1,9 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use viiiv_core::{
     ClientId, Commit, Durability, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, Op, Result,
-    RowId, Script, Ver,
+    RowId, Script,
 };
 
 const MAX_WINDOW: usize = 1_000;
@@ -26,12 +26,6 @@ pub(crate) struct Window {
 }
 
 #[derive(Serialize)]
-pub(crate) struct Summary {
-    total: usize,
-    ver: Ver,
-}
-
-#[derive(Serialize)]
 pub(crate) struct Match {
     index: usize,
     id: RowId,
@@ -39,6 +33,7 @@ pub(crate) struct Match {
 }
 
 pub(crate) struct Session {
+    dir: PathBuf,
     script: Script,
     order: Vec<RowId>,
     pitch: Namespace,
@@ -63,14 +58,19 @@ impl Session {
             pitch,
             speed,
             author: "desktop".to_owned().into(),
+            dir: dir.canonicalize()?,
         })
     }
 
-    pub(crate) fn summary(&self) -> Summary {
-        Summary {
-            total: self.order.len(),
-            ver: self.script.ver(),
+    pub(crate) fn switch(current: &mut Option<Self>, dir: &Path) -> Result<()> {
+        let is_reopening = current
+            .as_ref()
+            .is_some_and(|session| dir.canonicalize().is_ok_and(|dir| dir == session.dir));
+        if is_reopening {
+            *current = None;
         }
+        *current = Some(Self::open(dir)?);
+        Ok(())
     }
 
     pub(crate) fn window(&self, start: usize, count: usize) -> Result<Window> {
@@ -139,6 +139,11 @@ impl Session {
             .map(drop)
     }
 
+    pub(crate) fn unset_ext(&mut self, id: RowId, ns: Namespace) -> Result<()> {
+        self.edit(Edit::Field(FieldEdit::UnsetExt { id, ns }))
+            .map(drop)
+    }
+
     pub(crate) fn undo(&mut self) -> Result<()> {
         let commit = self.script.undo(&self.author)?;
         commit.iter().for_each(|commit| self.reindex(commit));
@@ -197,6 +202,23 @@ mod tests {
     fn texts(session: &Session) -> Vec<Box<str>> {
         let window = session.window(0, MAX_WINDOW).unwrap();
         window.rows.into_iter().map(|row| row.text).collect()
+    }
+
+    #[test]
+    fn a_failed_switch_keeps_the_open_script() {
+        let root = std::env::temp_dir().join(format!("viiiv-switch-test-{}", std::process::id()));
+        let mut current = None;
+        Session::switch(&mut current, &root.join("a")).unwrap();
+        fs::write(root.join("file"), "").unwrap();
+
+        assert!(Session::switch(&mut current, &root.join("file")).is_err());
+        let session = current.as_mut().unwrap();
+        session.insert(None, Kind::Line, "a").unwrap();
+
+        Session::switch(&mut current, &root.join("a")).unwrap();
+        assert_eq!(texts(current.as_ref().unwrap()), [Box::from("a")]);
+        drop(current);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

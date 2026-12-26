@@ -3,26 +3,36 @@
 mod session;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use tauri::{AppHandle, Manager, State};
 use viiiv_core::{ExtValue, Kind, Namespace, RowId};
 
-use session::{Match, RowView, Session, Summary, Window};
+use session::{Match, RowView, Session, Window};
 
 #[derive(Default)]
 struct Open(Mutex<Option<Session>>);
 
 type Reply<T> = Result<T, String>;
 
+// A panic may leave the row index behind the script, so the script has to be opened again.
+fn lock(open: &Open) -> MutexGuard<'_, Option<Session>> {
+    open.0.lock().unwrap_or_else(|poisoned| {
+        open.0.clear_poison();
+        let mut session = poisoned.into_inner();
+        *session = None;
+        session
+    })
+}
+
 fn with<T>(open: &Open, run: impl FnOnce(&mut Session) -> viiiv_core::Result<T>) -> Reply<T> {
-    let mut session = open.0.lock().map_err(|error| error.to_string())?;
+    let mut session = lock(open);
     let session = session.as_mut().ok_or("no script is open")?;
     run(session).map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
-fn open_script(app: AppHandle, open: State<Open>, dir: String) -> Reply<Summary> {
+fn open_script(app: AppHandle, open: State<Open>, dir: String) -> Reply<()> {
     let dir = if dir.is_empty() {
         let data = app
             .path()
@@ -32,16 +42,7 @@ fn open_script(app: AppHandle, open: State<Open>, dir: String) -> Reply<Summary>
     } else {
         PathBuf::from(dir)
     };
-    let mut session = open.0.lock().map_err(|error| error.to_string())?;
-    // Reopening the same directory needs the old lock released first.
-    *session = None;
-    let opened = Session::open(&dir).map_err(|error| error.to_string())?;
-    Ok(session.insert(opened).summary())
-}
-
-#[tauri::command(async)]
-fn summary(open: State<Open>) -> Reply<Summary> {
-    with(&open, |session| Ok(session.summary()))
+    Session::switch(&mut lock(&open), &dir).map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
@@ -81,6 +82,11 @@ fn set_ext(open: State<Open>, id: RowId, ns: Namespace, value: serde_json::Value
 }
 
 #[tauri::command(async)]
+fn unset_ext(open: State<Open>, id: RowId, ns: Namespace) -> Reply<()> {
+    with(&open, |session| session.unset_ext(id, ns))
+}
+
+#[tauri::command(async)]
 fn undo(open: State<Open>) -> Reply<()> {
     with(&open, Session::undo)
 }
@@ -100,7 +106,6 @@ fn main() -> tauri::Result<()> {
         .manage(Open::default())
         .invoke_handler(tauri::generate_handler![
             open_script,
-            summary,
             window,
             row,
             search,
@@ -108,6 +113,7 @@ fn main() -> tauri::Result<()> {
             delete_row,
             set_text,
             set_ext,
+            unset_ext,
             undo,
             redo,
             flush

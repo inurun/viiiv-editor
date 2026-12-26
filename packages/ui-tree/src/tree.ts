@@ -4,8 +4,14 @@ export type UiNode = { id: string; parent: string | null } & (
   | { kind: "stack"; direction: "row" | "column" }
   | { kind: "text"; text: string }
   | { kind: "button"; label: string; action: string }
-  | ({ kind: "slider"; slot: string; value: number } & Range)
-  | ({ kind: "canvas"; slot: string; values: number[]; labels: string[] } & Range)
+  | ({ kind: "slider"; slot: string; value: number; fallback: number } & Range)
+  | ({
+      kind: "canvas";
+      slot: string;
+      values: number[];
+      fallback: number[];
+      labels: string[];
+    } & Range)
 );
 
 export type UiTree = {
@@ -14,7 +20,7 @@ export type UiTree = {
   ui: "declarative" | "custom";
 };
 
-type Flaw = "duplicate" | "root" | "orphan" | "leaf-parent" | "cycle";
+type Flaw = "duplicate" | "root" | "orphan" | "leaf-parent" | "cycle" | "slot" | "range" | "length";
 
 export class UiTreeError extends Error {
   readonly flaw: Flaw;
@@ -27,9 +33,19 @@ export class UiTreeError extends Error {
 
 export function buildTree(nodes: readonly UiNode[]): UiTree {
   const byId = new Map<string, UiNode>();
+  const slots = new Set<string>();
   for (const node of nodes) {
     if (byId.has(node.id)) throw new UiTreeError("duplicate", node.id);
     byId.set(node.id, node);
+    if (node.kind !== "slider" && node.kind !== "canvas") continue;
+    if (slots.has(node.slot)) throw new UiTreeError("slot", node.id);
+    slots.add(node.slot);
+    if (!(node.min < node.max)) throw new UiTreeError("range", node.id);
+    if (node.kind !== "canvas") continue;
+    const { values, fallback, labels } = node;
+    if (values.length !== labels.length || fallback.length !== labels.length) {
+      throw new UiTreeError("length", node.id);
+    }
   }
 
   const roots: UiNode[] = [];

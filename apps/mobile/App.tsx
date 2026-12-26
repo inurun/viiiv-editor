@@ -1,10 +1,10 @@
-import { accentTree, buildTree, defaultPitch } from "@viiiv/ui-tree";
+import { accentTree, buildTree } from "@viiiv/ui-tree";
 import { useState, useSyncExternalStore } from "react";
-import { StyleSheet, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, StyleSheet, TextInput, View } from "react-native";
 
 import { createMock, ROW_COUNT } from "./src/mock";
 import { RowList } from "./src/RowList";
-import { TreeView } from "./src/TreeView";
+import { Rejection, TreeView } from "./src/TreeView";
 import { useSlot } from "./src/useSlot";
 
 const mock = createMock();
@@ -24,14 +24,14 @@ export function App() {
   }
 
   function reset() {
-    mock.slots.input(`pitch:${selected}`, defaultPitch(line.text));
-    mock.slots.input(`speed:${selected}`, 1);
+    mock.slots.input(`pitch:${selected}`, null);
+    mock.slots.input(`speed:${selected}`, null);
     void mock.slots.commit(`pitch:${selected}`);
     void mock.slots.commit(`speed:${selected}`);
   }
 
   return (
-    <View style={styles.container}>
+    <KeyboardAvoidingView behavior="padding" style={styles.container}>
       <RowList
         ids={ids}
         line={mock.line}
@@ -48,9 +48,10 @@ export function App() {
           style={styles.input}
           value={(textSlot?.value as string | undefined) ?? line.text}
         />
+        <Rejection slots={mock.slots} slotKey={textKey} />
         <TreeView act={reset} slots={mock.slots} tree={tree} />
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

@@ -37,6 +37,38 @@ test("rejects broken trees", () => {
   flawOf([stack("a", null), stack("b", "b")], "cycle");
 });
 
+const slider = (id: string, slot: string, max = 1): UiNode => ({
+  id,
+  parent: "a",
+  kind: "slider",
+  slot,
+  value: 0,
+  fallback: 0,
+  min: 0,
+  max,
+});
+
+test("rejects broken controls", () => {
+  flawOf([stack("a", null), slider("b", "s"), slider("c", "s")], "slot");
+  flawOf([stack("a", null), slider("b", "s", 0)], "range");
+  const canvas: UiNode = {
+    id: "b",
+    parent: "a",
+    kind: "canvas",
+    slot: "s",
+    values: [0],
+    fallback: [0],
+    labels: [],
+    min: 0,
+    max: 1,
+  };
+  flawOf([stack("a", null), canvas], "length");
+});
+
+test("an empty line has no bars", () => {
+  assert.equal(buildTree(accentTree({ id: 1, text: "" })).ui, "declarative");
+});
+
 test("a canvas makes the UI custom", () => {
   assert.equal(buildTree([stack("a", null), text("b", "a")]).ui, "declarative");
   assert.equal(buildTree(accentTree({ id: 1, text: "こんにちは" })).ui, "custom");

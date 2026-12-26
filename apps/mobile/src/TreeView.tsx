@@ -1,4 +1,12 @@
-import { barAt, paint, valueAt, type Slots, type UiNode, type UiTree } from "@viiiv/ui-tree";
+import {
+  barAt,
+  paint,
+  slotValue,
+  valueAt,
+  type Slots,
+  type UiNode,
+  type UiTree,
+} from "@viiiv/ui-tree";
 import { Button, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import { useRef } from "react";
 
@@ -57,7 +65,7 @@ function useDrag(slots: Slots, key: string, move: (x: number, y: number) => void
 function Slider({ node, slots }: Props<"slider">) {
   const slot = useSlot(slots, node.slot);
   const width = useRef(1);
-  const value = (slot?.value as number | undefined) ?? node.value;
+  const value = slotValue(slot, node.value, node.fallback);
   const drag = useDrag(slots, node.slot, (x) =>
     slots.input(node.slot, valueAt(x / width.current, node.min, node.max)),
   );
@@ -83,9 +91,9 @@ const HEIGHT = 160;
 function Bars({ node, slots }: Props<"canvas">) {
   const slot = useSlot(slots, node.slot);
   const width = useRef(1);
-  const values = (slot?.value as number[] | undefined) ?? node.values;
+  const values = slotValue(slot, node.values, node.fallback);
   const drag = useDrag(slots, node.slot, (x, y) => {
-    const current = (slots.get(node.slot)?.value as number[] | undefined) ?? node.values;
+    const current = slotValue(slots.get(node.slot), node.values, node.fallback);
     const value = valueAt(1 - y / HEIGHT, node.min, node.max);
     slots.input(node.slot, paint(current, barAt(x, width.current, current.length), value));
   });
@@ -120,7 +128,7 @@ function Bars({ node, slots }: Props<"canvas">) {
   );
 }
 
-function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string }) {
+export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string }) {
   const slot = useSlot(slots, slotKey);
   if (slot?.state !== "rejected") return null;
   return <Button onPress={() => slots.discard(slotKey)} title={`${slot.reason}（破棄）`} />;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createSlots, type SlotValue } from "../src/index.ts";
+import { createSlots, slotValue, type SlotValue } from "../src/index.ts";
 
 function harness() {
   const sent: { value: SlotValue; accept: () => void; reject: (reason: string) => void }[] = [];
@@ -69,4 +69,38 @@ test("uncommitted input survives an earlier accept", async () => {
   await done;
   assert.equal(sent.length, 1);
   assert.equal(slots.get("k")?.value, 2);
+});
+
+test("a rejection sends the value confirmed during the round trip", async () => {
+  const { slots, sent } = harness();
+  slots.input("k", "");
+  const first = slots.commit("k");
+  slots.input("k", "ok");
+  await slots.commit("k");
+  sent[0]!.reject("empty");
+  await new Promise(setImmediate);
+  assert.deepEqual(slots.get("k"), { state: "editing", value: "ok" });
+  assert.equal(sent[1]?.value, "ok");
+  sent[1]!.accept();
+  await first;
+  assert.equal(slots.get("k"), undefined);
+});
+
+test("a rejection leaves newer unconfirmed input committable", async () => {
+  const { slots, sent } = harness();
+  slots.input("k", 1);
+  const first = slots.commit("k");
+  slots.input("k", 2);
+  sent[0]!.reject("conflict");
+  await first;
+  assert.deepEqual(slots.get("k"), { state: "editing", value: 2 });
+  void slots.commit("k");
+  assert.equal(sent[1]?.value, 2);
+});
+
+test("a null slot shows the fallback", () => {
+  const { slots } = harness();
+  assert.equal(slotValue(slots.get("k"), 2, 1), 2);
+  slots.input("k", null);
+  assert.equal(slotValue(slots.get("k"), 2, 1), 1);
 });

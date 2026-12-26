@@ -1,4 +1,12 @@
-import { barAt, paint, valueAt, type Slots, type UiNode, type UiTree } from "@viiiv/ui-tree";
+import {
+  barAt,
+  paint,
+  slotValue,
+  valueAt,
+  type Slots,
+  type UiNode,
+  type UiTree,
+} from "@viiiv/ui-tree";
 import { useEffect, useRef, type PointerEvent } from "react";
 
 import { useSlot } from "./useSlot";
@@ -57,7 +65,7 @@ function Slider({ node, slots }: Props<"slider">) {
         onPointerUp={commit}
         step="0.01"
         type="range"
-        value={(slot?.value as number | undefined) ?? node.value}
+        value={slotValue(slot, node.value, node.fallback)}
       />
       <Rejection slots={slots} slotKey={node.slot} />
     </label>
@@ -70,7 +78,7 @@ const HEIGHT = 160;
 function Bars({ node, slots }: Props<"canvas">) {
   const slot = useSlot(slots, node.slot);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const values = (slot?.value as number[] | undefined) ?? node.values;
+  const values = slotValue(slot, node.values, node.fallback);
 
   useEffect(() => {
     const context = canvas.current?.getContext("2d");
@@ -89,7 +97,7 @@ function Bars({ node, slots }: Props<"canvas">) {
   function drag(event: PointerEvent<HTMLCanvasElement>) {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
     const box = event.currentTarget.getBoundingClientRect();
-    const current = (slots.get(node.slot)?.value as number[] | undefined) ?? node.values;
+    const current = slotValue(slots.get(node.slot), node.values, node.fallback);
     const at = barAt(event.clientX - box.left, box.width, current.length);
     const fraction = 1 - (event.clientY - box.top) / (box.height * (1 - 16 / HEIGHT));
     slots.input(node.slot, paint(current, at, valueAt(fraction, node.min, node.max)));

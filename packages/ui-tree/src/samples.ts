@@ -11,34 +11,37 @@ export type AccentLine = {
 
 const moras = (text: string) => Array.from(text).slice(0, MAX_MORAS);
 
-export function defaultPitch(text: string) {
+function defaultPitch(text: string) {
   return moras(text).map((mora) => 0.2 + ((mora.codePointAt(0) ?? 0) % 7) / 10);
 }
 
-export function accentTree({ id, text, pitch, speed = 1 }: AccentLine): UiNode[] {
+export function accentTree({ id, text, pitch, speed }: AccentLine): UiNode[] {
   const labels = moras(text);
-  const defaults = defaultPitch(text);
-  const values = labels.map((_, at) => pitch?.[at] ?? defaults[at]!);
+  const fallback = defaultPitch(text);
+  const values = fallback.map((value, at) => pitch?.[at] ?? value);
+  const bars: UiNode = {
+    id: "pitch",
+    parent: "root",
+    kind: "canvas",
+    slot: `pitch:${id}`,
+    values,
+    fallback,
+    labels,
+    min: 0,
+    max: 1,
+  };
   return [
     { id: "root", parent: null, kind: "stack", direction: "column" },
     { id: "text", parent: "root", kind: "text", text },
-    {
-      id: "pitch",
-      parent: "root",
-      kind: "canvas",
-      slot: `pitch:${id}`,
-      values,
-      labels,
-      min: 0,
-      max: 1,
-    },
+    ...(labels.length > 0 ? [bars] : []),
     { id: "controls", parent: "root", kind: "stack", direction: "row" },
     {
       id: "speed",
       parent: "controls",
       kind: "slider",
       slot: `speed:${id}`,
-      value: speed,
+      value: speed ?? 1,
+      fallback: 1,
       min: 0.5,
       max: 2,
     },

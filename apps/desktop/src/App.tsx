@@ -1,4 +1,4 @@
-import { accentTree, buildTree, defaultPitch, type Slots } from "@viiiv/ui-tree";
+import { accentTree, buildTree, type Slots } from "@viiiv/ui-tree";
 import { useMemo, useRef, useState } from "react";
 
 import { ipc, type Match, type Row } from "./ipc";
@@ -110,8 +110,8 @@ function Panel({ row, slots }: { row: Row; slots: Slots }) {
   );
 
   function act() {
-    slots.input(`pitch:${row.id}`, defaultPitch(row.text));
-    slots.input(`speed:${row.id}`, 1);
+    slots.input(`pitch:${row.id}`, null);
+    slots.input(`speed:${row.id}`, null);
     void slots.commit(`pitch:${row.id}`);
     void slots.commit(`speed:${row.id}`);
   }
