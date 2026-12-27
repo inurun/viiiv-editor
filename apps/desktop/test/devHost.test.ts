@@ -27,7 +27,7 @@ test("the development Host edits, searches, undoes and redoes outside Tauri", as
   await ipc.flush();
   expect(await texts()).toEqual(["b", "d"]);
   expect(await ipc.search("d")).toEqual([{ index: 1, id: last, text: "d" }]);
-  await expect(ipc.deleteRow(first)).rejects.toThrow("does not exist");
+  await expect(ipc.deleteRow(first)).rejects.toBe(`row ${first} does not exist`);
 
   for (let step = 0; step < 7; step++) await ipc.undo();
   expect(await texts()).toEqual([]);
@@ -37,12 +37,15 @@ test("the development Host edits, searches, undoes and redoes outside Tauri", as
   expect(tauri).not.toHaveBeenCalled();
 });
 
-test("demo:N opens N rows and a reopened Script keeps its rows", async () => {
+test("demo:N opens N rows and reopening keeps them but drops the history", async () => {
   await ipc.openScript("demo:50000");
   expect((await ipc.window(49_999, 100)).rows).toMatchObject([{ id: 50_000 }]);
   await ipc.deleteRow(1);
   await ipc.openScript("");
   await ipc.openScript("demo:50000");
+  await ipc.undo();
+  expect((await ipc.window(0, 0)).total).toBe(49_999);
+  await ipc.redo();
   expect((await ipc.window(0, 0)).total).toBe(49_999);
 });
 

@@ -10,7 +10,6 @@ const SAMPLE: [Kind, string][] = [
   ["line", "それでは始めましょう"],
 ];
 
-// Applies one change and returns the change that reverts it.
 type Step = () => Step;
 
 type Script = { rows: Row[]; nextId: number; undo: Step[]; redo: Step[] };
@@ -52,7 +51,7 @@ function create(dir: string): Script {
 
 function position({ rows }: Script, id: number) {
   const at = rows.findIndex((row) => row.id === id);
-  if (at < 0) throw new Error(`row ${id} does not exist`);
+  if (at < 0) throw `row ${id} does not exist`;
   return at;
 }
 
@@ -96,11 +95,13 @@ function replay(from: Step[], to: Step[]) {
 function run(command: string, args: Args): unknown {
   if (command === "open_script") {
     opened = scripts.get(args.dir) ?? create(args.dir);
+    opened.undo = [];
+    opened.redo = [];
     scripts.set(args.dir, opened);
     return;
   }
   const script = opened;
-  if (!script) throw new Error("no script is open");
+  if (!script) throw "no script is open";
   const { rows } = script;
   switch (command) {
     case "window": {
@@ -135,7 +136,7 @@ function run(command: string, args: Args): unknown {
     case "flush":
       return;
     default:
-      throw new Error(`unknown command: ${command}`);
+      throw `unknown command: ${command}`;
   }
 }
 

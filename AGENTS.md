@@ -30,12 +30,12 @@
   - デスクトップとモバイルで同等の機能性を前提とする
   - `Declarative UI`の可用性はCoreが、`Custom UI`の可用性はPluginが担保する
 
-## ブラウザでの UI 確認
+## ブラウザでのUI確認
 
-- `apps/desktop` の UI 変更は、`pnpm --filter @viiiv/desktop dev` で起動した <http://localhost:1420> を通常のブラウザ（agent-browser など）で操作し、スクショとコンソールエラー 0 件を確認しろ
-- Tauri の外では開発用 Host（[`devHost.ts`](apps/desktop/src/devHost.ts)）が応える。Script のフォルダは、空欄がサンプル、`demo:50000` が 50,000 行
-- `ipc.ts` にコマンドを足すときは開発用 Host にも足せ
-- 確認後は dev サーバーを止めろ
+- `apps/desktop`のUI変更は、`pnpm --filter @viiiv/desktop dev`で起動した<http://localhost:1420>を通常のブラウザ（agent-browserなど）で操作し、スクショとコンソールエラー0件を確認しろ
+- Tauriの外では開発用Host（[`devHost.ts`](apps/desktop/src/devHost.ts)）が応える。Scriptのフォルダは、空欄がサンプル、`demo:50000`が50,000行
+- `ipc.ts`にコマンドを足すときは開発用Hostにも足せ
+- 確認後はdevサーバーを止めろ
 
 ## 文章とコメントのルール
 
