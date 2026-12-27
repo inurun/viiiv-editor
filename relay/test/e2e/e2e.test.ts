@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 
 import { startRelay } from "../relay.ts";
@@ -180,7 +181,7 @@ describe("one Host", { concurrency: false }, () => {
         startPhone(code),
         startPhone({ ...pairing, hostKey: used.pairing().deviceKey }),
         startPhone({ ...pairing, deviceKey: other }),
-        startPhone({ ...pairing, secret: other }),
+        startPhone({ ...pairing, deviceKey: "C".repeat(43), secret: other }),
       ];
       await Promise.all(strangers.map(refused));
 
@@ -196,6 +197,69 @@ describe("one Host", { concurrency: false }, () => {
       await Promise.all([phone, used].map(refused));
       assert.deepEqual((await host.view()).devices, []);
       [used, ...strangers].forEach((stranger) => stranger.host.stop());
+    }));
+
+  test("a selection during a scroll does not end the connection", () =>
+    withHost(1_000, async (_host, start) => {
+      const phone = await start(createWire(ROUND_TRIP_MS));
+      const { rows, select, show, panel } = phone.workspace();
+      const states: string[] = [];
+      phone.host.state.subscribe(() => states.push(phone.host.state.get()));
+      select(10);
+      await until(() => panel.get()?.row.id === 10);
+      // The Host still counts row 10 as shown when it answers the first of these.
+      show(500, 100);
+      show(0, 100);
+      select(20);
+      await until(() => rows.view().start === 0 && panel.get()?.row.id === 20);
+      assert.deepEqual(
+        rows.view().ids.slice(0, 20),
+        Array.from({ length: 20 }, (_, at) => at + 1),
+      );
+      assert.equal(phone.text(10), "これは10行目の台詞です。");
+      assert.deepEqual(states, []);
+    }));
+
+  test("a phone that missed the end of the pairing gets in after the code is gone", () =>
+    withHost(1, async (host) => {
+      const wire = createWire();
+      let replies = 0;
+      // Only the reply to the greeting arrives.
+      wire.change = ({ isSent, bytes }) => (isSent || replies++ === 0 ? [bytes] : []);
+      const phone = startPhone(await host.offer(), wire);
+      try {
+        await until(async () => (await host.view()).devices.length === 1);
+        assert.notEqual(phone.pairing().secret, null);
+        await host.offer();
+        wire.change = ({ bytes }) => [bytes];
+        wire.cut();
+        await phone.ready();
+        assert.equal(phone.pairing().secret, null);
+        assert.equal((await host.view()).devices.length, 1);
+      } finally {
+        phone.host.stop();
+      }
+    }));
+
+  test("a Host whose room was taken over waits for the person", () =>
+    withHost(1, async (host) => {
+      const { room_secret: secret } = await host.settings();
+      const name = createHash("sha256")
+        .update(Buffer.from(secret, "base64url"))
+        .digest("base64url");
+      const headers = { Authorization: `Bearer ${secret}` };
+      const options = { headers } as unknown as string[];
+      const other = new WebSocket(`${relay.url}/host/${name}`, options);
+      const isReplaced = new Promise((resolve) => other.addEventListener("message", resolve));
+      const link = async () => (await host.view()).link;
+      await until(async () => (await link()).state === "failed");
+      assert.match((await link()).reason!, /another viiiv/);
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      assert.equal((await link()).state, "failed");
+      assert.equal(other.readyState, WebSocket.OPEN);
+      await host.run(`relay ${relay.url}`);
+      await until(async () => (await link()).state === "online");
+      await isReplaced;
     }));
 
   test("a restarted Host still knows the phone and repeats nothing", () =>
@@ -221,13 +285,16 @@ describe("one Host", { concurrency: false }, () => {
       const { rows, show, slots } = phone.workspace();
       assert.equal(rows.view().total, 50_000);
       const sizes = () => phone.wire.frames.reduce((sum, { bytes }) => sum + bytes.length, 0);
+      const sentFrames = () => phone.wire.frames.filter(({ isSent }) => isSent).length;
       const sizeBefore = sizes();
+      const framesBefore = sentFrames();
       const scroll = await measure(
         () => [10_000, 20_000, 30_000, 40_000].forEach((at) => show(at, 300)),
         () => rows.view().start === 40_000,
       );
       t.diagnostic(`scrolling to row 40,000: ${seconds(scroll)}, ${sizes() - sizeBefore} bytes`);
-      assert.ok(scroll < 3 * ROUND_TRIP_MS);
+      // Round trips are counted, because a busy machine makes any time longer.
+      assert.equal(sentFrames() - framesBefore, 2);
       assert.equal(phone.text(40_001), "これは40001行目の台詞です。");
 
       const typed = performance.now();
@@ -239,8 +306,7 @@ describe("one Host", { concurrency: false }, () => {
         () => slots.get("text:40001") === undefined,
       );
       t.diagnostic(`typing: ${shown.toFixed(2)} ms, commit: ${seconds(commit)}`);
-      assert.ok(shown < 16);
-      assert.ok(commit < ROUND_TRIP_MS + 100);
+      assert.equal(sentFrames() - framesBefore, 3);
 
       phone.wire.isDown = true;
       phone.wire.cut();

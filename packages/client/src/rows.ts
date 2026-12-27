@@ -9,8 +9,8 @@ export type RowSource<R> = {
 
 export type View = { start: number; total: number; ids: readonly number[] };
 
-// `pinned` is a row that stays available outside the window, such as the selected one.
-type Loaded<R> = { start: number; total: number; rows: readonly R[]; pinned?: R | undefined };
+// `pinned` are rows that stay available outside the window, such as the selected one.
+type Loaded<R> = { start: number; total: number; rows: readonly R[]; pinned?: readonly R[] };
 
 // Holds only the rows of the loaded window, so memory does not grow with the Script.
 export function createRows<R extends { id: number }>() {
@@ -28,7 +28,7 @@ export function createRows<R extends { id: number }>() {
       const previous = rows;
       const changed: number[] = [];
       rows = new Map();
-      for (const row of loaded.pinned ? [...loaded.rows, loaded.pinned] : loaded.rows) {
+      for (const row of [...loaded.rows, ...(loaded.pinned ?? [])]) {
         if (rows.has(row.id)) continue;
         const old = previous.get(row.id);
         const isUnchanged = old !== undefined && isSame(old, row);

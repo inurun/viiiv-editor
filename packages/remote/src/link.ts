@@ -40,6 +40,8 @@ export function createLink({
   let socket: WebSocket | null = null;
   let channel: Channel | null = null;
   let isWelcome = false;
+  // The Host does not take the code. It may have paired this device before the code was gone.
+  let isCodeRefused = false;
   let retryMs = MIN_RETRY_MS;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let limit: ReturnType<typeof setTimeout> | undefined;
@@ -69,7 +71,7 @@ export function createLink({
   function connect() {
     drop();
     events.onState("connecting");
-    const handshake = greet(pairing, random);
+    const handshake = greet(isCodeRefused ? { ...pairing, secret: null } : pairing, random);
     const current = open(`${pairing.relay}/client/${pairing.room}`);
     current.binaryType = "arraybuffer";
     socket = current;
@@ -96,7 +98,7 @@ export function createLink({
         receive(new Uint8Array(data as ArrayBuffer), handshake.accept);
       } catch {
         // A Host that does not know the secret of the code will not learn it later.
-        if (!channel && pairing.secret !== null) refuse();
+        if (!channel && isCodeInUse()) refuse();
         else reconnect();
       }
     });
@@ -108,7 +110,14 @@ export function createLink({
     else reconnect();
   }
 
+  const isCodeInUse = () => pairing.secret !== null && !isCodeRefused;
+
   function refuse() {
+    if (isCodeInUse()) {
+      isCodeRefused = true;
+      connect();
+      return;
+    }
     drop();
     events.onState("refused");
   }

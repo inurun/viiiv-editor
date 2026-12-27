@@ -46,7 +46,7 @@ export function createMock() {
     const selected = selection.get();
     const pinned = selected === null ? undefined : row(selected);
     const shown = ids.slice(start, start + count).map(row);
-    rows.load({ start, total: ids.length, rows: shown, pinned });
+    rows.load({ start, total: ids.length, rows: shown, pinned: pinned ? [pinned] : [] });
     const tree = selected === null ? [] : accentTree(line(selected));
     const plugin = { plugin: "mock", tree, error: null, isStopped: false, isBusy: false };
     panel.set(pinned ? { ver: 0, row: pinned, plugins: [plugin] } : null);

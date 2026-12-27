@@ -8,6 +8,7 @@ import { createLink, type LinkState } from "./link.ts";
 import type { Pairing, Random } from "./pairing.ts";
 import {
   createScript,
+  createShows,
   FIRST_SHOW,
   type PanelMessage,
   type ReplyMessage,
@@ -46,7 +47,7 @@ export function connectHost({
   const state = createValue<LinkState>("connecting");
   const workspace = createValue<Workspace | null>(null);
   let script: Script | null = null;
-  let shows: Shows = { sent: 0, answered: 0 };
+  let shows: Shows = createShows();
 
   const artifacts = createArtifacts((message) => link.send(message));
 
@@ -106,10 +107,10 @@ export function connectHost({
       onPaired,
       onMessage: receive,
       onOpen() {
-        shows = { sent: 0, answered: 0 };
+        shows = createShows();
         if (script) script.resume();
         else {
-          shows.sent++;
+          shows.add(null);
           link.send(FIRST_SHOW);
         }
       },

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ const EXE = process.platform === "win32" ? ".exe" : "";
 const HOST = join(ROOT, `target/debug/examples/host${EXE}`);
 
 type View = {
-  link: { state: string };
+  link: { state: string; reason?: string };
   devices: { id: string; name: string; isConnected: boolean }[];
   offer: { code: string; seconds: number } | null;
 };
@@ -48,6 +48,7 @@ export async function startHost(relay: string, rows: number) {
 
   let host = await launch();
   return {
+    settings: async () => JSON.parse(await readFile(join(dir, "remote.json"), "utf8")),
     run: <T = View>(command: string) => host.run<T>(command),
     view: () => host.view(),
     rows: async (start: number, count: number) => host.run<Window>(`rows ${start} ${count}`),

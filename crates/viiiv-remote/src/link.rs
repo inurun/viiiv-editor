@@ -82,6 +82,35 @@ impl Frames {
     }
 }
 
+/// Why the relay closes a connection. The numbers are those of `relay/src/limits.ts`.
+const TOO_LARGE: u16 = 1009;
+const TIMEOUT: u16 = 4408;
+const REPLACED: u16 = 4409;
+
+const NO_ANSWER: &str = "the relay does not answer";
+const REPLACED_ERROR: &str =
+    "another viiiv on this PC took over the relay. Set the relay again to take it back";
+
+/// How a connection to the relay ended.
+enum End {
+    Unreachable(String),
+    Lost(String),
+    /// Coming back by itself would throw the other Host out, which would do the same.
+    Replaced,
+}
+
+impl End {
+    fn closed(code: Option<u16>) -> Self {
+        Self::Lost(match code {
+            Some(REPLACED) => return Self::Replaced,
+            Some(TIMEOUT) => "the relay heard nothing for too long".to_owned(),
+            Some(TOO_LARGE) => "the relay refused a frame that is too large".to_owned(),
+            Some(code) => format!("the relay closed the connection ({code})"),
+            None => "the relay closed the connection".to_owned(),
+        })
+    }
+}
+
 /// Runs until the last `Arc` of the remote is dropped.
 pub(crate) fn start(
     remote: Weak<Remote>,
@@ -122,12 +151,24 @@ pub(crate) fn start(
                         retry = MIN_RETRY;
                         continue;
                     }
-                    (was_online, error) = session.run(&relay, room, &mut dismissals) => {
-                        if was_online {
-                            retry = MIN_RETRY;
-                        }
+                    end = session.run(&relay, room, &mut dismissals) => {
                         let Some(current) = remote.upgrade() else {
                             return;
+                        };
+                        let error = match end {
+                            End::Unreachable(error) => error,
+                            End::Lost(error) => {
+                                retry = MIN_RETRY;
+                                error
+                            }
+                            End::Replaced => {
+                                current.set_link(Link::Failed(REPLACED_ERROR.to_owned()));
+                                drop(current);
+                                if relays.changed().await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
                         };
                         current.set_link(Link::Failed(error));
                     }
@@ -181,20 +222,20 @@ impl Drop for Session {
 }
 
 impl Session {
-    /// Runs until the connection ends. Returns whether there was one, and why it ended.
+    /// Runs until the connection ends.
     async fn run(
         mut self,
         relay: &str,
         room: (String, String),
         dismissals: &mut mpsc::UnboundedReceiver<DeviceKey>,
-    ) -> (bool, String) {
+    ) -> End {
         let mut socket = match timeout(CONNECT_LIMIT, connect(relay, room)).await {
             Ok(Ok(socket)) => socket,
-            Ok(Err(error)) => return (false, error.to_string()),
-            Err(_) => return (false, "the relay does not answer".to_owned()),
+            Ok(Err(error)) => return End::Unreachable(error.to_string()),
+            Err(_) => return End::Unreachable(NO_ANSWER.to_owned()),
         };
         let Some(remote) = self.remote.upgrade() else {
-            return (true, String::new());
+            return End::Lost(String::new());
         };
         remote.set_link(Link::Online);
         drop(remote);
@@ -210,12 +251,11 @@ impl Session {
                     match message {
                         Some(Ok(Message::Binary(frame))) => self.receive(&frame, &queue),
                         Some(Ok(Message::Close(reason))) => {
-                            let reason = reason.map(|reason| reason.reason.to_string());
-                            return (true, reason.unwrap_or_default());
+                            return End::closed(reason.map(|reason| reason.code.into()));
                         }
                         Some(Ok(_)) => Vec::new(),
-                        Some(Err(error)) => return (true, error.to_string()),
-                        None => return (true, "the relay closed the connection".to_owned()),
+                        Some(Err(error)) => return End::Lost(error.to_string()),
+                        None => return End::closed(None),
                     }
                 }
                 Some(frame) = waiting.recv() => vec![frame],
@@ -223,7 +263,7 @@ impl Session {
                 _ = ping.tick() => vec![Message::text("ping")],
                 _ = sweep.tick() => {
                     if heard.elapsed() > SILENCE_LIMIT {
-                        return (true, "the relay does not answer".to_owned());
+                        return End::Lost(NO_ANSWER.to_owned());
                     }
                     self.close_all(Peer::is_late)
                 }
@@ -231,8 +271,8 @@ impl Session {
             for frame in outgoing {
                 match timeout(SILENCE_LIMIT, socket.send(frame)).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => return (true, error.to_string()),
-                    Err(_) => return (true, "the relay does not answer".to_owned()),
+                    Ok(Err(error)) => return End::Lost(error.to_string()),
+                    Err(_) => return End::Lost(NO_ANSWER.to_owned()),
                 }
             }
         }

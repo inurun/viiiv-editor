@@ -16,7 +16,22 @@ const FIRST_RANGE = { start: 0, count: 100 };
 export const FIRST_SHOW = { type: "show", ...FIRST_RANGE, row: null };
 
 // Shows of one connection. The Host tells how many it has answered.
-export type Shows = { sent: number; answered: number };
+export function createShows() {
+  const rows = new Map<number, number | null>();
+  let sent = 0;
+  let answered = 0;
+  return {
+    isWaiting: () => sent > answered,
+    add: (row: number | null) => void rows.set(++sent, row),
+    // The row outside the window that the Host counts as shown, until it answers a later show.
+    answer(count: number) {
+      for (; answered < count; answered++) rows.delete(answered);
+      return rows.get(count) ?? null;
+    },
+  };
+}
+
+export type Shows = ReturnType<typeof createShows>;
 
 export type RowsMessage = {
   type: "rows";
@@ -82,7 +97,7 @@ export function createScript({
   let asked = range;
 
   function show() {
-    shows().sent++;
+    shows().add(selection.get());
     asked = range;
     send({ type: "show", ...range, row: selection.get() });
   }
@@ -141,7 +156,7 @@ export function createScript({
     show(start, count) {
       range = { start, count };
       // One request at a time, so that a fast scroll skips what it has already passed.
-      if (shows().sent === shows().answered) show();
+      if (!shows().isWaiting()) show();
     },
     select(row) {
       if (row === selection.get()) return;
@@ -171,16 +186,15 @@ export function createScript({
       const ids = message.ids ?? rows.view().ids;
       const found = ids.map(find).filter((row) => row !== undefined);
       if (found.length !== ids.length) throw new Error("the Host sent an unknown row");
-      const selected = selection.get();
+      const pinned = new Set([shows().answer(message.shows), selection.get()]);
       ver = message.ver;
       rows.load({
         start: message.start,
         total: message.total,
         rows: found,
-        pinned: selected === null ? undefined : find(selected),
+        pinned: [...pinned].flatMap((row) => (row === null ? [] : (find(row) ?? []))),
       });
-      shows().answered = message.shows;
-      if (shows().sent === message.shows && asked !== range) show();
+      if (!shows().isWaiting() && asked !== range) show();
     },
     receivePanel(message: PanelMessage) {
       if (message.row !== selection.get()) return;
