@@ -67,6 +67,25 @@ test("slot input is timed until the scheduled frame and records no value", () =>
   assert.equal(JSON.stringify(tracer.entries()).includes("secret"), false);
 });
 
+test("latency added on purpose is not warned about", async () => {
+  const { tracer, warnings, advance } = setup();
+  const commit = (ms: number) =>
+    tracer.measure("host.commit", async () => void advance(ms), { delayMs: 200 });
+  await commit(300);
+  assert.deepEqual(warnings, []);
+  await commit(301);
+  assert.equal(warnings.length, 1);
+});
+
+test("a frame pending across a visibility change is not recorded", () => {
+  const { tracer, frames } = setup();
+  tracer.frame("select");
+  tracer.discardFrames();
+  tracer.frame("select");
+  frames.forEach((done) => done());
+  assert.equal(tracer.entries().length, 1);
+});
+
 test("a failed request is recorded and rethrown", async () => {
   const { tracer } = setup();
   await assert.rejects(tracer.measure("host.open", () => Promise.reject(new Error("no"))));

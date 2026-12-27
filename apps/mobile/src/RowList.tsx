@@ -50,6 +50,7 @@ const Line = memo(function Line({
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ selected: isSelected }}
       onPress={() => select(id)}
       style={[styles.row, isSelected && styles.selected]}
     >

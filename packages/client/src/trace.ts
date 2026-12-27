@@ -30,25 +30,30 @@ export function createTracer({
 } = {}) {
   let ring: TraceEntry[] = [];
   let next = 0;
+  let discards = 0;
 
-  function start(name: TraceName) {
+  function start(name: TraceName, delayMs = 0) {
     const from = now();
     return (meta?: TraceMeta) => {
       const ms = now() - from;
       ring[next] = { name, ms, at: Date.now(), ...(meta && { meta }) };
       next = (next + 1) % capacity;
-      const limit = name.startsWith("host.") ? HOST_LIMIT_MS : UI_LIMIT_MS;
+      const limit = delayMs + (name.startsWith("host.") ? HOST_LIMIT_MS : UI_LIMIT_MS);
       if (ms > limit) logger.warn(`[trace] ${name} ${ms.toFixed(1)}ms > ${limit.toFixed(1)}ms`);
     };
   }
 
   function frame(name: TraceName) {
     const end = start(name);
-    schedule(() => end());
+    const discarded = discards;
+    schedule(() => {
+      if (discarded === discards) end();
+    });
   }
 
-  async function measure<T>(name: TraceName, run: () => Promise<T>) {
-    const end = start(name);
+  // delayMs is latency added on purpose, such as by a mock, and is not warned about.
+  async function measure<T>(name: TraceName, run: () => Promise<T>, { delayMs = 0 } = {}) {
+    const end = start(name, delayMs);
     let ok = false;
     try {
       const result = await run();
@@ -87,7 +92,10 @@ export function createTracer({
     start,
     frame,
     measure,
-    // Wraps the slots so every input is measured without touching the components.
+    // Frames stop while the app is hidden, so measurements pending across a change are meaningless.
+    discardFrames() {
+      discards++;
+    },
     slots: (slots: Slots): Slots => ({
       ...slots,
       input(key, value) {

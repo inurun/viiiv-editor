@@ -29,7 +29,7 @@ export function createMock() {
 
   const slots = createSlots((key, value) => {
     const run = () => send(key, value);
-    return tracer ? tracer.measure("host.commit", run) : run();
+    return tracer ? tracer.measure("host.commit", run, { delayMs: ROUND_TRIP_MS }) : run();
   });
   return { get, put, subscribe: listeners.subscribe, slots: tracer?.slots(slots) ?? slots };
 }

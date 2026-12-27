@@ -4,6 +4,7 @@ type Children = { children?: ReactNode };
 
 const RENDERED_ROWS = 100;
 
+export const AppState = { addEventListener: () => {} };
 export const StyleSheet = { create: <T,>(styles: T) => styles };
 export const View = ({ children }: Children) => <div>{children}</div>;
 export const KeyboardAvoidingView = View;
