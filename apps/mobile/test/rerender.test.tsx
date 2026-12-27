@@ -5,10 +5,11 @@ import { createRoot } from "react-dom/client";
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 
 import { App } from "../App";
+import type { createMock } from "../src/mock";
 
 const { renders, captured } = vi.hoisted(() => ({
   renders: [] as number[],
-  captured: {} as { slots?: Slots },
+  captured: {} as { slots?: Slots; host?: ReturnType<typeof createMock> },
 }));
 
 // Each row component calls useIsSelected exactly once per render.
@@ -23,6 +24,17 @@ vi.mock(import("@viiiv/client"), async (load) => {
     useSlot(slots, key) {
       captured.slots = slots;
       return client.useSlot(slots, key);
+    },
+  };
+});
+
+vi.mock(import("../src/mock"), async (load) => {
+  const mock = await load();
+  return {
+    ...mock,
+    createMock() {
+      captured.host = mock.createMock();
+      return captured.host;
     },
   };
 });
@@ -62,4 +74,10 @@ test.each([
   expect(new Set(renders)).toEqual(new Set([5]));
   expect(slots.get("text:5")?.state).toBe(text === "" ? "rejected" : undefined);
   expect(row(5).textContent).toBe(`5 ${text}`);
+});
+
+test("a row changed by the Host re-renders no other row", async () => {
+  await act(async () => captured.host!.put({ id: 7, text: "from the Host" }));
+  expect(new Set(renders)).toEqual(new Set([7]));
+  expect(row(7).textContent).toBe("7 from the Host");
 });

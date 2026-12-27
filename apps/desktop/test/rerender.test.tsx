@@ -107,3 +107,11 @@ test.each([
   expect(field(5).value).toBe(text);
   expect(container.querySelector(".rows button") !== null).toBe(text === "");
 });
+
+test("a row changed by the Host re-renders no other row", async () => {
+  edited.set(7, "from the Host");
+  const undo = [...container.querySelectorAll("button")].find((b) => b.textContent === "元に戻す")!;
+  await settle(() => undo.click());
+  expect(new Set(renders)).toEqual(new Set([7]));
+  expect(field(7).value).toBe("from the Host");
+});

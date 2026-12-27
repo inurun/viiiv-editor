@@ -13,13 +13,17 @@ export function createMock() {
     return line;
   }
 
+  function put(line: AccentLine) {
+    lines.set(line.id, line);
+    listeners.notify(line.id);
+  }
+
   async function send(key: string, value: SlotValue) {
     await new Promise((resolve) => setTimeout(resolve, ROUND_TRIP_MS));
     const [field, id] = key.split(":") as [keyof AccentLine, string];
     if (field === "text" && value === "") throw new Error("台詞が空です");
-    lines.set(Number(id), { ...get(Number(id)), [field]: value ?? undefined });
-    listeners.notify(Number(id));
+    put({ ...get(Number(id)), [field]: value ?? undefined });
   }
 
-  return { get, subscribe: listeners.subscribe, slots: createSlots(send) };
+  return { get, put, subscribe: listeners.subscribe, slots: createSlots(send) };
 }
