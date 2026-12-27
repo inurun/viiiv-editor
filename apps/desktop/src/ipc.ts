@@ -21,7 +21,14 @@ export type Panel = { row: Row; plugins: PluginPanel[] };
 
 export type Capability =
   | { "read-ext": string }
-  | { "run-command": { name: string; program: string } }
+  | {
+      "run-command": {
+        name: string;
+        program: string;
+        args: ({ literal: string } | { choice: string[] } | "path")[];
+        folder: "artifacts" | "plugin-data";
+      };
+    }
   | {
       "connect-http": {
         name: string;
@@ -30,6 +37,8 @@ export type Capability =
       };
     };
 
+export type Endpoint = { name: string; declared: string; origin: string };
+
 export type Plugin = {
   id: string;
   version: string;
@@ -37,7 +46,7 @@ export type Plugin = {
   isEnabled: boolean;
   approved: Capability[];
   pending: Capability[];
-  endpoints: { name: string; declared: string; origin: string }[];
+  endpoints: Endpoint[];
 };
 
 // The literal import.meta.env.DEV lets production builds drop the development Host.

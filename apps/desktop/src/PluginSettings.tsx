@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { ipc, type Capability, type Plugin } from "./ipc";
+import { describe } from "./describe";
+import { ipc, type Plugin } from "./ipc";
 
 const TIERS = {
   "built-in": "標準",
@@ -24,14 +25,6 @@ function useDecision(reload: () => void) {
   });
 }
 
-function describe(capability: Capability) {
-  if ("read-ext" in capability) return `${capability["read-ext"]} のデータを読む`;
-  if ("run-command" in capability) return `${capability["run-command"].program} を実行する`;
-  const { origin, routes } = capability["connect-http"];
-  const paths = routes.map(({ method, path }) => `${method} ${path}`);
-  return `${origin} と通信する（${paths.join("、")}）`;
-}
-
 export function Approval({ plugin, reload }: { plugin: Plugin; reload: () => void }) {
   const decision = useDecision(reload);
   if (plugin.pending.length === 0) return null;
@@ -40,7 +33,7 @@ export function Approval({ plugin, reload }: { plugin: Plugin; reload: () => voi
       <p>次の許可が必要です。</p>
       <ul>
         {plugin.pending.map((capability) => (
-          <li key={JSON.stringify(capability)}>{describe(capability)}</li>
+          <li key={JSON.stringify(capability)}>{describe(capability, plugin.endpoints)}</li>
         ))}
       </ul>
       <button

@@ -22,7 +22,12 @@ function coalesce(load: () => Promise<void>) {
     try {
       while (isStale) {
         isStale = false;
-        await load();
+        try {
+          await load();
+        } catch (reason) {
+          // A newer request decides the outcome.
+          if (!isStale) throw reason;
+        }
       }
     } finally {
       loading = null;
