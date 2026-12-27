@@ -1,11 +1,11 @@
 use std::collections::{BTreeSet, HashMap};
 
-use crate::error::{Error, Result};
-use crate::history::Direction;
-use crate::journal::{Outcome, Seen};
-use crate::message::{Body, ClientMessage, HostMessage, Request};
-use crate::model::{ClientId, Edit, ExtValue, Key, Namespace, Op, RowId, Ver};
-use crate::script::{Commit, Script, Ticket};
+use crate::error::Result;
+use crate::journal::Outcome;
+use crate::message::{ClientMessage, HostMessage, Request};
+use crate::model::{ClientId, ExtValue, Key, Namespace, Op, RowId, Ver};
+use crate::request::Handled;
+use crate::script::{Commit, Script};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
@@ -126,7 +126,7 @@ impl Host {
             inputs_ver,
         } in writes
         {
-            if self.are_unchanged(&inputs, inputs_ver)
+            if self.script.are_unchanged(&inputs, inputs_ver)
                 && self.script.rows().contains(id)
                 && self.script.can_write_auto(id, &ns)?
             {
@@ -142,98 +142,22 @@ impl Host {
 
     fn handle(&mut self, connection: &Connection, request: Request) -> Result<Received> {
         let client = &connection.client;
-        let Request {
-            seq,
-            settled,
-            base,
-            body,
-        } = request;
-        match self.script.seen(client, seq, settled) {
-            Seen::Next => {}
-            Seen::Unsettled(outcome) => return Ok(self.reply(connection, seq, outcome)),
-            Seen::AfterGap | Seen::Settled => return Ok(Received::default()),
-        }
-        let ticket = || Ticket {
-            client: client.clone(),
-            seq,
-            settled,
-        };
-        let commit = match body {
-            Body::Edit(edits) => {
-                let edited = self
-                    .has_conflict(client, &edits, base)
-                    .and_then(|has_conflict| {
-                        if has_conflict {
-                            return Ok(None);
-                        }
-                        let commit = self.script.edit_with(client, edits, Some(ticket()))?;
-                        Ok(Some(commit))
-                    });
-                let edited = match edited {
-                    Ok(commit) => commit,
-                    Err(Error::MissingRow(_) | Error::NothingToCommit | Error::Corrupt { .. }) => {
-                        None
-                    }
-                    Err(error) => return Err(error),
-                };
-                if edited.is_none() {
-                    self.script.settle(ticket(), Outcome::Rejected)?;
-                }
-                edited
-            }
-            Body::Undo => self
-                .script
-                .replay(client, Direction::Undo, Some(ticket()))?,
-            Body::Redo => self
-                .script
-                .replay(client, Direction::Redo, Some(ticket()))?,
-            Body::Effect { inputs } => {
-                let run_effect = self.are_unchanged(&inputs, base);
-                let outcome = if run_effect {
-                    Outcome::Accepted
-                } else {
-                    Outcome::Rejected
-                };
-                self.script.settle(ticket(), outcome)?;
-                return Ok(Received {
-                    run_effect,
-                    ..self.reply(connection, seq, outcome)
-                });
-            }
-        };
-        match commit {
-            Some(commit) => {
+        let seq = request.seq;
+        Ok(match self.script.receive(client, request)? {
+            Handled::Committed(commit) => {
                 let author = self.is_live(connection).then_some((client, seq));
-                Ok(Received {
+                Received {
                     messages: self.distribute(&commit, author),
                     run_effect: false,
-                })
-            }
-            None => Ok(self.reply(connection, seq, Outcome::Rejected)),
-        }
-    }
-
-    fn has_conflict(&self, client: &ClientId, edits: &[Edit], base: Ver) -> Result<bool> {
-        for edit in edits {
-            let is_unchanged = match edit {
-                Edit::Insert { .. } | Edit::Duplicate { .. } => true,
-                Edit::Delete { id } => self.script.is_row_unchanged_by_others(*id, base, client),
-                Edit::Field(edit) => {
-                    self.script
-                        .is_unchanged_by_others(&edit.key(), base, client)?
                 }
-            };
-            if !is_unchanged {
-                return Ok(true);
             }
-        }
-        Ok(false)
-    }
-
-    fn are_unchanged(&self, inputs: &[Key], since: Ver) -> bool {
-        inputs
-            .iter()
-            .all(|key| self.script.rows().contains(key.0) && self.script.field_ver(key) <= since)
+            Handled::Answered(outcome) => self.reply(connection, seq, outcome),
+            Handled::RunEffect => Received {
+                run_effect: true,
+                ..self.reply(connection, seq, Outcome::Accepted)
+            },
+            Handled::Ignored => Received::default(),
+        })
     }
 
     fn is_live(&self, connection: &Connection) -> bool {

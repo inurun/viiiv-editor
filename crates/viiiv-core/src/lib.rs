@@ -7,6 +7,7 @@ mod journal;
 mod message;
 mod model;
 mod replica;
+mod request;
 mod rows;
 mod script;
 
@@ -20,5 +21,6 @@ pub use model::{
     Ver,
 };
 pub use replica::{Replica, Slot};
+pub use request::Handled;
 pub use rows::Rows;
 pub use script::{Commit, Script};
