@@ -9,8 +9,10 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "viiiv", "width": 800, "height": 600 }],
-    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost" }
+    "windows": [{ "title": "viiiv", "width": 1000, "height": 600 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; media-src blob:"
+    }
   },
   "bundle": {
     "active": true,

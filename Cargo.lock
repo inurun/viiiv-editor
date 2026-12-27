@@ -3887,7 +3887,10 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tempfile",
  "viiiv-core",
+ "viiiv-plugin-host",
+ "wit-component",
 ]
 
 [[package]]

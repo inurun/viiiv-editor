@@ -17,6 +17,9 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@tanstack/react-query':
+        specifier: ^5.108.10
+        version: 5.108.10(@types/react@19.3.4)(react@19.3.0)
       '@tauri-apps/api':
         specifier: ~2.13.0
         version: 2.13.0
@@ -1223,6 +1226,18 @@ packages:
 
   '@sinclair/typebox@0.27.12':
     resolution: {integrity: sha512-hhyNJ+nbR6ZR7pToHvllEFun9TL0sbL+tk/ON75lo+Xas054uez98qRbsuNt7MBCyZKK4+8Yli/OAGZhmfBZ/g==}
+
+  '@tanstack/query-core@5.108.10':
+    resolution: {integrity: sha512-/zvNRtTcdAwooC1zwUYbKBGS+/hEb2cBDqYK7fNjVIa4MiNlURN6LL4Eagb3ZQexJoIGcgSq8j2rW4SyFMFGEg==}
+
+  '@tanstack/react-query@5.108.10':
+    resolution: {integrity: sha512-HkZpBMJxoi8ueAC2Zyz3QjcOIB6I0S6F2fkF07tH4M0SigD84rr+5VrIcavhfXgP9ihm67RE8WOiP53EpgzM6w==}
+    peerDependencies:
+      '@types/react': ^18 || ^19
+      react: ^18 || ^19
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
 
   '@tauri-apps/api@2.13.0':
     resolution: {integrity: sha512-O0uLpOZcFxbHMtkSv8sE6WNTuoUu4pOHtKQn0R6GPAFNJaOgaFa+LrR3emw1jRWA9ebVC8PZUS3Q2p881yFNrA==}
@@ -4158,6 +4173,15 @@ snapshots:
   '@rolldown/pluginutils@1.1.2': {}
 
   '@sinclair/typebox@0.27.12': {}
+
+  '@tanstack/query-core@5.108.10': {}
+
+  '@tanstack/react-query@5.108.10(@types/react@19.3.4)(react@19.3.0)':
+    dependencies:
+      '@tanstack/query-core': 5.108.10
+      react: 19.3.0
+    optionalDependencies:
+      '@types/react': 19.3.4
 
   '@tauri-apps/api@2.13.0': {}
 

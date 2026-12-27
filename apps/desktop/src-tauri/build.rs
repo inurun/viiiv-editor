@@ -1,3 +1,54 @@
-fn main() {
+use std::error::Error;
+use std::path::Path;
+use std::process::Command;
+use std::{env, fs};
+
+use wit_component::ComponentEncoder;
+
+const ROOT: &str = "../../..";
+const PLUGINS: [&str; 2] = ["plain-speaker", "voicevox"];
+const SOURCES: [&str; 5] = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/viiiv-plugin",
+    "plugins",
+    "wit",
+];
+
+fn main() -> Result<(), Box<dyn Error>> {
+    embed_plugins()?;
     tauri_build::build();
+    Ok(())
+}
+
+/// Writes `<plugin>.wasm` to `OUT_DIR`, from where the app includes it.
+fn embed_plugins() -> Result<(), Box<dyn Error>> {
+    for source in SOURCES {
+        println!("cargo:rerun-if-changed={ROOT}/{source}");
+    }
+    let out = env::var("OUT_DIR")?;
+    let out = Path::new(&out);
+    // The outer cargo holds the lock of its own target folder.
+    let target = out.join("plugins");
+    let status = Command::new(env::var("CARGO")?)
+        .args(["build", "--locked", "--profile", "plugin"])
+        .args(["--target", "wasm32-unknown-unknown"])
+        .args(PLUGINS.iter().flat_map(|name| ["-p", name]))
+        .arg("--target-dir")
+        .arg(&target)
+        .current_dir(ROOT)
+        // Clippy and flags for the PC do not apply to the plugins.
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .status()?;
+    if !status.success() {
+        return Err("the plugins do not build".into());
+    }
+    let built = target.join("wasm32-unknown-unknown/plugin");
+    for name in PLUGINS {
+        let module = fs::read(built.join(name.replace('-', "_")).with_extension("wasm"))?;
+        let mut encoder = ComponentEncoder::default().validate(true).module(&module)?;
+        fs::write(out.join(name).with_extension("wasm"), encoder.encode()?)?;
+    }
+    Ok(())
 }

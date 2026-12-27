@@ -29,23 +29,70 @@ const hostRow = (id: number) => ({
   id,
   kind: "line",
   text: edited.get(id) ?? `line ${id}`,
-  pitch: null,
-  speed: null,
+});
+
+const host = vi.hoisted(() => ({
+  speed: 0.5,
+  sent: [] as unknown[],
+  panelGate: Promise.resolve() as Promise<unknown>,
+}));
+
+const panel = (id: number) => ({
+  row: hostRow(id),
+  plugins: [
+    {
+      plugin: "test.plugin",
+      tree: [
+        { id: "root", parent: null, kind: "stack", direction: "column" },
+        { id: "text", parent: "root", kind: "text", text: `panel ${id}` },
+        {
+          id: "speed",
+          parent: "root",
+          kind: "slider",
+          slot: "speed",
+          value: host.speed,
+          fallback: 0.5,
+          min: 0,
+          max: 1,
+        },
+      ],
+      error: null,
+      isStopped: false,
+      isBusy: false,
+    },
+  ],
 });
 
 vi.hoisted(() => vi.stubGlobal("__TAURI_INTERNALS__", {}));
 
 vi.mock("@tauri-apps/api/core", () => {
   return {
+    Channel: vi.fn(),
     async invoke(
       command: string,
-      args: { start: number; count: number; id: number; text: string },
+      args: {
+        start: number;
+        count: number;
+        id: number;
+        text: string;
+        row: number;
+        value: number;
+      },
     ) {
       if (command === "window") {
         const rows = Array.from({ length: args.count }, (_, at) => hostRow(args.start + at + 1));
         return { start: args.start, total: TOTAL, rows };
       }
-      if (command === "row") return hostRow(args.id);
+      if (command === "plugins") return [];
+      if (command === "panel") {
+        await host.panelGate;
+        return panel(args.row);
+      }
+      if (command === "plugin_slot") {
+        host.sent.push(args);
+        host.speed = args.value;
+      }
+      if (command === "search") return [{ index: 40_000, id: 40_001, text: "far" }];
       if (command === "set_text") {
         if (args.text === "") throw new Error("empty");
         edited.set(args.id, args.text);
@@ -116,4 +163,40 @@ test("a row changed by the Host re-renders no other row", async () => {
   await settle(() => undo.click());
   expect(new Set(renders)).toEqual(new Set([7]));
   expect(field(7).value).toBe("from the Host");
+});
+
+test("moving a slider of a plugin re-renders no row and reaches the Host once", async () => {
+  await settle(() => field(9).focus());
+  renders.length = 0;
+  const slider = container.querySelector<HTMLInputElement>("aside input[type=range]")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  for (const value of ["0.6", "0.7"]) {
+    await act(async () => {
+      setValue.call(slider, value);
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(slider.value).toBe(value);
+  }
+  expect(host.sent).toEqual([]);
+  await settle(() => slider.dispatchEvent(new Event("pointerup", { bubbles: true })));
+  const change = { row: 9, plugin: "test.plugin", slot: "speed", value: 0.7 };
+  expect(host.sent).toEqual([change]);
+  expect(slider.value).toBe("0.7");
+  expect(renders).toEqual([]);
+});
+
+test("the panel stays while a row outside the window is loaded", async () => {
+  await settle(() => field(9).focus());
+  const search = [...container.querySelectorAll("form")].at(1)!;
+  await settle(() => search.requestSubmit());
+  const gate = Promise.withResolvers<void>();
+  host.panelGate = gate.promise;
+  const shown = () => container.querySelector<HTMLElement>("aside .panel");
+
+  await settle(() => container.querySelector<HTMLElement>(".matches button")!.click());
+  expect(shown()?.textContent).toContain("panel 9");
+  expect(shown()?.hasAttribute("inert")).toBe(true);
+  await settle(gate.resolve);
+  expect(shown()?.textContent).toContain("panel 40001");
+  expect(shown()?.hasAttribute("inert")).toBe(false);
 });

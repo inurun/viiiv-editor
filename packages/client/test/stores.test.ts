@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { createRows } from "../src/rows.ts";
 import { createSelection } from "../src/selection.ts";
+import { createValue } from "../src/value.ts";
 
 type Row = { id: number; text: string; pitch: number[] | null };
 
@@ -31,15 +32,22 @@ test("only the changed row is notified", () => {
   assert.deepEqual(notified, [2]);
 });
 
-test("rows outside the window are dropped unless pinned", () => {
+test("rows outside the window are dropped", () => {
   const rows = createRows<Row>();
   rows.load(window([row(1), row(2)]));
-  rows.load(window([row(3)], 2), { id: 1, row: row(1) });
-  assert.deepEqual([rows.get(1)?.id, rows.get(2), rows.get(3)?.id], [1, undefined, 3]);
+  rows.load(window([row(3)], 2));
+  assert.deepEqual([rows.get(1), rows.get(2), rows.get(3)?.id], [undefined, undefined, 3]);
+});
+
+test("setting an equal value notifies nothing and keeps the reference", () => {
+  const value = createValue<Row | null>(row(1));
+  const first = value.get();
   let notified = 0;
-  rows.subscribe(1, () => notified++);
-  rows.load(window([row(3)], 2), { id: 1, row: null });
-  assert.equal(rows.get(1), undefined);
+  value.subscribe(() => notified++);
+  value.set(row(1));
+  assert.equal(value.get(), first);
+  assert.equal(notified, 0);
+  value.set(null);
   assert.equal(notified, 1);
 });
 

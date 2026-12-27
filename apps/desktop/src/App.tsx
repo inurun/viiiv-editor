@@ -1,15 +1,24 @@
-import { useRow, useSelected, useView } from "@viiiv/client";
-import { accentTree, buildTree, type Slots } from "@viiiv/ui-tree";
-import { useMemo, useRef, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useSelected, useView } from "@viiiv/client";
+import { useRef, useState } from "react";
 
-import { ipc, type Match, type Row } from "./ipc";
+import { ipc, type Match } from "./ipc";
+import { PanelView } from "./PanelView";
+import { PluginSettings } from "./PluginSettings";
 import { ROW_HEIGHT, RowList } from "./RowList";
-import { TreeView } from "./TreeView";
-import { useScript, type Session } from "./useScript";
+import type { Session } from "./session";
+import { useScript } from "./useScript";
+
+// The Host is on this PC and changes only through this app, so nothing goes stale or offline.
+const queries = new QueryClient({
+  defaultOptions: {
+    queries: { networkMode: "always", retry: false, staleTime: Infinity },
+    mutations: { networkMode: "always" },
+  },
+});
 
 export function App() {
-  const script = useScript();
-  const { error, opened, open, run, show, select, range } = script;
+  const { error, opened, open, run } = useScript();
   const [dir, setDir] = useState("");
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Match[]>([]);
@@ -17,7 +26,7 @@ export function App() {
 
   function jump({ index, id }: Match) {
     if (list.current) list.current.scrollTop = index * ROW_HEIGHT;
-    select(id);
+    opened?.select(id);
   }
 
   return (
@@ -64,41 +73,30 @@ export function App() {
         </>
       )}
       {error && <p role="alert">{error}</p>}
-      {opened && (
-        <RowList
-          key={opened.generation}
-          range={range}
-          ref={list}
-          rows={opened.rows}
-          select={select}
-          selection={opened.selection}
-          show={show}
-          slots={opened.slots}
-        />
-      )}
-      {opened && <Panel session={opened} />}
+      <div className="desk">
+        {opened && <RowList key={opened.generation} ref={list} session={opened} />}
+        <QueryClientProvider client={queries}>
+          <aside>
+            <PluginSettings reload={() => void opened?.reloadPanel()} />
+            {opened && <PanelView key={opened.generation} session={opened} />}
+          </aside>
+        </QueryClientProvider>
+      </div>
     </main>
   );
 }
 
-function useSelectedRow({ rows, selection }: Session) {
-  return useRow(rows, useSelected(selection));
-}
-
 function Toolbar({ session, run }: { session: Session; run: ReturnType<typeof useScript>["run"] }) {
-  const selected = useSelectedRow(session);
+  const selected = useSelected(session.selection);
   const { total } = useView(session.rows);
   return (
     <div>
-      <button
-        onClick={() => run(() => ipc.insertRow(selected?.id ?? null, "line", ""))}
-        type="button"
-      >
+      <button onClick={() => run(() => ipc.insertRow(selected, "line", ""))} type="button">
         行を追加
       </button>
       <button
-        disabled={!selected}
-        onClick={() => selected && run(() => ipc.deleteRow(selected.id))}
+        disabled={selected === null}
+        onClick={() => selected !== null && run(() => ipc.deleteRow(selected))}
         type="button"
       >
         削除
@@ -115,33 +113,4 @@ function Toolbar({ session, run }: { session: Session; run: ReturnType<typeof us
       {total} 行
     </div>
   );
-}
-
-function Panel({ session }: { session: Session }) {
-  const row = useSelectedRow(session);
-  return row ? <RowPanel row={row} slots={session.slots} /> : null;
-}
-
-function RowPanel({ row, slots }: { row: Row; slots: Slots }) {
-  const tree = useMemo(
-    () =>
-      buildTree(
-        accentTree({
-          id: row.id,
-          text: row.text,
-          pitch: row.pitch ?? undefined,
-          speed: row.speed ?? undefined,
-        }),
-      ),
-    [row],
-  );
-
-  function act() {
-    slots.input(`pitch:${row.id}`, null);
-    slots.input(`speed:${row.id}`, null);
-    void slots.commit(`pitch:${row.id}`);
-    void slots.commit(`speed:${row.id}`);
-  }
-
-  return <TreeView act={act} slots={slots} tree={tree} />;
 }

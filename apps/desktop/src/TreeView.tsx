@@ -20,11 +20,13 @@ export function TreeView({
   node: given,
   slots,
   act,
+  play,
 }: {
   tree: UiTree;
   node?: UiNode;
   slots: Slots;
   act: (action: string) => void;
+  play: (artifact: string) => void;
 }) {
   const node = given ?? tree.root;
   switch (node.kind) {
@@ -32,7 +34,7 @@ export function TreeView({
       return (
         <div className={`stack ${node.direction}`}>
           {tree.children.get(node.id)?.map((child) => (
-            <TreeView act={act} key={child.id} node={child} slots={slots} tree={tree} />
+            <TreeView act={act} key={child.id} node={child} play={play} slots={slots} tree={tree} />
           ))}
         </div>
       );
@@ -46,9 +48,69 @@ export function TreeView({
       );
     case "slider":
       return <Slider node={node} slots={slots} />;
+    case "select":
+      return <Select node={node} slots={slots} />;
     case "canvas":
       return <Bars node={node} slots={slots} />;
+    case "audio":
+      return <AudioButton act={act} node={node} play={play} />;
   }
+}
+
+function Select({ node, slots }: Props<"select">) {
+  const slot = useSlot(slots, node.slot);
+  return (
+    <label>
+      <select
+        onChange={(event) => {
+          slots.input(node.slot, event.target.value || null);
+          void slots.commit(node.slot);
+        }}
+        value={(slot ? (slot.value as string | null) : node.value) ?? ""}
+      >
+        <option value="">（なし）</option>
+        {node.options.map(({ value, label }) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
+      </select>
+      <Rejection slots={slots} slotKey={node.slot} />
+    </label>
+  );
+}
+
+function AudioButton({
+  node,
+  act,
+  play,
+}: {
+  node: Extract<UiNode, { kind: "audio" }>;
+  act: (action: string) => void;
+  play: (artifact: string) => void;
+}) {
+  const awaited = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!node.isReady || awaited.current !== node.artifact) return;
+    awaited.current = null;
+    play(node.artifact);
+  }, [node.artifact, node.isReady, play]);
+
+  function press() {
+    if (node.isReady) {
+      play(node.artifact);
+      return;
+    }
+    awaited.current = node.artifact;
+    act(node.action);
+  }
+
+  return (
+    <button onClick={press} type="button">
+      {node.isReady ? node.label : `作って${node.label}`}
+    </button>
+  );
 }
 
 function Slider({ node, slots }: Props<"slider">) {

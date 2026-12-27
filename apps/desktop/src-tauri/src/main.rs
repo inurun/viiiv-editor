@@ -1,122 +1,180 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desk;
 mod session;
+mod shelf;
 
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use tauri::{AppHandle, Manager, State};
-use viiiv_core::{ExtValue, Kind, Namespace, RowId};
+use tauri::ipc::{Channel, Response};
+use tauri::{Manager, State};
+use viiiv_core::{Kind, RowId};
+use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue};
 
-use session::{Match, RowView, Session, Window};
+use desk::{Desk, Panel, Reported};
+use session::{Match, Session, Window};
+use shelf::PluginView;
 
-#[derive(Default)]
-struct Open(Mutex<Option<Session>>);
+type Managed<'a> = State<'a, Arc<Desk>>;
 
-type Reply<T> = Result<T, String>;
+fn edit<T>(desk: &Desk, run: impl FnOnce(&mut Session) -> viiiv_core::Result<T>) -> Reported<T> {
+    desk.with(run)?.map_err(|error| error.to_string())
+}
 
-// A panic may leave the row index behind the script, so the script has to be opened again.
-fn lock(open: &Open) -> MutexGuard<'_, Option<Session>> {
-    open.0.lock().unwrap_or_else(|poisoned| {
-        open.0.clear_poison();
-        let mut session = poisoned.into_inner();
-        *session = None;
-        session
+#[tauri::command(async)]
+fn open_script(desk: Managed, dir: String) -> Reported<()> {
+    desk.open(&dir)
+}
+
+#[tauri::command(async)]
+fn window(desk: Managed, start: usize, count: usize) -> Reported<Window> {
+    desk.with(|session| session.window(start, count))
+}
+
+#[tauri::command(async)]
+fn search(desk: Managed, query: String) -> Reported<Vec<Match>> {
+    desk.with(|session| session.search(&query))
+}
+
+#[tauri::command(async)]
+fn insert_row(desk: Managed, after: Option<RowId>, kind: Kind, text: String) -> Reported<RowId> {
+    edit(&desk, |session| session.insert(after, kind, &text))
+}
+
+#[tauri::command(async)]
+fn delete_row(desk: Managed, id: RowId) -> Reported<()> {
+    edit(&desk, |session| session.delete(id))
+}
+
+#[tauri::command(async)]
+fn set_text(desk: Managed, id: RowId, text: String) -> Reported<()> {
+    edit(&desk, |session| session.set_text(id, &text))
+}
+
+#[tauri::command(async)]
+fn undo(desk: Managed) -> Reported<()> {
+    edit(&desk, Session::undo)
+}
+
+#[tauri::command(async)]
+fn redo(desk: Managed) -> Reported<()> {
+    edit(&desk, Session::redo)
+}
+
+#[tauri::command(async)]
+fn flush(desk: Managed) -> Reported<()> {
+    edit(&desk, Session::flush)
+}
+
+#[tauri::command(async)]
+fn panel(desk: Managed, row: RowId) -> Reported<Option<Panel>> {
+    desk.panel(row)
+}
+
+#[tauri::command(async)]
+fn plugin_action(desk: Managed, plugin: PluginId, row: RowId, action: String) -> Reported<()> {
+    desk.send(&plugin, row, Event::Action { row, action })
+}
+
+#[tauri::command(async)]
+fn plugin_slot(
+    desk: Managed,
+    plugin: PluginId,
+    row: RowId,
+    slot: String,
+    value: SlotValue,
+) -> Reported<()> {
+    desk.send(&plugin, row, Event::SlotChanged { row, slot, value })
+}
+
+#[tauri::command(async)]
+fn artifact(desk: Managed, plugin: PluginId, path: String) -> Reported<Response> {
+    desk.artifact(&plugin, &path).map(Response::new)
+}
+
+#[tauri::command(async)]
+fn plugins(desk: Managed) -> Reported<Vec<PluginView>> {
+    desk.plugins()
+}
+
+#[tauri::command(async)]
+fn enable_plugin(desk: Managed, plugin: PluginId, is_enabled: bool) -> Reported<()> {
+    desk.decide(&plugin, |settings, manifest| {
+        if is_enabled {
+            settings.enable(manifest)
+        } else {
+            settings.disable(manifest)
+        }
     })
 }
 
-fn with<T>(open: &Open, run: impl FnOnce(&mut Session) -> viiiv_core::Result<T>) -> Reply<T> {
-    let mut session = lock(open);
-    let session = session.as_mut().ok_or("no script is open")?;
-    run(session).map_err(|error| error.to_string())
+#[tauri::command(async)]
+fn approve_plugin(desk: Managed, plugin: PluginId, shown: BTreeSet<Capability>) -> Reported<()> {
+    desk.decide(&plugin, |settings, manifest| {
+        settings.approve(manifest, &shown)
+    })
 }
 
 #[tauri::command(async)]
-fn open_script(app: AppHandle, open: State<Open>, dir: String) -> Reply<()> {
-    let dir = if dir.is_empty() {
-        let data = app
-            .path()
-            .app_data_dir()
-            .map_err(|error| error.to_string())?;
-        data.join("scripts").join("default")
-    } else {
-        PathBuf::from(dir)
-    };
-    Session::switch(&mut lock(&open), &dir).map_err(|error| error.to_string())
+fn revoke_plugin(desk: Managed, plugin: PluginId) -> Reported<()> {
+    desk.decide(&plugin, |settings, manifest| settings.revoke(manifest))
 }
 
 #[tauri::command(async)]
-fn window(open: State<Open>, start: usize, count: usize) -> Reply<Window> {
-    with(&open, |session| session.window(start, count))
+fn set_origin(
+    desk: Managed,
+    plugin: PluginId,
+    endpoint: String,
+    origin: Option<String>,
+) -> Reported<()> {
+    desk.decide(&plugin, |settings, manifest| {
+        let origin = origin.map(Origin::try_from).transpose()?;
+        settings.set_origin(manifest, &endpoint, origin)
+    })
 }
 
 #[tauri::command(async)]
-fn row(open: State<Open>, id: RowId) -> Reply<Option<RowView>> {
-    with(&open, |session| session.row(id))
+fn reload_plugin(desk: Managed, plugin: PluginId) -> Reported<()> {
+    desk.decide(&plugin, |_, _| Ok(()))
 }
 
 #[tauri::command(async)]
-fn search(open: State<Open>, query: String) -> Reply<Vec<Match>> {
-    with(&open, |session| Ok(session.search(&query)))
-}
-
-#[tauri::command(async)]
-fn insert_row(open: State<Open>, after: Option<RowId>, kind: Kind, text: String) -> Reply<RowId> {
-    with(&open, |session| session.insert(after, kind, &text))
-}
-
-#[tauri::command(async)]
-fn delete_row(open: State<Open>, id: RowId) -> Reply<()> {
-    with(&open, |session| session.delete(id))
-}
-
-#[tauri::command(async)]
-fn set_text(open: State<Open>, id: RowId, text: String) -> Reply<()> {
-    with(&open, |session| session.set_text(id, &text))
-}
-
-#[tauri::command(async)]
-fn set_ext(open: State<Open>, id: RowId, ns: Namespace, value: serde_json::Value) -> Reply<()> {
-    let value = ExtValue::parse(value.to_string()).map_err(|error| error.to_string())?;
-    with(&open, |session| session.set_ext(id, ns, value))
-}
-
-#[tauri::command(async)]
-fn unset_ext(open: State<Open>, id: RowId, ns: Namespace) -> Reply<()> {
-    with(&open, |session| session.unset_ext(id, ns))
-}
-
-#[tauri::command(async)]
-fn undo(open: State<Open>) -> Reply<()> {
-    with(&open, Session::undo)
-}
-
-#[tauri::command(async)]
-fn redo(open: State<Open>) -> Reply<()> {
-    with(&open, Session::redo)
-}
-
-#[tauri::command(async)]
-fn flush(open: State<Open>) -> Reply<()> {
-    with(&open, Session::flush)
+fn watch(desk: Managed, changed: Channel<()>) {
+    desk.watch(move || {
+        // Fails only while the window closes.
+        let _ = changed.send(());
+    });
 }
 
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
-        .manage(Open::default())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            app.manage(Arc::new(Desk::new(dir)));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             open_script,
             window,
-            row,
             search,
             insert_row,
             delete_row,
             set_text,
-            set_ext,
-            unset_ext,
             undo,
             redo,
-            flush
+            flush,
+            panel,
+            plugin_action,
+            plugin_slot,
+            artifact,
+            plugins,
+            enable_plugin,
+            approve_plugin,
+            revoke_plugin,
+            set_origin,
+            reload_plugin,
+            watch
         ])
         .run(tauri::generate_context!())
 }

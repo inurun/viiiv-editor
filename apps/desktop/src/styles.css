@@ -56,3 +56,35 @@ canvas {
   max-width: 100%;
   touch-action: none;
 }
+
+.desk {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+aside {
+  box-sizing: border-box;
+  width: 400px;
+  padding: 8px;
+  overflow-y: auto;
+  border-left: 1px solid color-mix(in srgb, gray 40%, transparent);
+}
+
+aside h2 {
+  margin: 8px 0;
+  font-size: 0.9rem;
+}
+
+.stack {
+  flex-wrap: wrap;
+}
+
+select {
+  max-width: 100%;
+}
+
+[role="alert"] {
+  color: crimson;
+  overflow-wrap: anywhere;
+}

@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import type { Rows, RowSource } from "./rows.ts";
 import type { Selection } from "./selection.ts";
+import type { Value } from "./value.ts";
 
 export function useSlot(slots: Slots, key: string) {
   const subscribe = useCallback(
@@ -22,6 +23,10 @@ export function useRow<R>(rows: RowSource<R>, id: number | null) {
 
 export function useView<R extends { id: number }>(rows: Rows<R>) {
   return useSyncExternalStore(rows.subscribeView, rows.view);
+}
+
+export function useValue<T>(value: Value<T>) {
+  return useSyncExternalStore(value.subscribe, value.get);
 }
 
 export function useSelected(selection: Selection) {

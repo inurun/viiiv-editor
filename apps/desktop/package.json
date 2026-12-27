@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.10",
     "@tauri-apps/api": "~2.13.0",
     "@viiiv/client": "workspace:*",
     "@viiiv/ui-tree": "workspace:*",

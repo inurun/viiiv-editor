@@ -1,19 +1,44 @@
-import { invoke as invokeHost } from "@tauri-apps/api/core";
+import { Channel, invoke as invokeHost } from "@tauri-apps/api/core";
+import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
 import { tracer } from "./trace";
 
 export type Kind = "line" | "section";
 
-export type Row = {
-  id: number;
-  kind: Kind;
-  text: string;
-  pitch: number[] | null;
-  speed: number | null;
-};
+export type Row = { id: number; kind: Kind; text: string };
 
 export type Window = { start: number; total: number; rows: Row[] };
 export type Match = { index: number; id: number; text: string };
+
+export type PluginPanel = {
+  plugin: string;
+  tree: UiNode[] | null;
+  error: string | null;
+  isStopped: boolean;
+  isBusy: boolean;
+};
+export type Panel = { row: Row; plugins: PluginPanel[] };
+
+export type Capability =
+  | { "read-ext": string }
+  | { "run-command": { name: string; program: string } }
+  | {
+      "connect-http": {
+        name: string;
+        origin: string;
+        routes: { method: string; path: string }[];
+      };
+    };
+
+export type Plugin = {
+  id: string;
+  version: string;
+  tier: "built-in" | "official" | "verified" | "third-party";
+  isEnabled: boolean;
+  approved: Capability[];
+  pending: Capability[];
+  endpoints: { name: string; declared: string; origin: string }[];
+};
 
 // The literal import.meta.env.DEV lets production builds drop the development Host.
 async function request<T>(command: string, args?: Record<string, unknown>): Promise<T> {
@@ -28,6 +53,10 @@ function invoke<T>(command: string, args?: Record<string, unknown>) {
   const run = () => request<T>(command, args);
   return tracer ? tracer.measure(`host.${command}`, run) : run();
 }
+
+// A channel exists only inside Tauri. The development Host calls the function itself.
+const callback = (listener: () => void) =>
+  "__TAURI_INTERNALS__" in globalThis ? new Channel(listener) : listener;
 
 let writes: Promise<unknown> = Promise.resolve();
 let openings = 0;
@@ -54,8 +83,10 @@ function writer() {
     });
   return {
     setText: (id: number, text: string) => own("set_text", { id, text }),
-    setExt: (id: number, ns: string, value: unknown) => own("set_ext", { id, ns, value }),
-    unsetExt: (id: number, ns: string) => own("unset_ext", { id, ns }),
+    act: (row: number, plugin: string, action: string) =>
+      own("plugin_action", { row, plugin, action }),
+    setSlot: (row: number, plugin: string, slot: string, value: SlotValue) =>
+      own("plugin_slot", { row, plugin, slot, value }),
   };
 }
 
@@ -67,7 +98,6 @@ export const ipc = {
     }),
   writer,
   window: (start: number, count: number) => read<Window>("window", { start, count }),
-  row: (id: number) => read<Row | null>("row", { id }),
   search: (query: string) => read<Match[]>("search", { query }),
   insertRow: (after: number | null, kind: Kind, text: string) =>
     write<number>("insert_row", { after, kind, text }),
@@ -75,4 +105,17 @@ export const ipc = {
   undo: () => write<void>("undo"),
   redo: () => write<void>("redo"),
   flush: () => write<void>("flush"),
+  panel: (row: number) => read<Panel | null>("panel", { row }),
+  artifact: (plugin: string, path: string) => read<ArrayBuffer>("artifact", { plugin, path }),
+  plugins: () => read<Plugin[]>("plugins"),
+  enablePlugin: (plugin: string, isEnabled: boolean) =>
+    write<void>("enable_plugin", { plugin, isEnabled }),
+  approvePlugin: (plugin: string, shown: Capability[]) =>
+    write<void>("approve_plugin", { plugin, shown }),
+  revokePlugin: (plugin: string) => write<void>("revoke_plugin", { plugin }),
+  setOrigin: (plugin: string, endpoint: string, origin: string | null) =>
+    write<void>("set_origin", { plugin, endpoint, origin }),
+  reloadPlugin: (plugin: string) => write<void>("reload_plugin", { plugin }),
+  // The Host calls only the latest listener.
+  watch: (listener: () => void) => write<void>("watch", { changed: callback(listener) }),
 };

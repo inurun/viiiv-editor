@@ -1,3 +1,4 @@
+import { panel, run as runPlugin, send, type DevRow } from "./devPlugins";
 import type { Kind, Row } from "./ipc";
 
 const MAX_WINDOW = 1_000;
@@ -12,7 +13,7 @@ const SAMPLE: [Kind, string][] = [
 
 type Step = () => Step;
 
-type Script = { rows: Row[]; nextId: number; undo: Step[]; redo: Step[] };
+type Script = { rows: DevRow[]; nextId: number; undo: Step[]; redo: Step[] };
 
 type Args = {
   dir: string;
@@ -23,19 +24,17 @@ type Args = {
   kind: Kind;
   text: string;
   query: string;
-  ns: "pitch" | "speed";
-  value: unknown;
+  row: number;
 };
 
 const scripts = new Map<string, Script>();
 let opened: Script | undefined;
 
-const newRow = (id: number, kind: Kind, text: string): Row => ({
+const newRow = (id: number, kind: Kind, text: string): DevRow => ({
   id,
   kind,
   text,
-  pitch: null,
-  speed: null,
+  ext: {},
 });
 
 function create(dir: string): Script {
@@ -56,7 +55,7 @@ function position({ rows }: Script, id: number) {
 }
 
 const insert =
-  (script: Script, at: number, row: Row): Step =>
+  (script: Script, at: number, row: DevRow): Step =>
   () => {
     script.rows.splice(at, 0, row);
     return remove(script, at);
@@ -70,7 +69,7 @@ const remove =
   };
 
 const replace =
-  (script: Script, at: number, next: Row): Step =>
+  (script: Script, at: number, next: DevRow): Step =>
   () => {
     const previous = script.rows[at]!;
     script.rows[at] = next;
@@ -82,7 +81,7 @@ function edit(script: Script, step: Step) {
   script.redo = [];
 }
 
-function patch(script: Script, id: number, fields: Partial<Row>) {
+function patch(script: Script, id: number, fields: Partial<DevRow>) {
   const at = position(script, id);
   edit(script, replace(script, at, { ...script.rows[at]!, ...fields }));
 }
@@ -101,16 +100,35 @@ function run(command: string, args: Args): unknown {
     return;
   }
   const script = opened;
-  if (!script) throw "no script is open";
+  if (!script) {
+    if (command === "plugins" || command.endsWith("_plugin") || command === "set_origin") {
+      return runPlugin(command, args as never);
+    }
+    throw "no script is open";
+  }
   const { rows } = script;
   switch (command) {
     case "window": {
       const start = Math.min(args.start, rows.length);
       const end = start + Math.min(args.count, MAX_WINDOW);
-      return { start, total: rows.length, rows: rows.slice(start, end) };
+      const window = rows.slice(start, end).map(({ id, kind, text }): Row => ({ id, kind, text }));
+      return { start, total: rows.length, rows: window };
     }
-    case "row":
-      return rows.find((row) => row.id === args.id) ?? null;
+    case "panel": {
+      const row = rows.find(({ id }) => id === args.row);
+      return row ? panel(row) : null;
+    }
+    case "plugin_action":
+    case "plugin_slot": {
+      const get = () => rows.find(({ id }) => id === args.row);
+      return send(command, args as never, {
+        get,
+        set(plugin, value) {
+          const { ext } = script.rows[position(script, args.row)]!;
+          patch(script, args.row, { ext: { ...ext, [plugin]: value } });
+        },
+      });
+    }
     case "search":
       return rows
         .flatMap(({ id, text }, index) => (text.includes(args.query) ? [{ index, id, text }] : []))
@@ -125,10 +143,6 @@ function run(command: string, args: Args): unknown {
       return edit(script, remove(script, position(script, args.id)));
     case "set_text":
       return patch(script, args.id, { text: args.text });
-    case "set_ext":
-      return patch(script, args.id, { [args.ns]: args.value });
-    case "unset_ext":
-      return patch(script, args.id, { [args.ns]: null });
     case "undo":
       return replay(script.undo, script.redo);
     case "redo":
@@ -136,7 +150,7 @@ function run(command: string, args: Args): unknown {
     case "flush":
       return;
     default:
-      throw `unknown command: ${command}`;
+      return runPlugin(command, args as never);
   }
 }
 

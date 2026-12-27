@@ -3,28 +3,20 @@ import { visibleRange, type Slots } from "@viiiv/ui-tree";
 import { memo, useEffect, useRef, type RefObject } from "react";
 
 import type { Row } from "./ipc";
+import type { Session } from "./session";
 
 export const ROW_HEIGHT = 32;
 const BUFFER = 50;
 const MARGIN = 10;
 
 export function RowList({
-  rows,
-  slots,
-  selection,
-  range,
-  select,
-  show,
+  session,
   ref,
 }: {
-  rows: Rows<Row>;
-  slots: Slots;
-  selection: Selection;
-  range: RefObject<{ start: number; count: number }>;
-  select: (id: number) => void;
-  show: (start: number, count: number) => void;
+  session: Session;
   ref: RefObject<HTMLDivElement | null>;
 }) {
+  const { rows, slots, selection, range, select, show } = session;
   const view = useView(rows);
   const element = useRef<HTMLDivElement | null>(null);
 
