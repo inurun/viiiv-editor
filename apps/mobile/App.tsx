@@ -4,6 +4,7 @@ import { KeyboardAvoidingView, StyleSheet, TextInput, View } from "react-native"
 
 import { createMock, ROW_COUNT } from "./src/mock";
 import { RowList } from "./src/RowList";
+import { tracer } from "./src/trace";
 import { Rejection, TreeView } from "./src/TreeView";
 
 const mock = createMock();
@@ -12,6 +13,7 @@ const ids = Array.from({ length: ROW_COUNT }, (_, at) => at + 1);
 
 function select(id: number) {
   const previous = selection.get();
+  if (previous !== id) tracer?.frame("select");
   if (previous !== null) void mock.slots.commit(`text:${previous}`);
   selection.select(id);
 }

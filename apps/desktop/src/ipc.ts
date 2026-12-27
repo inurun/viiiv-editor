@@ -1,5 +1,7 @@
 import { invoke as invokeHost } from "@tauri-apps/api/core";
 
+import { tracer } from "./trace";
+
 export type Kind = "line" | "section";
 
 export type Row = {
@@ -14,12 +16,17 @@ export type Window = { start: number; total: number; rows: Row[] };
 export type Match = { index: number; id: number; text: string };
 
 // The literal import.meta.env.DEV lets production builds drop the development Host.
-async function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function request<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in globalThis)) {
     const devHost = await import("./devHost");
     return devHost.invoke(command, args) as Promise<T>;
   }
   return invokeHost<T>(command, args);
+}
+
+function invoke<T>(command: string, args?: Record<string, unknown>) {
+  const run = () => request<T>(command, args);
+  return tracer ? tracer.measure(`host.${command}`, run) : run();
 }
 
 let writes: Promise<unknown> = Promise.resolve();

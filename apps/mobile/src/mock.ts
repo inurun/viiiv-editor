@@ -1,5 +1,7 @@
 import { createListeners, createSlots, type AccentLine, type SlotValue } from "@viiiv/ui-tree";
 
+import { tracer } from "./trace";
+
 export const ROW_COUNT = 50_000;
 const ROUND_TRIP_MS = 200;
 
@@ -25,5 +27,9 @@ export function createMock() {
     put({ ...get(Number(id)), [field]: value ?? undefined });
   }
 
-  return { get, put, subscribe: listeners.subscribe, slots: createSlots(send) };
+  const slots = createSlots((key, value) => {
+    const run = () => send(key, value);
+    return tracer ? tracer.measure("host.commit", run) : run();
+  });
+  return { get, put, subscribe: listeners.subscribe, slots: tracer?.slots(slots) ?? slots };
 }

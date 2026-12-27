@@ -4,7 +4,11 @@
   "private": true,
   "license": "MIT OR Apache-2.0",
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./log": "./src/log.ts",
+    "./trace": "./src/trace.ts"
+  },
   "scripts": {
     "test": "node --test",
     "typecheck": "tsc"

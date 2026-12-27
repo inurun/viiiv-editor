@@ -3,6 +3,7 @@ import { createSlots, type Slots } from "@viiiv/ui-tree";
 import { useCallback, useRef, useState, type RefObject } from "react";
 
 import { ipc, type Row } from "./ipc";
+import { tracer } from "./trace";
 
 export type Session = {
   generation: number;
@@ -69,7 +70,7 @@ export function useScript() {
 
   const createOwnSlots = () => {
     const writer = ipc.writer();
-    return createSlots(async (key, value) => {
+    const own = createSlots(async (key, value) => {
       const [field, id] = key.split(":") as [string, string];
       if (field === "text") await writer.setText(Number(id), value as string);
       else if (value === null) await writer.unsetExt(Number(id), field);
@@ -77,6 +78,7 @@ export function useScript() {
       // The write is committed, so a failed reload must not mark the slot as rejected.
       await reload().catch((reason) => setError(String(reason)));
     });
+    return tracer?.slots(own) ?? own;
   };
 
   const open = (dir: string) =>
@@ -102,7 +104,9 @@ export function useScript() {
 
   const select = useCallback(
     (id: number) => {
-      session.current?.selection.select(id);
+      const selection = session.current?.selection;
+      if (selection && selection.get() !== id) tracer?.frame("select");
+      selection?.select(id);
       reload().catch((reason) => setError(String(reason)));
     },
     [reload],
