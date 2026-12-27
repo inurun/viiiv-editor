@@ -85,10 +85,7 @@ impl Guest for Hostile {
             "loop" => spin(),
             "trap" => panic!(),
             "memory" => {
-                let mut blocks = Vec::new();
-                loop {
-                    blocks.push(black_box(vec![1_u8; 1 << 20]));
-                }
+                black_box(Vec::<u8>::with_capacity(64 << 20));
             }
             "huge" => nodes.push(text("huge", "root", "x".repeat(5 << 20))),
             "crowd" => {
