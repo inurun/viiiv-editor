@@ -206,6 +206,15 @@ impl Client {
         }
     }
 
+    /// The thread of a job lets go of the script only after it has told that the job is done.
+    fn quit(self) {
+        let deadline = std::time::Instant::now() + WAIT;
+        while Arc::strong_count(&self.desk) > 1 {
+            assert!(std::time::Instant::now() < deadline, "still in use");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn sound(&self, row: RowId) -> Vec<u8> {
         let artifact = self.node(row, "audio")["artifact"].clone();
         let sound = self
@@ -261,7 +270,7 @@ fn a_line_becomes_sound_and_everything_survives_a_restart() {
     client.press(row, "synthesize").unwrap();
     client.settle(row);
     assert_eq!(engine.count("/synthesis"), 1, "the artifact is reused");
-    drop(client);
+    client.quit();
 
     let client = Client::start(dir.path(), "");
     let view = client.view();
