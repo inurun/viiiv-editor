@@ -28,6 +28,8 @@ fn module(name: &str) -> Vec<u8> {
                 "-p",
                 "plain-speaker",
                 "-p",
+                "voicevox",
+                "-p",
                 "hostile-plugin",
                 "-p",
                 "my-plugin",
@@ -70,6 +72,10 @@ impl Fixture {
 
     pub fn plain_speaker(&self) -> PathBuf {
         self.pack("plain_speaker", &module("plain_speaker"))
+    }
+
+    pub fn voicevox(&self) -> PathBuf {
+        self.pack("voicevox", &module("voicevox"))
     }
 
     pub fn template(&self) -> PathBuf {

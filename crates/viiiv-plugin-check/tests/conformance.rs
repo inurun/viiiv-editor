@@ -9,6 +9,7 @@ fn shipped_plugins_conform() {
     let f = Fixture::new();
     for (wasm, tier) in [
         (f.plain_speaker(), Tier::BuiltIn),
+        (f.voicevox(), Tier::Official),
         (f.template(), Tier::ThirdParty),
         (f.hostile("none"), Tier::ThirdParty),
     ] {

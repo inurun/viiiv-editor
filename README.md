@@ -8,7 +8,7 @@
 | [`packages/client/`](packages/client/) | Row and selection stores shared by the clients |
 | [`crates/`](crates/) | Rust workspace |
 | [`wit/plugin.wit`](wit/plugin.wit) | Plugin contract |
-| [`plugins/`](plugins/) | Built-in plugins |
+| [`plugins/`](plugins/) | Built-in and official plugins |
 | [`templates/plugin-rust/`](templates/plugin-rust/) | Starting point for a new plugin |
 | [`spec/`](spec/README.md) | Quint models of storage and sync |
 | [`docs/use-cases.md`](docs/use-cases.md) | Use cases that test the design |
