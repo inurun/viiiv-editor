@@ -254,13 +254,14 @@ impl Desk {
         if running.count() + reply.jobs.len() > MAX_RUNNING_JOBS {
             return Err(Error::Busy.to_string());
         }
+        // Comes first because it can be made again, while a commit cannot be taken back if this fails.
+        if let Some(data) = reply.data {
+            plugin.write_data(data).map_err(|error| error.to_string())?;
+        }
         if !reply.writes.is_empty() {
             let edits = reply.writes.into_iter().map(Into::into).collect();
             let written = open.session.set_fields(edits);
             written.map_err(|error| error.to_string())?;
-        }
-        if let Some(data) = reply.data {
-            plugin.write_data(data).map_err(|error| error.to_string())?;
         }
         let mut started = Vec::with_capacity(reply.jobs.len());
         for job in reply.jobs {

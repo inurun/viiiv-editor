@@ -264,6 +264,32 @@ fn a_line_becomes_sound_and_everything_survives_a_restart() {
 }
 
 #[test]
+fn sounds_and_speakers_of_one_engine_are_not_used_for_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (Engine::start(), Engine::start());
+    let (client, row) = Client::ready(dir.path(), &first);
+    client.press(row, "speakers").unwrap();
+    client.choose_style(row, "3");
+    client.settle(row);
+    client.press(row, "synthesize").unwrap();
+    client.settle(row);
+    let options = client.node(row, "select")["options"].clone();
+
+    client.set_origin(&second.origin).unwrap();
+    assert_eq!(client.node(row, "audio")["isReady"], false);
+    assert_ne!(client.node(row, "select")["options"], options);
+    client.press(row, "synthesize").unwrap();
+    client.settle(row);
+    assert_eq!(client.node(row, "audio")["isReady"], true);
+    assert_eq!(second.count("/synthesis"), 1);
+
+    client.set_origin(&first.origin).unwrap();
+    assert_eq!(client.node(row, "audio")["isReady"], true);
+    assert_eq!(client.node(row, "select")["options"], options);
+    assert_eq!(first.count("/synthesis"), 1);
+}
+
+#[test]
 fn nothing_is_sent_without_approval_or_to_an_invalid_origin() {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::start();
@@ -272,6 +298,10 @@ fn nothing_is_sent_without_approval_or_to_an_invalid_origin() {
     assert_eq!(client.view()["isEnabled"], false);
     assert!(client.press(row, "speakers").is_err());
 
+    assert!(client.set_origin(&engine.origin).is_err());
+    assert_eq!(client.view()["isEnabled"], false);
+    let enable = |settings: &mut Settings, manifest: &Manifest| settings.enable(manifest);
+    client.desk.decide(&client.voicevox, enable).unwrap();
     client.set_origin(&engine.origin).unwrap();
     let error = client.press(row, "speakers").unwrap_err();
     assert!(error.contains("not approved"), "{error}");

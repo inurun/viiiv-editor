@@ -4,11 +4,14 @@ use std::io;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::folder::replace;
-use crate::http::Origin;
+use crate::http::{Endpoint, Origin};
 use crate::manifest::{Capability, Manifest, PluginId, Tier};
+
+const SCOPE_BYTES: usize = 8;
 
 /// What a loaded plugin may use. The default is nothing.
 #[derive(Clone, Debug, Default)]
@@ -16,6 +19,28 @@ pub struct Grant {
     pub approved: BTreeSet<Capability>,
     /// Servers that a person chose instead of the declared ones, by endpoint name.
     pub origins: BTreeMap<String, Origin>,
+}
+
+impl Grant {
+    /// Names the servers in use, or nothing while all are the declared ones.
+    pub(crate) fn scope(&self, manifest: &Manifest) -> Option<String> {
+        let mut hasher = Sha256::new();
+        let mut is_changed = false;
+        for Endpoint { name, origin, .. } in manifest
+            .capabilities
+            .iter()
+            .filter_map(Capability::endpoint)
+        {
+            let chosen = self.origins.get(name).filter(|chosen| *chosen != origin);
+            if let Some(chosen) = chosen {
+                is_changed = true;
+                hasher.update(format!("{name} {chosen}\n"));
+            }
+        }
+        let hash = hasher.finalize();
+        let hash = hash.iter().take(SCOPE_BYTES);
+        is_changed.then(|| hash.map(|byte| format!("{byte:02x}")).collect())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -66,6 +91,9 @@ impl Settings {
     }
 
     pub fn revoke(&mut self, manifest: &Manifest) -> Result<()> {
+        if self.choice(manifest).is_none() {
+            return Ok(());
+        }
         self.change(manifest, |choice| choice.approved.clear())
     }
 
@@ -79,6 +107,10 @@ impl Settings {
         let mut declared = manifest.capabilities.iter();
         if !declared.any(|c| c.endpoint().is_some_and(|e| e.name == endpoint)) {
             let reason = format!("endpoint {endpoint:?} is not declared");
+            return Err(Error::InvalidRequest(reason));
+        }
+        if !self.is_enabled(manifest) {
+            let reason = format!("{} is not enabled", manifest.id.as_str());
             return Err(Error::InvalidRequest(reason));
         }
         self.change(manifest, |choice| {
@@ -182,6 +214,42 @@ mod tests {
         settings.approve(&current, &shown.capabilities).unwrap();
         assert_eq!(settings.grant(&current).approved.len(), 1);
         assert_eq!(settings.pending(&current).len(), 1);
+    }
+
+    #[test]
+    fn only_enabling_and_approving_enable_a_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(dir.path().join("settings.json")).unwrap();
+        let manifest = manifest("official", "viiiv.test", &[]);
+        let origin = Origin::try_from("http://127.0.0.1:2".to_owned()).unwrap();
+        settings.revoke(&manifest).unwrap();
+        for origin in [None, Some(origin.clone())] {
+            assert!(settings.set_origin(&manifest, "engine", origin).is_err());
+        }
+        assert!(!settings.is_enabled(&manifest));
+        settings.enable(&manifest).unwrap();
+        settings
+            .set_origin(&manifest, "engine", Some(origin))
+            .unwrap();
+        settings.revoke(&manifest).unwrap();
+        assert!(settings.is_enabled(&manifest));
+    }
+
+    #[test]
+    fn each_choice_of_servers_has_its_own_scope() {
+        let manifest = manifest("official", "viiiv.test", &[]);
+        let scope = |origin: &str| {
+            let origin = Origin::try_from(origin.to_owned()).unwrap();
+            let grant = Grant {
+                origins: BTreeMap::from([("engine".to_owned(), origin)]),
+                ..Grant::default()
+            };
+            grant.scope(&manifest)
+        };
+        assert_eq!(Grant::default().scope(&manifest), None);
+        assert_eq!(scope("http://127.0.0.1:1"), None);
+        assert!(scope("http://127.0.0.1:2").is_some());
+        assert_ne!(scope("http://127.0.0.1:2"), scope("http://127.0.0.1:3"));
     }
 
     #[test]

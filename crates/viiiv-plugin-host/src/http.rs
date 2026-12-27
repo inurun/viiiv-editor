@@ -8,7 +8,7 @@ use viiiv_core::ExtValue;
 
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
-use crate::folder::{Place, is_inner_path, replace, resolve};
+use crate::folder::{Place, is_inner_path, is_made, replace, resolve};
 
 const MAX_BODY_BYTES: u64 = 4 << 20;
 const MAX_SAVED_BYTES: u64 = 64 << 20;
@@ -165,8 +165,11 @@ impl HttpCall {
             .create()
             .and_then(|folder| resolve(&folder, path))
             .map_err(|error| error.to_string())?;
-        if !file.is_file() {
+        if !is_made(&file) {
             let bytes = self.send(limit, MAX_SAVED_BYTES)?;
+            if bytes.is_empty() {
+                return Err("the response is empty".to_owned());
+            }
             file.parent()
                 .map_or(Ok(()), fs::create_dir_all)
                 .and_then(|()| replace(&file, &[&bytes]))
@@ -323,6 +326,7 @@ mod tests {
                 "bad",
             ),
             ("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ncut", ""),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "empty"),
         ] {
             let (origin, server) = serve(response);
             let call = call(&origin, "/a", Some("v/1.wav"), root).unwrap();
@@ -334,11 +338,13 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_response_is_not_asked_for_again() {
+    fn only_a_saved_response_with_content_is_not_asked_for_again() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
         let (origin, server) = serve("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nRIFF");
         let call = call(&origin, "/a", Some("v/1.wav"), root).unwrap();
+        fs::create_dir(dir.path().join("v")).unwrap();
+        fs::write(dir.path().join("v/1.wav"), "").unwrap();
         for _ in 0..2 {
             assert_eq!(call.run(Duration::from_secs(5)).unwrap(), "");
         }

@@ -16,15 +16,21 @@ pub struct Folders {
 }
 
 impl Folders {
-    pub(crate) fn place(&self, folder: Folder, plugin: &PluginId) -> Place {
+    /// `scope` keeps artifacts of one plugin apart. No plugin id contains the `@` before it.
+    pub(crate) fn place(&self, folder: Folder, plugin: &PluginId, scope: Option<&str>) -> Place {
         match folder {
             Folder::Artifacts => {
-                let inner = vec![ARTIFACTS.to_owned(), plugin.as_str().to_owned()];
+                let name = scoped(plugin.as_str(), scope);
+                let inner = vec![ARTIFACTS.to_owned(), name];
                 Place::new(self.project.clone(), inner)
             }
             Folder::PluginData => Place::new(self.plugin_data.clone(), Vec::new()),
         }
     }
+}
+
+pub(crate) fn scoped(name: &str, scope: Option<&str>) -> String {
+    scope.map_or_else(|| name.to_owned(), |scope| format!("{name}@{scope}"))
 }
 
 /// The only folder that a plugin may name files in. `inner` leads there from `root`.
@@ -53,8 +59,13 @@ impl Place {
         Ok(folder)
     }
 
-    /// The file at `path`, if it exists.
+    /// The file at `path`, if it is made.
     pub(crate) fn find(&self, path: &str) -> io::Result<Option<PathBuf>> {
+        // Joining an absolute or UNC path would leave the folder, and even looking at one can reach a server.
+        if !is_inner_path(path) {
+            let reason = format!("{path:?} is not a path inside the folder");
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, reason));
+        }
         let mut folder = self.root.clone();
         for name in &self.inner {
             folder.push(name);
@@ -66,8 +77,14 @@ impl Place {
         if !folder.try_exists()? {
             return Ok(None);
         }
-        Ok(Some(resolve(&folder, path)?).filter(|file| file.is_file()))
+        Ok(Some(resolve(&folder, path)?).filter(|file| is_made(file)))
     }
+}
+
+/// An empty file is what a failed program or disk leaves behind.
+pub(crate) fn is_made(file: &Path) -> bool {
+    file.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
 /// A link could make Persisted data look like a folder of the plugin.
@@ -162,6 +179,29 @@ mod tests {
             "a\0",
         ] {
             assert!(!is_inner_path(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn only_made_files_inside_the_folder_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let place = Place::new(root.clone(), Vec::new());
+        assert_eq!(place.find("a.wav").unwrap(), None);
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a.wav"), "").unwrap();
+        assert_eq!(place.find("a.wav").unwrap(), None);
+        fs::write(root.join("a.wav"), "a").unwrap();
+        assert_eq!(place.find("a.wav").unwrap(), Some(root.join("a.wav")));
+
+        let absolute = root.join("a.wav");
+        for path in [
+            absolute.to_str().unwrap(),
+            "../root/a.wav",
+            r"\\server\share\a",
+            "//server/a",
+        ] {
+            assert!(place.find(path).is_err(), "{path}");
         }
     }
 

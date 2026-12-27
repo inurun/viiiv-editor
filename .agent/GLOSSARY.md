@@ -48,7 +48,7 @@
 | **Plugin ストア**    | アプリ内で Plugin をインストールする UI                                                                                                |
 | **Manifest**         | Plugin が自分の識別子・区分・名前空間・Capability を申告する宣言。Host が保存し、使っていない Plugin はこれだけを持つ |
 | **Capability**       | Host が Plugin に許可制で貸し出す外部アクセス手段                                                                                    |
-| **Plugin Data**      | Plugin ごと・PC ごとに Host が持つ、取り直せるデータ（話者一覧など）。Project には含めない                                                          |
+| **Plugin Data**      | Plugin・PC・接続先ごとに Host が持つ、取り直せるデータ（話者一覧など）。Project には含めない                                                          |
 | **Conformance Test** | Plugin が契約を満たすかを検証するテスト／チェッカー                                                                                      |
 | **Job**              | Plugin が頼み、Host が実行する非同期タスク（外部プログラムの実行、HTTP 通信）                                                                                                 |
 | **Host**             | PC で常駐するランタイム本体                                                                                                    |

@@ -4,7 +4,7 @@ use viiiv_core::{ExtValue, FieldEdit, Kind, Namespace, RowId, Rows, Script};
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::command::CommandCall;
 use crate::error::{Error, Result};
-use crate::folder::Folders;
+use crate::folder::{Folders, Place};
 use crate::http::{Endpoint, HttpCall};
 use crate::job::{Job, Task};
 use crate::manifest::{Capability, Command, Folder, Manifest};
@@ -108,6 +108,12 @@ pub(crate) struct Access {
 }
 
 impl Access {
+    pub(crate) fn place(&self, folder: Folder) -> Place {
+        let scope = self.grant.scope(&self.manifest);
+        self.folders
+            .place(folder, &self.manifest.id, scope.as_deref())
+    }
+
     pub(crate) fn row(&self, script: &Script, id: RowId) -> Result<api::Row> {
         let mut budget = MAX_INPUT_BYTES;
         self.row_within(&mut budget, script, id)
@@ -255,7 +261,7 @@ impl Access {
                 let is_named = |command: &Command| command.name == call.command;
                 let (capability, command) =
                     self.declared(&call.command, Capability::command, is_named)?;
-                let place = self.folders.place(command.folder, &self.manifest.id);
+                let place = self.place(command.folder);
                 let call = CommandCall::new(command, call.values, place)?;
                 (capability, Task::Command(call))
             }
@@ -265,7 +271,7 @@ impl Access {
                     self.declared(&call.endpoint, Capability::endpoint, is_named)?;
                 let chosen = self.grant.origins.get(&endpoint.name);
                 let origin = chosen.unwrap_or(&endpoint.origin);
-                let place = self.folders.place(Folder::Artifacts, &self.manifest.id);
+                let place = self.place(Folder::Artifacts);
                 let call = HttpCall::new(call, endpoint, origin, place)?;
                 (capability, Task::Http(call))
             }

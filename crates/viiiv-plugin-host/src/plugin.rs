@@ -9,14 +9,14 @@ use viiiv_core::{ExtValue, RowId, Script};
 
 use crate::bindings::PluginPre;
 use crate::error::{Error, Failure, Result};
-use crate::folder::replace;
+use crate::folder::{replace, scoped};
 use crate::manifest::{Capability, Folder, Manifest};
 use crate::message::{Access, Event, MAX_DATA_BYTES, Reply, Seen};
 use crate::sandbox::{Machine, Sandbox, Usage};
 use crate::ui::{UiNode, UiTree};
 
 const MAX_WAITING_CALLS: usize = 64;
-const DATA_FILE: &str = "data.json";
+const DATA_NAME: &str = "data";
 
 pub type Answer<T> = Receiver<Result<T>>;
 
@@ -48,7 +48,7 @@ impl Plugin {
                     call(&mut instance);
                 }
             })?;
-        let data_file = access.folders.plugin_data.join(DATA_FILE);
+        let data_file = data_file(&access);
         Ok(Self {
             data: Mutex::new(read_data(data_file)),
             access: Arc::new(access),
@@ -73,7 +73,7 @@ impl Plugin {
         self.call(waiting, move |sandbox| {
             let nodes = sandbox.render(&row, data.as_ref())?;
             let nodes: Vec<_> = nodes.into_iter().map(UiNode::from).collect();
-            let artifacts = access.folders.place(Folder::Artifacts, &access.manifest.id);
+            let artifacts = access.place(Folder::Artifacts);
             let has = |path: &str| matches!(artifacts.find(path), Ok(Some(_)));
             UiTree::try_from(nodes)?.mark_ready(has)
         })
@@ -104,7 +104,7 @@ impl Plugin {
         let value = value.map(|value| value.as_json().to_owned());
         let mut data = self.data();
         let folder = &self.access.folders.plugin_data;
-        let file = folder.join(DATA_FILE);
+        let file = data_file(&self.access);
         match &value {
             Some(value) => {
                 fs::create_dir_all(folder)?;
@@ -121,10 +121,7 @@ impl Plugin {
 
     /// The path that an audio node named, if the Host has it.
     pub fn artifact(&self, path: &str) -> io::Result<Option<PathBuf>> {
-        let Access {
-            folders, manifest, ..
-        } = &*self.access;
-        folders.place(Folder::Artifacts, &manifest.id).find(path)
+        self.access.place(Folder::Artifacts).find(path)
     }
 
     fn data(&self) -> MutexGuard<'_, Option<String>> {
@@ -160,6 +157,14 @@ impl Plugin {
         self.calls.send(Box::new(call)).map_err(stopped)?;
         Ok(answer)
     }
+}
+
+/// What one server returned does not fit another.
+fn data_file(access: &Access) -> PathBuf {
+    let scope = access.grant.scope(&access.manifest);
+    let name = scoped(DATA_NAME, scope.as_deref());
+    let folder = &access.folders.plugin_data;
+    folder.join(name).with_added_extension("json")
 }
 
 /// The data can be made again, so a damaged file counts as none.
