@@ -1,0 +1,130 @@
+import { useSlot } from "@viiiv/client";
+import type { Slots, UiNode } from "@viiiv/ui-tree";
+import { useState } from "react";
+import {
+  Button,
+  FlatList,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+
+const SEARCHED_FROM = 10;
+const OPTION_HEIGHT = 44;
+
+type Option = { value: string | null; label: string };
+
+const NONE: Option = { value: null, label: "（なし）" };
+
+export function Select({
+  node,
+  slots,
+}: {
+  node: Extract<UiNode, { kind: "select" }>;
+  slots: Slots;
+}) {
+  const slot = useSlot(slots, node.slot);
+  const [isOpen, setIsOpen] = useState(false);
+  const value = slot ? slot.value : node.value;
+  const chosen = node.options.find((option) => option.value === value) ?? NONE;
+
+  function choose(next: string | null) {
+    setIsOpen(false);
+    if (next === value) return;
+    slots.input(node.slot, next);
+    void slots.commit(node.slot);
+  }
+
+  return (
+    <>
+      <Pressable
+        accessibilityHint="選択肢を開く"
+        accessibilityRole="button"
+        onPress={() => setIsOpen(true)}
+        style={styles.chosen}
+      >
+        <Text>{chosen.label} ▾</Text>
+      </Pressable>
+      <Modal
+        animationType="slide"
+        onRequestClose={() => setIsOpen(false)}
+        presentationStyle="pageSheet"
+        visible={isOpen}
+      >
+        <Options
+          choose={choose}
+          close={() => setIsOpen(false)}
+          options={node.options}
+          value={value}
+        />
+      </Modal>
+    </>
+  );
+}
+
+function Options({
+  options,
+  value,
+  choose,
+  close,
+}: {
+  options: readonly Option[];
+  value: unknown;
+  choose: (value: string | null) => void;
+  close: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const wanted = query.trim().toLowerCase();
+  const found = options.filter(({ label }) => label.toLowerCase().includes(wanted));
+  return (
+    <View style={styles.options}>
+      <Button onPress={close} title="閉じる" />
+      {options.length >= SEARCHED_FROM && (
+        <TextInput
+          accessibilityLabel="選択肢を検索"
+          autoCorrect={false}
+          onChangeText={setQuery}
+          placeholder="検索"
+          style={styles.search}
+          value={query}
+        />
+      )}
+      <FlatList
+        data={wanted === "" ? [NONE, ...found] : found}
+        getItemLayout={(_, index) => ({
+          length: OPTION_HEIGHT,
+          offset: OPTION_HEIGHT * index,
+          index,
+        })}
+        keyExtractor={(option) => option.value ?? ""}
+        keyboardShouldPersistTaps="handled"
+        renderItem={({ item }) => (
+          <Pressable
+            accessibilityRole="radio"
+            accessibilityState={{ checked: item.value === value }}
+            onPress={() => choose(item.value)}
+            style={[styles.option, item.value === value && styles.checked]}
+          >
+            <Text numberOfLines={1}>{item.label}</Text>
+          </Pressable>
+        )}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  chosen: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    backgroundColor: "#eee",
+  },
+  options: { flex: 1, padding: 16, gap: 8 },
+  search: { borderWidth: 1, borderColor: "#ccc", padding: 8 },
+  option: { height: OPTION_HEIGHT, justifyContent: "center", paddingHorizontal: 12 },
+  checked: { backgroundColor: "#dde8f4" },
+});

@@ -3,12 +3,15 @@ import { reactCompilerPreset } from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
+const stub = (file: string) => fileURLToPath(new URL(`test/${file}`, import.meta.url));
+
 export default defineConfig({
   define: { __DEV__: "true" },
   plugins: [babel({ presets: [reactCompilerPreset()] })],
   resolve: {
-    alias: {
-      "react-native": fileURLToPath(new URL("test/react-native.tsx", import.meta.url)),
-    },
+    alias: [
+      { find: "react-native", replacement: stub("react-native.tsx") },
+      { find: /^expo-.*$/, replacement: stub("expo.ts") },
+    ],
   },
 });

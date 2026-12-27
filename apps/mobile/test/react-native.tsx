@@ -4,14 +4,26 @@ type Children = { children?: ReactNode };
 
 const RENDERED_ROWS = 100;
 
-export const AppState = { addEventListener: () => {} };
+export const AppState = { addEventListener: () => ({ remove: () => {} }) };
+export const Platform = { OS: "ios", isPad: false };
+export const Alert = { alert: () => {} };
+export const Modal = ({ visible, children }: Children & { visible: boolean }) =>
+  visible && children;
 export const StyleSheet = { create: <T,>(styles: T) => styles };
 export const View = ({ children }: Children) => <div>{children}</div>;
 export const KeyboardAvoidingView = View;
 export const ScrollView = View;
 export const Text = ({ children }: Children) => <span>{children}</span>;
-export const Button = ({ onPress, title }: { onPress: () => void; title: string }) => (
-  <button onClick={onPress} type="button">
+export const Button = ({
+  onPress,
+  title,
+  disabled,
+}: {
+  onPress: () => void;
+  title: string;
+  disabled?: boolean;
+}) => (
+  <button disabled={disabled} onClick={onPress} type="button">
     {title}
   </button>
 );
@@ -20,18 +32,57 @@ export const Pressable = ({ children, onPress }: Children & { onPress: () => voi
     {children}
   </button>
 );
-export const TextInput = ({ value }: { value: string }) => <input readOnly value={value} />;
+export const TextInput = ({
+  value,
+  onChangeText,
+  accessibilityLabel,
+  editable = true,
+}: {
+  value: string;
+  onChangeText: (text: string) => void;
+  accessibilityLabel?: string;
+  editable?: boolean;
+}) => (
+  <input
+    aria-label={accessibilityLabel}
+    onChange={(event) => onChangeText(event.target.value)}
+    readOnly={!editable}
+    value={value}
+  />
+);
 
-export function FlatList<T>({
+export function VirtualizedList<D, T>({
   data,
+  getItem,
+  getItemCount,
   renderItem,
   keyExtractor,
+}: {
+  data: D;
+  getItem: (data: D, index: number) => T;
+  getItemCount: (data: D) => number;
+  renderItem: (info: { item: T }) => ReactNode;
+  keyExtractor: (item: T, index: number) => string;
+}) {
+  const count = Math.min(getItemCount(data), RENDERED_ROWS);
+  return Array.from({ length: count }, (_, at) => {
+    const item = getItem(data, at);
+    return <div key={keyExtractor(item, at)}>{renderItem({ item })}</div>;
+  });
+}
+
+export const FlatList = <T,>({
+  data,
+  ...rest
 }: {
   data: readonly T[];
   renderItem: (info: { item: T }) => ReactNode;
   keyExtractor: (item: T) => string;
-}) {
-  return data
-    .slice(0, RENDERED_ROWS)
-    .map((item) => <div key={keyExtractor(item)}>{renderItem({ item })}</div>);
-}
+}) => (
+  <VirtualizedList
+    {...rest}
+    data={data}
+    getItem={(items, at) => items[at]!}
+    getItemCount={(items) => items.length}
+  />
+);

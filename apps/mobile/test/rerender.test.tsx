@@ -42,10 +42,21 @@ vi.mock(import("../src/mock"), async (load) => {
 const container = document.body.appendChild(document.createElement("div"));
 const row = (id: number) => container.querySelectorAll<HTMLButtonElement>("[data-row]")[id - 1]!;
 
+const button = (label: string) =>
+  [...container.querySelectorAll("button")].find((found) => found.textContent === label)!;
+
+const press = (label: string) =>
+  act(async () => {
+    button(label).click();
+    await vi.runAllTimersAsync();
+  });
+const total = () => captured.host!.rows.view().total;
+
 beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   await act(async () => createRoot(container).render(<App />));
+  await act(async () => button("模擬データで試す").click());
 });
 
 beforeEach(() => {
@@ -80,4 +91,23 @@ test("a row changed by the Host re-renders no other row", async () => {
   await act(async () => captured.host!.put({ id: 7, text: "from the Host" }));
   expect(new Set(renders)).toEqual(new Set([7]));
   expect(row(7).textContent).toBe("7 from the Host");
+});
+
+test("only the window is loaded out of 50,000 rows", () => {
+  const { rows } = captured.host!;
+  expect(rows.view().total).toBe(50_000);
+  expect(rows.view().ids).toHaveLength(100);
+});
+
+test("a row is added after the selected one, removed by undo and added again by redo", async () => {
+  await act(async () => row(9).click());
+  renders.length = 0;
+  await press("行を追加");
+  expect(total()).toBe(50_001);
+  expect(row(10).textContent).toBe("50003 ");
+  await press("元に戻す");
+  expect(total()).toBe(50_000);
+  await press("やり直す");
+  expect(total()).toBe(50_001);
+  expect(new Set(renders)).toEqual(new Set([50_003, 100]));
 });

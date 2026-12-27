@@ -1,0 +1,88 @@
+import { textSlot, useRow, useSelected, useSlot, useValue } from "@viiiv/client";
+import type { Workspace } from "@viiiv/remote";
+import { Button, StyleSheet, Text, TextInput, View } from "react-native";
+
+import { PanelView } from "./PanelView";
+import { RowList } from "./RowList";
+import { tracer } from "./trace";
+import { Rejection } from "./TreeView";
+
+export function Editor({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+  const { selection, slots } = workspace;
+
+  function select(id: number) {
+    const previous = selection.get();
+    if (previous !== id) tracer?.frame("select");
+    if (previous !== null) void slots.commit(textSlot(previous));
+    workspace.select(id);
+  }
+
+  return (
+    <>
+      <Toolbar isOnline={isOnline} workspace={workspace} />
+      <RowList select={select} workspace={workspace} />
+      <Selected isOnline={isOnline} workspace={workspace} />
+    </>
+  );
+}
+
+function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+  const { insert, remove, undo, redo } = workspace;
+  const selected = useSelected(workspace.selection);
+  const waiting = useValue(workspace.waiting);
+  const error = useValue(workspace.error);
+  return (
+    <View>
+      <View style={styles.toolbar}>
+        <Button disabled={!isOnline} onPress={() => insert(selected, "line")} title="行を追加" />
+        <Button
+          disabled={!isOnline || selected === null}
+          onPress={() => selected !== null && remove(selected)}
+          title="削除"
+        />
+        <Button disabled={!isOnline} onPress={undo} title="元に戻す" />
+        <Button disabled={!isOnline} onPress={redo} title="やり直す" />
+        <Text accessibilityLabel={waiting > 0 ? "保存中" : "保存済み"}>
+          {waiting > 0 ? "…" : "✓"}
+        </Text>
+      </View>
+      {error !== "" && (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {error}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function Selected({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+  const { rows, slots } = workspace;
+  const selected = useSelected(workspace.selection);
+  const row = useRow(rows, selected);
+  const key = textSlot(selected ?? 0);
+  const slot = useSlot(slots, key);
+  if (!row) return null;
+  return (
+    <View style={styles.selected}>
+      {/* A reused input could deliver an unconfirmed IME composition to the next row. */}
+      <TextInput
+        accessibilityLabel="台詞"
+        editable={isOnline}
+        key={selected}
+        onChangeText={(text) => slots.input(key, text)}
+        onEndEditing={() => slots.commit(key)}
+        style={styles.input}
+        value={(slot?.value as string | undefined) ?? row.text}
+      />
+      <Rejection slotKey={key} slots={slots} />
+      <PanelView isOnline={isOnline} workspace={workspace} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  toolbar: { flexDirection: "row", alignItems: "center" },
+  error: { color: "crimson", padding: 8 },
+  selected: { maxHeight: "55%", padding: 8, gap: 8 },
+  input: { borderWidth: 1, borderColor: "#ccc", padding: 8 },
+});

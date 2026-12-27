@@ -1,4 +1,4 @@
-import { useSlot } from "@viiiv/client";
+import { useAudio, useSlot } from "@viiiv/client";
 import {
   barAt,
   paint,
@@ -8,16 +8,10 @@ import {
   type UiNode,
   type UiTree,
 } from "@viiiv/ui-tree";
-import {
-  Button,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-  type GestureResponderEvent,
-} from "react-native";
+import { Button, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
 import { useRef } from "react";
+
+import { Select } from "./Select";
 
 type Props<Kind extends UiNode["kind"]> = {
   node: Extract<UiNode, { kind: Kind }>;
@@ -29,19 +23,21 @@ export function TreeView({
   node: given,
   slots,
   act,
+  play,
 }: {
   tree: UiTree;
   node?: UiNode;
   slots: Slots;
   act: (action: string) => void;
+  play: (artifact: string) => void;
 }) {
   const node = given ?? tree.root;
   switch (node.kind) {
     case "stack":
       return (
-        <View style={[styles.stack, { flexDirection: node.direction }]}>
+        <View style={[styles.stack, node.direction === "row" && styles.row]}>
           {tree.children.get(node.id)?.map((child) => (
-            <TreeView act={act} key={child.id} node={child} slots={slots} tree={tree} />
+            <TreeView act={act} key={child.id} node={child} play={play} slots={slots} tree={tree} />
           ))}
         </View>
       );
@@ -52,42 +48,30 @@ export function TreeView({
     case "slider":
       return <Slider node={node} slots={slots} />;
     case "select":
-      return <Select node={node} slots={slots} />;
+      return (
+        <View>
+          <Select node={node} slots={slots} />
+          <Rejection slotKey={node.slot} slots={slots} />
+        </View>
+      );
     case "canvas":
       return <Bars node={node} slots={slots} />;
     case "audio":
-      // Sound stays with the Host until this client can connect to it.
-      return <Button disabled title={node.label} />;
+      return <AudioButton act={act} node={node} play={play} />;
   }
 }
 
-function Select({ node, slots }: Props<"select">) {
-  const slot = useSlot(slots, node.slot);
-  const value = slot ? slot.value : node.value;
-
-  function choose(next: string | null) {
-    slots.input(node.slot, next);
-    void slots.commit(node.slot);
-  }
-
-  return (
-    <View>
-      <ScrollView horizontal>
-        {[{ value: null, label: "（なし）" }, ...node.options].map((option) => (
-          <Pressable
-            accessibilityRole="radio"
-            accessibilityState={{ checked: option.value === value }}
-            key={option.value}
-            onPress={() => choose(option.value)}
-            style={[styles.option, option.value === value && styles.chosen]}
-          >
-            <Text>{option.label}</Text>
-          </Pressable>
-        ))}
-      </ScrollView>
-      <Rejection slots={slots} slotKey={node.slot} />
-    </View>
-  );
+function AudioButton({
+  node,
+  act,
+  play,
+}: {
+  node: Extract<UiNode, { kind: "audio" }>;
+  act: (action: string) => void;
+  play: (artifact: string) => void;
+}) {
+  const { label, press } = useAudio(node, act, play);
+  return <Button onPress={press} title={label} />;
 }
 
 function useDrag(slots: Slots, key: string, move: (x: number, y: number) => void) {
@@ -97,7 +81,11 @@ function useDrag(slots: Slots, key: string, move: (x: number, y: number) => void
   return {
     onStartShouldSetResponder: () => true,
     onResponderTerminationRequest: () => false,
-    onResponderGrant: follow,
+    onResponderGrant(event: GestureResponderEvent) {
+      follow(event);
+      // Keeps the panel around it from scrolling on Android.
+      return true;
+    },
     onResponderMove: follow,
     onResponderRelease: commit,
     onResponderTerminate: commit,
@@ -178,8 +166,7 @@ export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string })
 
 const styles = StyleSheet.create({
   stack: { gap: 8 },
-  option: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12 },
-  chosen: { backgroundColor: "#dde8f4" },
+  row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center" },
   slider: { flex: 1 },
   track: { height: 44, backgroundColor: "#eee" },
   fill: { height: "100%", backgroundColor: "steelblue" },
