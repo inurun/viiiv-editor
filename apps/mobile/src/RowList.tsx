@@ -48,7 +48,11 @@ const Line = memo(function Line({
   const slot = useSlot(slots, `text:${id}`);
   const isSelected = useIsSelected(selection, id);
   return (
-    <Pressable onPress={() => select(id)} style={[styles.row, isSelected && styles.selected]}>
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => select(id)}
+      style={[styles.row, isSelected && styles.selected]}
+    >
       <Text numberOfLines={1} style={slot?.state === "rejected" && styles.rejected}>
         {id} {(slot?.value as string | undefined) ?? line?.text}
       </Text>
