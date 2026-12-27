@@ -7,7 +7,10 @@ use viiiv_core::Namespace;
 
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
-use crate::job::is_portable_name;
+use crate::folder::is_portable_name;
+use crate::http::{Endpoint, Origin, Route};
+
+const OFFICIAL_PREFIX: &str = "viiiv.";
 
 const SHELLS: [&str; 21] = [
     "ash",
@@ -112,13 +115,21 @@ pub struct Command {
 pub enum Capability {
     ReadExt(Namespace),
     RunCommand(Command),
+    ConnectHttp(Endpoint),
 }
 
 impl Capability {
     pub(crate) fn command(&self) -> Option<&Command> {
         match self {
-            Self::ReadExt(_) => None,
             Self::RunCommand(command) => Some(command),
+            Self::ReadExt(_) | Self::ConnectHttp(_) => None,
+        }
+    }
+
+    pub(crate) fn endpoint(&self) -> Option<&Endpoint> {
+        match self {
+            Self::ConnectHttp(endpoint) => Some(endpoint),
+            Self::ReadExt(_) | Self::RunCommand(_) => None,
         }
     }
 }
@@ -133,6 +144,15 @@ impl fmt::Display for Capability {
                 args,
                 folder,
             }) => write!(f, "run-command {name}: {program} {args:?} in {folder:?}"),
+            Self::ConnectHttp(Endpoint {
+                name,
+                origin,
+                routes,
+            }) => {
+                write!(f, "connect-http {name}: {origin}")?;
+                let mut routes = routes.iter();
+                routes.try_for_each(|Route { method, path }| write!(f, " {method:?} {path}"))
+            }
         }
     }
 }
@@ -168,6 +188,11 @@ impl TryFrom<Unchecked> for Manifest {
             namespace,
             capabilities,
         } = manifest;
+        let is_official = matches!(tier, Tier::BuiltIn | Tier::Official);
+        if is_official != id.as_str().starts_with(OFFICIAL_PREFIX) {
+            let reason = format!("id {:?} for a {tier:?} plugin", id.as_str());
+            return Err(Error::InvalidManifest(reason));
+        }
         let mut names = HashSet::new();
         for Command { name, program, .. } in capabilities.iter().filter_map(Capability::command) {
             if !is_bare_name(name) || !names.insert(name) {
@@ -175,6 +200,23 @@ impl TryFrom<Unchecked> for Manifest {
             }
             if !is_bare_name(program) || is_shell(program) {
                 return Err(Error::InvalidManifest(format!("program {program:?}")));
+            }
+        }
+        let mut names = HashSet::new();
+        for endpoint in capabilities.iter().filter_map(Capability::endpoint) {
+            let Endpoint {
+                name,
+                origin,
+                routes,
+            } = endpoint;
+            if !is_bare_name(name) || !names.insert(name) {
+                return Err(Error::InvalidManifest(format!("endpoint name {name:?}")));
+            }
+            if !origin.is_loopback() {
+                return Err(Error::InvalidManifest(format!("origin {origin}")));
+            }
+            if routes.is_empty() || !routes.iter().all(Route::is_valid) {
+                return Err(Error::InvalidManifest(format!("routes of {name:?}")));
             }
         }
         Ok(Self {
@@ -223,6 +265,12 @@ impl TryFrom<api::Capability> for Capability {
                     api::Folder::Artifacts => Folder::Artifacts,
                     api::Folder::PluginData => Folder::PluginData,
                 },
+            }),
+            api::Capability::ConnectHttp(endpoint) => Self::ConnectHttp(Endpoint {
+                name: endpoint.name,
+                origin: Origin::try_from(endpoint.origin)
+                    .map_err(|error| Error::InvalidManifest(error.to_string()))?,
+                routes: endpoint.routes.into_iter().map(Route::from).collect(),
             }),
         })
     }
@@ -310,6 +358,52 @@ mod tests {
             "toybox",
         ] {
             assert!(Manifest::try_from(declared(program)).is_err(), "{program}");
+        }
+    }
+
+    #[test]
+    fn a_declared_endpoint_stays_on_this_pc() {
+        let declare = |origin: &str, path: &str| {
+            let mut manifest = declared("ffmpeg");
+            let endpoint = api::Endpoint {
+                name: "engine".into(),
+                origin: origin.into(),
+                routes: vec![api::Route {
+                    method: api::Method::Get,
+                    path: path.into(),
+                }],
+            };
+            manifest.capabilities = vec![api::Capability::ConnectHttp(endpoint)];
+            Manifest::try_from(manifest)
+        };
+        assert!(declare("http://127.0.0.1:50021", "/speakers").is_ok());
+        for origin in [
+            "http://192.168.0.2:50021",
+            "http://169.254.169.254:80",
+            "http://localhost:50021",
+            "http://evil.example:80",
+            "https://127.0.0.1:50021",
+        ] {
+            assert!(declare(origin, "/speakers").is_err(), "{origin}");
+        }
+        for path in ["", "speakers", "/a/../b", "/a?b", "//a", "/a b", "/a%2f"] {
+            assert!(declare("http://127.0.0.1:50021", path).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_official_plugins_use_the_official_prefix() {
+        for (id, tier, is_valid) in [
+            ("viiiv.test", api::Tier::Official, true),
+            ("viiiv.test", api::Tier::BuiltIn, true),
+            ("viiiv.test", api::Tier::Verified, false),
+            ("viiiv.test", api::Tier::ThirdParty, false),
+            ("com.example.test", api::Tier::Official, false),
+        ] {
+            let mut manifest = declared("ffmpeg");
+            manifest.id = id.into();
+            manifest.tier = tier;
+            assert_eq!(Manifest::try_from(manifest).is_ok(), is_valid, "{id}");
         }
     }
 

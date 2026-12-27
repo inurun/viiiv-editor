@@ -1,16 +1,22 @@
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use viiiv_core::{RowId, Script};
+use viiiv_core::{ExtValue, RowId, Script};
 
 use crate::bindings::PluginPre;
 use crate::error::{Error, Failure, Result};
-use crate::manifest::Manifest;
-use crate::message::{Access, Event, Reply};
+use crate::folder::replace;
+use crate::manifest::{Capability, Folder, Manifest};
+use crate::message::{Access, Event, MAX_DATA_BYTES, Reply, Seen};
 use crate::sandbox::{Machine, Sandbox, Usage};
 use crate::ui::{UiNode, UiTree};
 
 const MAX_WAITING_CALLS: usize = 64;
+const DATA_FILE: &str = "data.json";
 
 pub type Answer<T> = Receiver<Result<T>>;
 
@@ -21,6 +27,7 @@ type Call = Box<dyn FnOnce(&mut Instance) + Send>;
 /// After a failure every call fails until the plugin is loaded again.
 pub struct Plugin {
     access: Arc<Access>,
+    data: Mutex<Option<String>>,
     calls: Sender<Call>,
     /// One more reference per waiting call.
     waiting: Arc<()>,
@@ -41,7 +48,9 @@ impl Plugin {
                     call(&mut instance);
                 }
             })?;
+        let data_file = access.folders.plugin_data.join(DATA_FILE);
         Ok(Self {
+            data: Mutex::new(read_data(data_file)),
             access: Arc::new(access),
             calls,
             waiting: Arc::new(()),
@@ -52,22 +61,74 @@ impl Plugin {
         &self.access.manifest
     }
 
+    pub fn approved(&self) -> &BTreeSet<Capability> {
+        &self.access.grant.approved
+    }
+
     pub fn render(&self, script: &Script, row: RowId) -> Result<Answer<UiTree>> {
         let waiting = self.wait()?;
         let row = self.access.row(script, row)?;
+        let data = self.data().clone();
+        let access = self.access.clone();
         self.call(waiting, move |sandbox| {
-            let nodes = sandbox.render(&row)?.into_iter().map(UiNode::from);
-            UiTree::try_from(nodes.collect::<Vec<_>>())
+            let nodes = sandbox.render(&row, data.as_ref())?;
+            let nodes: Vec<_> = nodes.into_iter().map(UiNode::from).collect();
+            let artifacts = access.folders.place(Folder::Artifacts, &access.manifest.id);
+            let has = |path: &str| matches!(artifacts.find(path), Ok(Some(_)));
+            UiTree::try_from(nodes)?.mark_ready(has)
         })
     }
 
     pub fn update(&self, script: &Script, event: Event) -> Result<Answer<Reply>> {
         let waiting = self.wait()?;
         let event = self.access.event(script, event)?;
+        let data = self.data().clone();
         let access = self.access.clone();
         self.call(waiting, move |sandbox| {
-            access.reply(sandbox.update(&event)?)
+            let requests = sandbox.update(&event, data.as_ref())?;
+            access.reply(event, requests)
         })
+    }
+
+    /// What the plugin sees of the row now. Take it when a job starts.
+    pub fn see(&self, script: &Script, row: Option<RowId>) -> Result<Seen> {
+        self.access.see(script, row)
+    }
+
+    pub fn is_current(&self, script: &Script, seen: &Seen) -> bool {
+        self.access.is_current(script, seen)
+    }
+
+    /// Performs `Reply::data`.
+    pub fn write_data(&self, value: Option<ExtValue>) -> io::Result<()> {
+        let value = value.map(|value| value.as_json().to_owned());
+        let mut data = self.data();
+        let folder = &self.access.folders.plugin_data;
+        let file = folder.join(DATA_FILE);
+        match &value {
+            Some(value) => {
+                fs::create_dir_all(folder)?;
+                replace(&file, &[value.as_bytes()])?;
+            }
+            None => match fs::remove_file(&file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            },
+        }
+        *data = value;
+        Ok(())
+    }
+
+    /// The path that an audio node named, if the Host has it.
+    pub fn artifact(&self, path: &str) -> io::Result<Option<PathBuf>> {
+        let Access {
+            folders, manifest, ..
+        } = &*self.access;
+        folders.place(Folder::Artifacts, &manifest.id).find(path)
+    }
+
+    fn data(&self) -> MutexGuard<'_, Option<String>> {
+        self.data.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Comes before copying rows, so calls that are turned away cost nothing.
@@ -99,4 +160,14 @@ impl Plugin {
         self.calls.send(Box::new(call)).map_err(stopped)?;
         Ok(answer)
     }
+}
+
+/// The data can be made again, so a damaged file counts as none.
+fn read_data(path: PathBuf) -> Option<String> {
+    let mut json = String::new();
+    let file = File::open(path).ok()?;
+    let mut limited = file.take(MAX_DATA_BYTES as u64 + 1);
+    limited.read_to_string(&mut json).ok()?;
+    let is_valid = json.len() <= MAX_DATA_BYTES && ExtValue::parse(json.clone()).is_ok();
+    is_valid.then_some(json)
 }

@@ -17,6 +17,17 @@ const text = (id: string, parent: string | null): UiNode => ({
   text: id,
 });
 
+const bars = (id: string, count: number): UiNode => ({
+  ...stack(id, id === "root" ? null : "root"),
+  kind: "canvas",
+  slot: id,
+  values: Array(count).fill(0),
+  fallback: Array(count).fill(0),
+  labels: Array(count).fill(""),
+  min: 0,
+  max: 1,
+});
+
 test("keeps children in node order", () => {
   const tree = buildTree([text("b", "a"), stack("a", null), text("c", "a")]);
   assert.equal(tree.root.id, "a");
@@ -42,6 +53,11 @@ test("rejects too many nodes", () => {
   while (nodes.length < 1_000) nodes.push(text(`${nodes.length}`, "root"));
   buildTree(nodes);
   assert.throws(() => buildTree([...nodes, text("extra", "root")]), { flaw: "size" });
+});
+
+test("rejects too many bars and options in total", () => {
+  buildTree([bars("root", 2_000)]);
+  assert.throws(() => buildTree([bars("root", 2_000), bars("a", 1)]), { flaw: "items" });
 });
 
 test("an empty line has no bars", () => {

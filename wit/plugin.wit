@@ -1,7 +1,8 @@
 package viiiv:plugin@0.1.0;
 
 /// Plugins import nothing: they receive rows as data and return requests that the Host checks and performs.
-/// The Host may replace the instance between any two calls, so state belongs in ext.
+/// The Host may replace the instance between any two calls, so state belongs in ext, or in `data` if it can be made again.
+/// Every chain of calls starts with a person, so what it writes counts as chosen by that person.
 world plugin {
   export api;
 }
@@ -18,12 +19,12 @@ interface api {
   }
 
   record manifest {
-    /// Lowercase, dot-separated, such as `com.example.my-plugin`.
+    /// Lowercase, dot-separated, such as `com.example.my-plugin`. Only built-in and official plugins start with `viiiv.`.
     id: string,
     /// Semantic version.
     version: string,
     tier: tier,
-    /// The only namespace this plugin writes to. It can always read it.
+    /// The only namespace this plugin writes to. It can always read it. No two installed plugins share one.
     namespace: string,
     capabilities: list<capability>,
   }
@@ -33,9 +34,32 @@ interface api {
     /// Read the ext of another namespace.
     read-ext(string),
     run-command(command),
+    /// Ask a server through the Host.
+    connect-http(endpoint),
+  }
+
+  record endpoint {
+    name: string,
+    /// `http://`, a loopback address and a port, such as `http://127.0.0.1:50021`.
+    /// Only a person can choose a server elsewhere, and the plugin does not learn of it.
+    origin: string,
+    /// Everything that may be asked. The Host does not follow redirects.
+    routes: list<route>,
+  }
+
+  record route {
+    method: method,
+    /// An absolute path without a query, matched exactly.
+    path: string,
+  }
+
+  enum method {
+    get,
+    post,
   }
 
   /// The Host starts `program` without a shell, in `folder`, with one argument per entry of `args`.
+  /// The program sees only the environment variables it needs to start, such as `PATH`.
   record command {
     name: string,
     /// A bare program name without a path.
@@ -54,7 +78,7 @@ interface api {
   enum folder {
     /// The plugin's own folder in the project, for files that can be made again.
     artifacts,
-    /// The plugin's own folder outside the project.
+    /// The plugin's own folder on this PC, outside the project.
     plugin-data,
   }
 
@@ -79,7 +103,7 @@ interface api {
   }
 
   /// The parent is a `stack` in the same list; exactly one node has none. Siblings keep the order of the list.
-  /// A tree has at most 1,000 nodes and 16 levels.
+  /// A tree has at most 1,000 nodes, 16 levels, and 2,000 bars and options in total.
   record ui-node {
     id: string,
     parent: option<string>,
@@ -91,7 +115,9 @@ interface api {
     text(string),
     button(button),
     slider(slider),
+    select(select),
     canvas(canvas),
+    audio(audio),
   }
 
   enum direction {
@@ -112,6 +138,26 @@ interface api {
     max: f64,
   }
 
+  record select {
+    slot: string,
+    /// The `value` of an option, or none if nothing is chosen.
+    value: option<string>,
+    options: list<choice>,
+  }
+
+  record choice {
+    /// Unique in the list and not empty.
+    value: string,
+    label: string,
+  }
+
+  /// Plays a file in the `artifacts` folder. While it is missing, pressing sends `action`, which should make it.
+  record audio {
+    label: string,
+    artifact: string,
+    action: string,
+  }
+
   /// One bar per label.
   record canvas {
     slot: string,
@@ -125,7 +171,7 @@ interface api {
   variant event {
     /// A button was pressed.
     action(action),
-    /// A person settled the value of a slider or canvas.
+    /// A person settled the value of a slider, select or canvas.
     slot-changed(slot-change),
     /// The answer to `read-rows`, in script order.
     rows(list<row>),
@@ -153,17 +199,21 @@ interface api {
 
   record job-result {
     id: string,
-    /// Standard output, or why the job failed.
+    /// The row of the job, unchanged since the job started. The Host drops the result if the row changed.
+    row: option<row>,
+    /// Standard output or the response body, or why the job failed.
     output: result<string, string>,
   }
 
   variant request {
     write-ext(ext-write),
+    /// Replaces `data`. At most 1 MiB.
+    write-data(option<json>),
     read-rows(row-range),
     start-job(job),
   }
 
-  /// Writes to the plugin's own namespace. No value removes the ext.
+  /// Writes to the plugin's own namespace, in a row that came with the event. No value removes the ext.
   record ext-write {
     row: row-id,
     value: option<json>,
@@ -176,20 +226,44 @@ interface api {
   }
 
   record job {
-    /// Comes back in `job-result`.
+    /// Comes back in `job-result`. A later job with the same id and row replaces this one.
     id: string,
+    /// A row that came with the event.
+    row: option<row-id>,
+    task: task,
+  }
+
+  variant task {
+    run-command(command-call),
+    send-http(http-call),
+  }
+
+  record command-call {
     /// The `name` of a declared command.
     command: string,
     /// One value per `choice` or `path` argument, in order.
     values: list<string>,
   }
 
+  record http-call {
+    /// The `name` of a declared endpoint.
+    endpoint: string,
+    route: route,
+    /// Names and values, which the Host encodes.
+    query: list<tuple<string, string>>,
+    body: option<json>,
+    /// Stores the response in this file of the `artifacts` folder and returns an empty body.
+    /// If the file exists, nothing is sent, so the name must depend on everything that the response depends on.
+    save-as: option<string>,
+  }
+
   /// Called once, when the plugin is installed.
   describe: func() -> manifest;
 
-  render: func(row: row) -> list<ui-node>;
+  /// `data` is one value per plugin and PC, for what can be made again, such as a list that a server returned.
+  render: func(row: row, data: option<json>) -> list<ui-node>;
 
   /// The Host performs either all requests or none. An error is shown to the user.
   /// One answer has at most 1,000 writes, 1,000 rows to read over all ranges, and 16 jobs.
-  update: func(event: event) -> result<list<request>, string>;
+  update: func(event: event, data: option<json>) -> result<list<request>, string>;
 }

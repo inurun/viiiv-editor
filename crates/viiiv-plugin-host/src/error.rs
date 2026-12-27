@@ -21,12 +21,15 @@ pub enum Error {
     /// The file is not a component of the plugin world, or it imports something.
     InvalidComponent(String),
     InvalidManifest(String),
+    /// Another installed plugin already uses the named id or namespace.
+    Taken(String),
+    InvalidOrigin(String),
     InvalidUi {
         flaw: Flaw,
         node: String,
     },
     InvalidRequest(String),
-    /// The manifest declares the named capability, but the user has not approved it.
+    /// The manifest declares the capability, but the user has not approved it.
     Unapproved(String),
     /// The error that the plugin itself returned.
     Refused(String),
@@ -54,6 +57,10 @@ impl fmt::Display for Error {
             Self::Core(error) => error.fmt(f),
             Self::InvalidComponent(reason) => write!(f, "invalid component: {reason}"),
             Self::InvalidManifest(reason) => write!(f, "invalid manifest: {reason}"),
+            Self::Taken(name) => write!(f, "already used by another plugin: {name}"),
+            Self::InvalidOrigin(origin) => {
+                write!(f, "not of the form http://<host>:<port>: {origin:?}")
+            }
             Self::InvalidUi { flaw, node } => write!(f, "invalid UI tree: {flaw:?} at {node:?}"),
             Self::InvalidRequest(reason) => write!(f, "invalid request: {reason}"),
             Self::Unapproved(name) => write!(f, "capability not approved: {name}"),

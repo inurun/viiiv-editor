@@ -1,15 +1,14 @@
-use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
 use viiiv_core::{ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, NewRow, RowId, Script};
 use viiiv_plugin_host::{
-    Answer, Error, Event, Failure, Folders, Installed, Limits, Manifest, Plugin, Reply, Result,
-    Runtime, SlotValue, Tier, UiKind, UiTree,
+    Answer, Audio, Error, Event, Failure, Folders, Grant, Installed, Limits, Manifest, Plugin,
+    Reply, Result, Runtime, SlotValue, Tier, UiKind, UiTree,
 };
 use wit_component::ComponentEncoder;
 
-const EXT_SAMPLES: [&str; 6] = ["null", "0", "\"\"", "[]", "{}", r#"{"unknown":[{}]}"#];
+const JSON_SAMPLES: [&str; 6] = ["null", "0", "\"\"", "[]", "{}", r#"{"unknown":[{}]}"#];
 
 /// Turns the module that cargo builds for `wasm32-unknown-unknown` into a component.
 pub fn pack(module: &[u8]) -> Result<Vec<u8>> {
@@ -50,7 +49,7 @@ pub fn check(component: &Path, source: Tier) -> Result<Report> {
         plugin_data: dir.join("data"),
     };
     let mut check = Check {
-        plugin: runtime.load(&installed, &BTreeSet::new(), folders.clone())?,
+        plugin: runtime.load(&installed, Grant::default(), folders.clone())?,
         runtime: &runtime,
         installed: &installed,
         folders,
@@ -94,10 +93,15 @@ impl Check<'_> {
             row(Kind::Line, &"長い台詞".repeat(2_500), None),
             row(Kind::Section, "第一章", None),
         ];
-        rows.extend(EXT_SAMPLES.map(|json| row(Kind::Line, "台詞", Some(json))));
+        rows.extend(JSON_SAMPLES.map(|json| row(Kind::Line, "台詞", Some(json))));
         self.script
             .edit(&author(), vec![Edit::Insert { after: None, rows }])?;
         let ids: Vec<_> = self.script.rows().iter().map(|row| row.id).collect();
+        for data in JSON_SAMPLES {
+            let data = ExtValue::parse(data.to_owned()).map_err(std::io::Error::from)?;
+            self.plugin.write_data(Some(data))?;
+            self.render(ids[0])?;
+        }
 
         for id in ids {
             if let Some(tree) = self.render(id)? {
@@ -117,8 +121,10 @@ impl Check<'_> {
             })?;
         }
         for output in [Ok(String::new()), Err("failed".to_owned())] {
-            let id = "\0unknown".to_owned();
-            self.update(Event::JobFinished { id, output })?;
+            for row in [None, self.script.rows().last()] {
+                let (id, output) = ("\0unknown".to_owned(), output.clone());
+                self.update(Event::JobFinished { id, row, output })?;
+            }
         }
         Ok(())
     }
@@ -134,19 +140,21 @@ impl Check<'_> {
             let is_answer = matches!(event, Event::Rows(_));
             let call = format!("update {event:?}");
             let answer = self.plugin.update(&self.script, event)?;
-            let Some(Reply { writes, reads, .. }) = self.settle(|| call.clone(), answer)? else {
+            let Some(Reply {
+                writes,
+                data,
+                reads,
+                ..
+            }) = self.settle(|| call.clone(), answer)?
+            else {
                 continue;
             };
             if !writes.is_empty() {
                 let edits = writes.into_iter().map(|w| Edit::Field(FieldEdit::from(w)));
-                match self.script.edit(&author(), edits.collect()) {
-                    Ok(_) => {}
-                    Err(error @ viiiv_core::Error::MissingRow(_)) => {
-                        let error = error.into();
-                        self.violations.push(Violation { call, error });
-                    }
-                    Err(error) => return Err(error.into()),
-                }
+                self.script.edit(&author(), edits.collect())?;
+            }
+            if let Some(data) = data {
+                self.plugin.write_data(data)?;
             }
             if !is_answer {
                 pending.extend(reads.into_iter().map(Event::Rows));
@@ -167,7 +175,7 @@ impl Check<'_> {
             let folders = self.folders.clone();
             self.plugin = self
                 .runtime
-                .load(self.installed, &BTreeSet::new(), folders)?;
+                .load(self.installed, Grant::default(), folders)?;
         }
         let call = call();
         self.violations.push(Violation { call, error });
@@ -182,9 +190,25 @@ fn author() -> ClientId {
 fn events(row: RowId, tree: &UiTree) -> Vec<Event> {
     let mut events = Vec::new();
     for node in tree.nodes() {
+        let mut change = |slot: &str, value| {
+            events.push(Event::SlotChanged {
+                row,
+                slot: slot.to_owned(),
+                value,
+            });
+        };
         let (slot, values) = match &node.kind {
             UiKind::Stack { .. } | UiKind::Text { .. } => continue,
-            UiKind::Button { action, .. } => {
+            UiKind::Select(select) => {
+                let ends = [select.options.first(), select.options.last()];
+                for option in ends.into_iter().flatten() {
+                    change(&select.slot, SlotValue::Text(option.value.clone()));
+                }
+                change(&select.slot, SlotValue::Text("\0unknown".to_owned()));
+                change(&select.slot, SlotValue::Unset);
+                continue;
+            }
+            UiKind::Button { action, .. } | UiKind::Audio(Audio { action, .. }) => {
                 let action = action.clone();
                 events.push(Event::Action { row, action });
                 continue;
@@ -198,12 +222,9 @@ fn events(row: RowId, tree: &UiTree) -> Vec<Event> {
                 (&canvas.slot, [canvas.min, canvas.max].map(bars))
             }
         };
-        let values = values.into_iter().chain([SlotValue::Unset]);
-        events.extend(values.map(|value| Event::SlotChanged {
-            row,
-            slot: slot.clone(),
-            value,
-        }));
+        for value in values.into_iter().chain([SlotValue::Unset]) {
+            change(slot, value);
+        }
     }
     events
 }

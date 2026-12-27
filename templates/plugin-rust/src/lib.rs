@@ -18,7 +18,7 @@ impl Guest for MyPlugin {
         }
     }
 
-    fn render(row: Row) -> Vec<UiNode> {
+    fn render(row: Row, _data: Option<String>) -> Vec<UiNode> {
         let label = if is_marked(&row) { "★" } else { "☆" };
         vec![
             UiNode {
@@ -37,7 +37,7 @@ impl Guest for MyPlugin {
         ]
     }
 
-    fn update(event: Event) -> Result<Vec<Request>, String> {
+    fn update(event: Event, _data: Option<String>) -> Result<Vec<Request>, String> {
         let row = match event {
             Event::Action(event) if event.action == TOGGLE => event.row,
             _ => return Ok(Vec::new()),

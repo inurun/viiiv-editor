@@ -32,7 +32,15 @@ fn every_flaw_is_reported() {
         ("crowd", "Size"),
         ("undeclared", "not declared"),
         ("bad-json", "invalid request"),
-        ("missing-row", "does not exist"),
+        ("missing-row", "did not come with"),
+        ("foreign-job", "did not come with"),
+        ("bad-choice", "arguments of command"),
+        ("escape", "arguments of command"),
+        ("other-server", "not declared"),
+        ("other-route", "not declared"),
+        ("much-data", "too much data"),
+        ("bars", "Items"),
+        ("bad-artifact", "Artifact"),
         ("many-writes", "too many writes"),
         ("many-reads", "too many rows"),
         ("all-rows", "too many rows"),
@@ -44,7 +52,13 @@ fn every_flaw_is_reported() {
             assert!(violation.contains(expected), "{flaw}: {violation}");
         }
     }
-    for flaw in ["describe-loop", "claims-built-in", "shell"] {
+    for flaw in [
+        "describe-loop",
+        "claims-built-in",
+        "official-id",
+        "foreign-server",
+        "shell",
+    ] {
         assert!(check(&f.hostile(flaw), Tier::ThirdParty).is_err(), "{flaw}");
     }
 }

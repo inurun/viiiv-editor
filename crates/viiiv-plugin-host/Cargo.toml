@@ -10,6 +10,7 @@ semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+ureq = { version = "3", default-features = false }
 viiiv-core = { path = "../viiiv-core" }
 wasmtime = { version = "48", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
 

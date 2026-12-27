@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use viiiv_core::{
     ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Script,
 };
-use viiiv_plugin_host::{Capability, Folders, Installed, Limits, Plugin, Runtime, Tier};
+use viiiv_plugin_host::{Capability, Folders, Grant, Installed, Limits, Plugin, Runtime, Tier};
 
 pub const FIRST: RowId = RowId(1);
 
@@ -116,7 +116,11 @@ impl Fixture {
             project: self.dir.path().to_owned(),
             plugin_data: self.dir.path().join("data"),
         };
-        self.runtime.load(installed, approved, folders).unwrap()
+        let grant = Grant {
+            approved: approved.clone(),
+            ..Grant::default()
+        };
+        self.runtime.load(installed, grant, folders).unwrap()
     }
 
     pub fn set_ext(&mut self, name: &str, json: &str) {

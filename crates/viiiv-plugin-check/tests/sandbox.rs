@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::*;
-use viiiv_core::RowId;
-use viiiv_plugin_host::{Error, Event, Failure, Reply, SlotValue, Tier, UiKind};
+use viiiv_core::{ExtValue, RowId};
+use viiiv_plugin_host::{Error, Event, Failure, Grant, Registry, Reply, SlotValue, Tier, UiKind};
 
 fn run_event() -> Event {
     Event::Action {
@@ -59,9 +59,58 @@ fn a_plugin_that_cannot_be_trusted_is_not_installed() {
         inspect("describe-loop"),
         Err(Error::Failed(Failure::Timeout))
     ));
-    for flaw in ["claims-built-in", "shell"] {
+    for flaw in ["claims-built-in", "official-id", "foreign-server", "shell"] {
         assert!(matches!(inspect(flaw), Err(Error::InvalidManifest(_))));
     }
+}
+
+#[test]
+fn no_two_plugins_share_an_id_or_a_namespace() {
+    let f = Fixture::new();
+    let mut registry = Registry::default();
+    let mut add = |flaw| {
+        let installed = f.runtime.inspect(&f.hostile(flaw), Tier::ThirdParty);
+        registry.add(installed.unwrap())
+    };
+    add("none").unwrap();
+    assert!(matches!(add("trap"), Err(Error::Taken(id)) if id == "com.example.hostile"));
+    assert!(matches!(add("same-namespace"), Err(Error::Taken(ns)) if ns == "hostile"));
+    assert_eq!(registry.iter().count(), 1);
+}
+
+#[test]
+fn an_answer_is_current_only_while_the_row_is_as_the_plugin_saw_it() {
+    let mut f = Fixture::new();
+    f.set_ext("hostile", "1");
+    let plugin = f.load_hostile("none");
+    let seen = plugin.see(&f.script, Some(FIRST)).unwrap();
+    f.set_ext("pitch", "1");
+    assert!(plugin.is_current(&f.script, &seen));
+    f.set_ext("hostile", "2");
+    assert!(!plugin.is_current(&f.script, &seen));
+    f.set_ext("hostile", "1");
+    assert!(plugin.is_current(&f.script, &seen));
+    let edit = viiiv_core::Edit::Delete { id: FIRST };
+    f.script.edit(&author(), vec![edit]).unwrap();
+    assert!(!plugin.is_current(&f.script, &seen));
+}
+
+#[test]
+fn plugin_data_survives_a_reload_and_damage() {
+    let f = Fixture::new();
+    let shown = || {
+        let plugin = f.load_hostile("none");
+        let tree = plugin.render(&f.script, FIRST).unwrap().recv().unwrap();
+        let tree = tree.unwrap();
+        let data = tree.nodes().iter().find(|node| node.id == "data");
+        data.map(|node| node.kind.clone())
+    };
+    assert_eq!(shown(), None);
+    let data = ExtValue::parse("[1]".to_owned()).unwrap();
+    f.load_hostile("none").write_data(Some(data)).unwrap();
+    assert_eq!(shown(), Some(UiKind::Text { text: "[1]".into() }));
+    fs::write(f.dir.path().join("data/data.json"), "[1").unwrap();
+    assert_eq!(shown(), None);
 }
 
 #[test]
@@ -221,7 +270,7 @@ fn damaged_code_is_compiled_again() {
         project: f.dir.path().to_owned(),
         plugin_data: f.dir.path().to_owned(),
     };
-    let error = f.runtime.load(&installed, &BTreeSet::new(), folders);
+    let error = f.runtime.load(&installed, Grant::default(), folders);
     assert!(matches!(error, Err(Error::InvalidComponent(_))));
 }
 

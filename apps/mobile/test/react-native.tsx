@@ -8,6 +8,7 @@ export const AppState = { addEventListener: () => {} };
 export const StyleSheet = { create: <T,>(styles: T) => styles };
 export const View = ({ children }: Children) => <div>{children}</div>;
 export const KeyboardAvoidingView = View;
+export const ScrollView = View;
 export const Text = ({ children }: Children) => <span>{children}</span>;
 export const Button = ({ onPress, title }: { onPress: () => void; title: string }) => (
   <button onClick={onPress} type="button">

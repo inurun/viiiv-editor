@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,11 +11,12 @@ use crate::bindings::PluginPre;
 use crate::cache::{Cache, WasmHash};
 use crate::clock::Clock;
 use crate::error::{Error, Result};
-use crate::job::Folders;
-use crate::manifest::{Capability, Manifest, Tier};
+use crate::folder::Folders;
+use crate::manifest::{Manifest, Tier};
 use crate::message::Access;
 use crate::plugin::Plugin;
 use crate::sandbox::{Machine, Sandbox, Usage};
+use crate::settings::Grant;
 
 const MAX_WASM_BYTES: u64 = 16 << 20;
 
@@ -39,10 +40,34 @@ impl Default for Limits {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum Wasm {
+    File(PathBuf),
+    Embedded(&'static [u8]),
+}
+
+impl<P: AsRef<Path> + ?Sized> From<&P> for Wasm {
+    fn from(path: &P) -> Self {
+        Self::File(path.as_ref().to_owned())
+    }
+}
+
+impl Wasm {
+    fn read(&self) -> Result<Cow<'static, [u8]>> {
+        match self {
+            Self::Embedded(bytes) => Ok(Cow::Borrowed(bytes)),
+            Self::File(path) if fs::metadata(path)?.len() > MAX_WASM_BYTES => {
+                Err(Error::InvalidComponent("too large".to_owned()))
+            }
+            Self::File(path) => Ok(Cow::Owned(fs::read(path)?)),
+        }
+    }
+}
+
 /// A plugin that costs only its manifest until it is loaded.
 #[derive(Clone, Debug)]
 pub struct Installed {
-    wasm: PathBuf,
+    wasm: Wasm,
     hash: WasmHash,
     manifest: Manifest,
 }
@@ -75,8 +100,9 @@ impl Runtime {
     }
 
     /// `source` is where the file came from. A plugin cannot claim another tier.
-    pub fn inspect(&self, wasm: &Path, source: Tier) -> Result<Installed> {
-        let bytes = read(wasm)?;
+    pub fn inspect(&self, wasm: impl Into<Wasm>, source: Tier) -> Result<Installed> {
+        let wasm = wasm.into();
+        let bytes = wasm.read()?;
         let hash = WasmHash::of(&bytes);
         let manifest = match self.cache.manifest(hash) {
             Some(manifest) => manifest,
@@ -94,21 +120,16 @@ impl Runtime {
             return Err(Error::InvalidManifest(reason));
         }
         Ok(Installed {
-            wasm: wasm.to_owned(),
+            wasm,
             hash,
             manifest,
         })
     }
 
     /// Compiles the plugin again if the cache does not have it.
-    pub fn load(
-        &self,
-        installed: &Installed,
-        approved: &BTreeSet<Capability>,
-        folders: Folders,
-    ) -> Result<Plugin> {
+    pub fn load(&self, installed: &Installed, grant: Grant, folders: Folders) -> Result<Plugin> {
         let component = self.component(installed.hash, || {
-            let bytes = read(&installed.wasm)?;
+            let bytes = installed.wasm.read()?;
             if WasmHash::of(&bytes) == installed.hash {
                 Ok(bytes)
             } else {
@@ -117,7 +138,10 @@ impl Runtime {
         })?;
         let manifest = installed.manifest.clone();
         let access = Access {
-            approved: &manifest.capabilities & approved,
+            grant: Grant {
+                approved: &manifest.capabilities & &grant.approved,
+                ..grant
+            },
             manifest,
             folders,
         };
@@ -127,7 +151,7 @@ impl Runtime {
     fn component(
         &self,
         hash: WasmHash,
-        wasm: impl FnOnce() -> Result<Vec<u8>>,
+        wasm: impl FnOnce() -> Result<Cow<'static, [u8]>>,
     ) -> Result<PluginPre<Usage>> {
         let engine = &self.machine.engine;
         let component = match self.cache.component(hash, engine) {
@@ -141,13 +165,6 @@ impl Runtime {
         let without_imports = Linker::new(engine).instantiate_pre(&component);
         without_imports.and_then(PluginPre::new).map_err(invalid)
     }
-}
-
-fn read(wasm: &Path) -> Result<Vec<u8>> {
-    if fs::metadata(wasm)?.len() > MAX_WASM_BYTES {
-        return Err(Error::InvalidComponent("too large".to_owned()));
-    }
-    Ok(fs::read(wasm)?)
 }
 
 fn invalid(error: wasmtime::Error) -> Error {

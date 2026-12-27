@@ -1,7 +1,10 @@
 const MAX_NODES = 1_000;
 const MAX_DEPTH = 16;
+const MAX_ITEMS = 2_000;
 
 type Range = { min: number; max: number };
+
+type Choice = { value: string; label: string };
 
 export type UiNode = { id: string; parent: string | null } & (
   | { kind: "stack"; direction: "row" | "column" }
@@ -15,6 +18,8 @@ export type UiNode = { id: string; parent: string | null } & (
       fallback: number[];
       labels: string[];
     } & Range)
+  | { kind: "select"; slot: string; value: string | null; options: Choice[] }
+  | { kind: "audio"; label: string; artifact: string; action: string; isReady: boolean }
 );
 
 export type UiTree = {
@@ -33,7 +38,9 @@ type Flaw =
   | "cycle"
   | "slot"
   | "range"
-  | "length";
+  | "length"
+  | "choice"
+  | "items";
 
 export class UiTreeError extends Error {
   readonly flaw: Flaw;
@@ -44,18 +51,31 @@ export class UiTreeError extends Error {
   }
 }
 
+function hasValidChoices(value: string | null, options: readonly Choice[]) {
+  const known = new Set(options.map((option) => option.value));
+  return known.size === options.length && !known.has("") && (value === null || known.has(value));
+}
+
 export function buildTree(nodes: readonly UiNode[]): UiTree {
   const extraNode = nodes[MAX_NODES];
   if (extraNode) throw new UiTreeError("size", extraNode.id);
 
   const byId = new Map<string, UiNode>();
   const slots = new Set<string>();
+  let items = 0;
   for (const node of nodes) {
     if (byId.has(node.id)) throw new UiTreeError("duplicate", node.id);
     byId.set(node.id, node);
-    if (node.kind !== "slider" && node.kind !== "canvas") continue;
+    if (node.kind !== "slider" && node.kind !== "canvas" && node.kind !== "select") continue;
+    if (node.kind === "select") items += node.options.length;
+    if (node.kind === "canvas") items += Math.max(node.labels.length, node.values.length);
+    if (items > MAX_ITEMS) throw new UiTreeError("items", node.id);
     if (slots.has(node.slot)) throw new UiTreeError("slot", node.id);
     slots.add(node.slot);
+    if (node.kind === "select") {
+      if (!hasValidChoices(node.value, node.options)) throw new UiTreeError("choice", node.id);
+      continue;
+    }
     if (!(node.min < node.max)) throw new UiTreeError("range", node.id);
     if (node.kind !== "canvas") continue;
     const { values, fallback, labels } = node;

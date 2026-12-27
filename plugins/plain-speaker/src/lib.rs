@@ -50,7 +50,7 @@ impl Guest for PlainSpeaker {
         }
     }
 
-    fn render(row: Row) -> Vec<UiNode> {
+    fn render(row: Row, _data: Option<String>) -> Vec<UiNode> {
         let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Row))];
         if row.kind == RowKind::Section {
             return nodes;
@@ -77,7 +77,7 @@ impl Guest for PlainSpeaker {
         nodes
     }
 
-    fn update(event: Event) -> Result<Vec<Request>, String> {
+    fn update(event: Event, _data: Option<String>) -> Result<Vec<Request>, String> {
         let Event::Action(event) = event else {
             return Ok(Vec::new());
         };

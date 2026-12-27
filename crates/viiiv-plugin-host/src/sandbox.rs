@@ -115,12 +115,20 @@ impl Sandbox {
         self.call(|api, store| api.call_describe(store))
     }
 
-    pub(crate) fn render(&mut self, row: &api::Row) -> Result<Vec<api::UiNode>> {
-        self.call(|api, store| api.call_render(store, row))
+    pub(crate) fn render(
+        &mut self,
+        row: &api::Row,
+        data: Option<&String>,
+    ) -> Result<Vec<api::UiNode>> {
+        self.call(|api, store| api.call_render(store, row, data))
     }
 
-    pub(crate) fn update(&mut self, event: &api::Event) -> Result<Vec<api::Request>> {
-        self.call(|api, store| api.call_update(store, event))?
+    pub(crate) fn update(
+        &mut self,
+        event: &api::Event,
+        data: Option<&String>,
+    ) -> Result<Vec<api::Request>> {
+        self.call(|api, store| api.call_update(store, event, data))?
             .map_err(Error::Refused)
     }
 

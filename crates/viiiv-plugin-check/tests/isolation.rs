@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use viiiv_core::{Body, ClientMessage, Edit, FieldEdit, Host, Request};
-use viiiv_plugin_host::Tier;
+use viiiv_plugin_host::{Grant, Tier};
 
 const ROUNDS: u64 = 50;
 const HEALTHY: usize = 18;
@@ -50,7 +50,9 @@ fn an_unresponsive_plugin_delays_neither_the_host_nor_the_others() {
                 project: dir.clone(),
                 plugin_data: dir.clone(),
             };
-            f.runtime.load(installed, &approved, folders).unwrap()
+            f.runtime
+                .load(installed, Grant::default(), folders)
+                .unwrap()
         });
         let failures = unhealthy
             .each_ref()

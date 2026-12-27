@@ -8,7 +8,15 @@ import {
   type UiNode,
   type UiTree,
 } from "@viiiv/ui-tree";
-import { Button, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
+import {
+  Button,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type GestureResponderEvent,
+} from "react-native";
 import { useRef } from "react";
 
 type Props<Kind extends UiNode["kind"]> = {
@@ -43,9 +51,43 @@ export function TreeView({
       return <Button onPress={() => act(node.action)} title={node.label} />;
     case "slider":
       return <Slider node={node} slots={slots} />;
+    case "select":
+      return <Select node={node} slots={slots} />;
     case "canvas":
       return <Bars node={node} slots={slots} />;
+    case "audio":
+      // Sound stays with the Host until this client can connect to it.
+      return <Button disabled title={node.label} />;
   }
+}
+
+function Select({ node, slots }: Props<"select">) {
+  const slot = useSlot(slots, node.slot);
+  const value = slot ? slot.value : node.value;
+
+  function choose(next: string | null) {
+    slots.input(node.slot, next);
+    void slots.commit(node.slot);
+  }
+
+  return (
+    <View>
+      <ScrollView horizontal>
+        {[{ value: null, label: "（なし）" }, ...node.options].map((option) => (
+          <Pressable
+            accessibilityRole="radio"
+            accessibilityState={{ checked: option.value === value }}
+            key={option.value}
+            onPress={() => choose(option.value)}
+            style={[styles.option, option.value === value && styles.chosen]}
+          >
+            <Text>{option.label}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <Rejection slots={slots} slotKey={node.slot} />
+    </View>
+  );
 }
 
 function useDrag(slots: Slots, key: string, move: (x: number, y: number) => void) {
@@ -136,6 +178,8 @@ export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string })
 
 const styles = StyleSheet.create({
   stack: { gap: 8 },
+  option: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12 },
+  chosen: { backgroundColor: "#dde8f4" },
   slider: { flex: 1 },
   track: { height: 44, backgroundColor: "#eee" },
   fill: { height: "100%", backgroundColor: "steelblue" },

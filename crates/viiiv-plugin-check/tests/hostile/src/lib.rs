@@ -1,8 +1,9 @@
 use std::hint::black_box;
 
 use viiiv_plugin::{
-    Argument, Button, Capability, Command, Direction, Event, ExtWrite, Folder, Guest, Job,
-    Manifest, Request, Row, RowRange, Slider, Tier, UiKind, UiNode,
+    Argument, Audio, Button, Canvas, Capability, Command, CommandCall, Direction, Endpoint, Event,
+    ExtWrite, Folder, Guest, HttpCall, Job, Manifest, Method, Request, Route, Row, RowRange,
+    Slider, Task, Tier, UiKind, UiNode,
 };
 
 /// Tests replace these bytes in the built module, so one build covers every flaw.
@@ -34,11 +35,31 @@ impl Guest for Hostile {
                     ],
                     folder: Folder::Artifacts,
                 }),
+                Capability::ConnectHttp(Endpoint {
+                    name: "server".into(),
+                    origin: "http://127.0.0.1:9".into(),
+                    routes: vec![Route {
+                        method: Method::Get,
+                        path: "/open".into(),
+                    }],
+                }),
             ],
         };
         match flaw() {
             "describe-loop" => spin(),
             "claims-built-in" => manifest.tier = Tier::BuiltIn,
+            "official-id" => manifest.id = "viiiv.plain-speaker".into(),
+            "same-namespace" => manifest.id = "com.example.other".into(),
+            "foreign-server" => manifest
+                .capabilities
+                .push(Capability::ConnectHttp(Endpoint {
+                    name: "foreign".into(),
+                    origin: "http://192.0.2.1:80".into(),
+                    routes: vec![Route {
+                        method: Method::Get,
+                        path: "/".into(),
+                    }],
+                })),
             "shell" => manifest.capabilities.push(Capability::RunCommand(Command {
                 name: "shell".into(),
                 program: "sh".into(),
@@ -50,7 +71,7 @@ impl Guest for Hostile {
         manifest
     }
 
-    fn render(row: Row) -> Vec<UiNode> {
+    fn render(row: Row, data: Option<String>) -> Vec<UiNode> {
         let mut nodes = vec![
             node("root", None, UiKind::Stack(Direction::Column)),
             text("text", "root", row.text),
@@ -59,6 +80,7 @@ impl Guest for Hostile {
             let id = format!("ext:{}", ext.namespace);
             text(&id, "root", ext.value)
         }));
+        nodes.extend(data.map(|data| text("data", "root", data)));
         match flaw() {
             "loop" => spin(),
             "trap" => panic!(),
@@ -71,6 +93,25 @@ impl Guest for Hostile {
             "huge" => nodes.push(text("huge", "root", "x".repeat(5 << 20))),
             "crowd" => {
                 nodes.extend((0..1_000).map(|n| text(&n.to_string(), "root", String::new())));
+            }
+            "bars" => {
+                let kind = UiKind::Canvas(Canvas {
+                    slot: "bars".into(),
+                    values: vec![0.0; 2_001],
+                    fallback: vec![0.0; 2_001],
+                    labels: vec![String::new(); 2_001],
+                    min: 0.0,
+                    max: 1.0,
+                });
+                nodes.push(node("bars", Some("root"), kind));
+            }
+            "bad-artifact" => {
+                let kind = UiKind::Audio(Audio {
+                    label: String::new(),
+                    artifact: "../script/script.jsonl".into(),
+                    action: "run".into(),
+                });
+                nodes.push(node("audio", Some("root"), kind));
             }
             "orphan" => nodes.push(text("orphan", "missing", String::new())),
             "cycle" => {
@@ -96,7 +137,7 @@ impl Guest for Hostile {
         nodes
     }
 
-    fn update(event: Event) -> Result<Vec<Request>, String> {
+    fn update(event: Event, _data: Option<String>) -> Result<Vec<Request>, String> {
         let row = match event {
             Event::Action(event) => event.row.id,
             Event::SlotChanged(event) => {
@@ -116,12 +157,42 @@ impl Guest for Hostile {
         let job = |command: &str, values: &[&str]| {
             Request::StartJob(Job {
                 id: "job".into(),
-                command: command.into(),
-                values: values.iter().map(|value| (*value).into()).collect(),
+                row: Some(row),
+                task: Task::RunCommand(CommandCall {
+                    command: command.into(),
+                    values: values.iter().map(|value| (*value).into()).collect(),
+                }),
+            })
+        };
+        let http = |endpoint: &str, path: &str| {
+            Request::StartJob(Job {
+                id: "job".into(),
+                row: Some(row),
+                task: Task::SendHttp(HttpCall {
+                    endpoint: endpoint.into(),
+                    route: Route {
+                        method: Method::Get,
+                        path: path.into(),
+                    },
+                    query: Vec::new(),
+                    body: None,
+                    save_as: None,
+                }),
             })
         };
         let bad = match flaw() {
             "undeclared" => job("other", &[]),
+            "other-server" => http("other", "/open"),
+            "other-route" => http("server", "/admin"),
+            "foreign-job" => Request::StartJob(Job {
+                row: Some(u64::MAX),
+                id: "job".into(),
+                task: Task::RunCommand(CommandCall {
+                    command: "crate-name".into(),
+                    values: vec!["crate-name".into(), "voice.rs".into()],
+                }),
+            }),
+            "much-data" => Request::WriteData(Some(format!("\"{}\"", "x".repeat(1 << 20)))),
             "many-writes" => return Ok((0..1_001).map(|_| write(row, None)).collect()),
             "many-reads" => {
                 let range = RowRange {

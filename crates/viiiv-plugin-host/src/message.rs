@@ -1,18 +1,23 @@
-use std::collections::BTreeSet;
-
+use serde::Deserialize;
 use viiiv_core::{ExtValue, FieldEdit, Kind, Namespace, RowId, Rows, Script};
 
 use crate::bindings::exports::viiiv::plugin::api;
+use crate::command::CommandCall;
 use crate::error::{Error, Result};
-use crate::job::{Folders, Job};
-use crate::manifest::{Capability, Manifest};
+use crate::folder::Folders;
+use crate::http::{Endpoint, HttpCall};
+use crate::job::{Job, Task};
+use crate::manifest::{Capability, Command, Folder, Manifest};
+use crate::settings::Grant;
 
 const MAX_WRITES: usize = 1_000;
 const MAX_ROWS: usize = 1_000;
 const MAX_JOBS: usize = 16;
 const MAX_INPUT_BYTES: usize = 4 << 20;
+pub(crate) const MAX_DATA_BYTES: usize = 1 << 20;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
 pub enum SlotValue {
     Unset,
     Number(f64),
@@ -40,9 +45,10 @@ pub enum Event {
     },
     /// Answers `Reply::reads`.
     Rows(RowRange),
-    /// Answers `Reply::jobs` with the result of `Job::run`.
+    /// Answers `Reply::jobs` with the result of `Job::run`. Send it only while the row is as it was when the job started.
     JobFinished {
         id: String,
+        row: Option<RowId>,
         output: std::result::Result<String, String>,
     },
 }
@@ -64,9 +70,32 @@ impl From<Write> for FieldEdit {
     }
 }
 
+/// What a plugin was given. An answer to it must not touch a script that has moved on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen(Vec<api::Row>);
+
+impl Seen {
+    fn of(event: api::Event) -> Self {
+        Self(match event {
+            api::Event::Action(event) => vec![event.row],
+            api::Event::SlotChanged(event) => vec![event.row],
+            api::Event::Rows(rows) => rows,
+            api::Event::JobFinished(event) => event.row.into_iter().collect(),
+        })
+    }
+
+    fn contains(&self, id: u64) -> bool {
+        self.0.iter().any(|row| row.id == id)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Reply {
+    /// Check with `Plugin::is_current` before performing anything.
+    pub seen: Seen,
     pub writes: Vec<Write>,
+    /// The new plugin data, if it changes.
+    pub data: Option<Option<ExtValue>>,
     pub reads: Vec<RowRange>,
     pub jobs: Vec<Job>,
 }
@@ -74,7 +103,7 @@ pub struct Reply {
 /// What one loaded plugin may see and do.
 pub(crate) struct Access {
     pub(crate) manifest: Manifest,
-    pub(crate) approved: BTreeSet<Capability>,
+    pub(crate) grant: Grant,
     pub(crate) folders: Folders,
 }
 
@@ -93,11 +122,14 @@ impl Access {
         let row = script.rows().get(id).ok_or(missing)?;
         spend(row.text.len())?;
         let granted = self
+            .grant
             .approved
             .iter()
             .filter_map(|capability| match capability {
                 Capability::ReadExt(ns) if *ns != self.manifest.namespace => Some(ns),
-                Capability::ReadExt(_) | Capability::RunCommand(_) => None,
+                Capability::ReadExt(_) | Capability::RunCommand(_) | Capability::ConnectHttp(_) => {
+                    None
+                }
             });
         let mut ext = Vec::new();
         for ns in std::iter::once(&self.manifest.namespace).chain(granted) {
@@ -143,17 +175,39 @@ impl Access {
                 let rows = rows.map(|id| self.row_within(&mut budget, script, id));
                 api::Event::Rows(rows.collect::<Result<_>>()?)
             }
-            Event::JobFinished { id, output } => {
-                api::Event::JobFinished(api::JobResult { id, output })
+            Event::JobFinished { id, row, output } => {
+                let row = row.map(|row| self.row(script, row)).transpose()?;
+                api::Event::JobFinished(api::JobResult { id, row, output })
             }
         })
     }
 
-    pub(crate) fn reply(&self, requests: Vec<api::Request>) -> Result<Reply> {
-        let mut reply = Reply::default();
+    pub(crate) fn see(&self, script: &Script, row: Option<RowId>) -> Result<Seen> {
+        let row = row.map(|row| self.row(script, row)).transpose()?;
+        Ok(Seen(row.into_iter().collect()))
+    }
+
+    pub(crate) fn is_current(&self, script: &Script, seen: &Seen) -> bool {
+        let mut budget = MAX_INPUT_BYTES;
+        seen.0.iter().all(|row| {
+            let current = self.row_within(&mut budget, script, RowId(row.id));
+            current.is_ok_and(|current| current == *row)
+        })
+    }
+
+    pub(crate) fn reply(&self, event: api::Event, requests: Vec<api::Request>) -> Result<Reply> {
+        let mut reply = Reply {
+            seen: Seen::of(event),
+            ..Reply::default()
+        };
+        let not_given =
+            |row| Error::InvalidRequest(format!("row {row} did not come with the event"));
         for request in requests {
             match request {
                 api::Request::WriteExt(api::ExtWrite { row, value }) => {
+                    if !reply.seen.contains(row) {
+                        return Err(not_given(row));
+                    }
                     let value = value.map(ExtValue::parse).transpose();
                     reply.writes.push(Write {
                         id: RowId(row),
@@ -161,8 +215,21 @@ impl Access {
                         value: value.map_err(|error| Error::InvalidRequest(error.to_string()))?,
                     });
                 }
+                api::Request::WriteData(value) => {
+                    if value.as_ref().is_some_and(|v| v.len() > MAX_DATA_BYTES) {
+                        return Err(Error::InvalidRequest("too much data".to_owned()));
+                    }
+                    let value = value.map(ExtValue::parse).transpose();
+                    reply.data =
+                        Some(value.map_err(|error| Error::InvalidRequest(error.to_string()))?);
+                }
                 api::Request::ReadRows(range) => reply.reads.push(range.try_into()?),
-                api::Request::StartJob(job) => reply.jobs.push(self.job(job)?),
+                api::Request::StartJob(job) => {
+                    if let Some(row) = job.row.filter(|row| !reply.seen.contains(*row)) {
+                        return Err(not_given(row));
+                    }
+                    reply.jobs.push(self.job(job)?);
+                }
             }
         }
         let rows = reply
@@ -181,27 +248,51 @@ impl Access {
         Ok(reply)
     }
 
-    fn job(&self, job: api::Job) -> Result<Job> {
-        let is_requested = |capability: &&Capability| {
-            capability
-                .command()
-                .is_some_and(|command| command.name == job.command)
+    /// A request that does not fit the declaration is a flaw of the plugin, so it is found even without approval.
+    fn job(&self, api::Job { id, row, task }: api::Job) -> Result<Job> {
+        let (capability, task) = match task {
+            api::Task::RunCommand(call) => {
+                let is_named = |command: &Command| command.name == call.command;
+                let (capability, command) =
+                    self.declared(&call.command, Capability::command, is_named)?;
+                let place = self.folders.place(command.folder, &self.manifest.id);
+                let call = CommandCall::new(command, call.values, place)?;
+                (capability, Task::Command(call))
+            }
+            api::Task::SendHttp(call) => {
+                let is_named = |endpoint: &Endpoint| endpoint.name == call.endpoint;
+                let (capability, endpoint) =
+                    self.declared(&call.endpoint, Capability::endpoint, is_named)?;
+                let chosen = self.grant.origins.get(&endpoint.name);
+                let origin = chosen.unwrap_or(&endpoint.origin);
+                let place = self.folders.place(Folder::Artifacts, &self.manifest.id);
+                let call = HttpCall::new(call, endpoint, origin, place)?;
+                (capability, Task::Http(call))
+            }
         };
-        let mut declared = self.manifest.capabilities.iter();
-        let Some(capability) = declared.find(is_requested) else {
-            let reason = format!("command {:?} is not declared", job.command);
-            return Err(Error::InvalidRequest(reason));
-        };
-        match capability.command() {
-            Some(command) if self.approved.contains(capability) => Job::new(
-                job.id,
-                command,
-                job.values,
-                &self.folders,
-                &self.manifest.id,
-            ),
-            _ => Err(Error::Unapproved(job.command)),
+        if !self.grant.approved.contains(capability) {
+            return Err(Error::Unapproved(capability.to_string()));
         }
+        Ok(Job {
+            id,
+            row: row.map(RowId),
+            task,
+        })
+    }
+
+    fn declared<T>(
+        &self,
+        name: &str,
+        declaration: fn(&Capability) -> Option<&T>,
+        is_named: impl Fn(&T) -> bool,
+    ) -> Result<(&Capability, &T)> {
+        let mut declared = self
+            .manifest
+            .capabilities
+            .iter()
+            .filter_map(|capability| Some((capability, declaration(capability)?)));
+        let found = declared.find(|(_, declaration)| is_named(declaration));
+        found.ok_or_else(|| Error::InvalidRequest(format!("{name:?} is not declared")))
     }
 }
 

@@ -3,13 +3,13 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use sha2::{Digest, Sha256};
 use wasmtime::Engine;
 use wasmtime::component::Component;
 
 use crate::error::Result;
+use crate::folder::replace;
 use crate::manifest::Manifest;
 
 const DIGEST_BYTES: usize = 32;
@@ -81,15 +81,4 @@ impl Cache {
         self.dir
             .join(format!("{hash}-{compatibility:016x}.{extension}"))
     }
-}
-
-fn replace(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let temporary = path.with_added_extension(format!("{}-{count}.tmp", std::process::id()));
-    let result = fs::write(&temporary, parts.concat()).and_then(|()| fs::rename(&temporary, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
 }

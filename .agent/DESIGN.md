@@ -39,7 +39,12 @@
 | 更新            | アプリ本体と Plugin は UI からアップデートできる                                        |
 | Plugin の実行    | Rust で書く Wasm（Component Model / WIT）。開発テンプレートと Conformance Test を提供する                  |
 | Plugin の隔離   | Plugin は何も import しない。行を受け取り、要求をデータで返し、Host が検査して実行する。失敗した Plugin だけを止める |
-| Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない）。Plugin が渡せるパスは Artifact などを置く Plugin 専用のフォルダの中だけで、Persisted は指せない |
+| Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない）。Plugin が渡せるパスは Artifact などを置く Plugin 専用のフォルダの中だけで、Persisted は指せない。外部プログラムには起動に必要な環境変数だけを渡す |
+| HTTP 通信       | 接続先・メソッド・パスを Manifest で宣言し、Host が代理で送る。宣言できる接続先はこの PC の中だけで、ほかの PC へは人だけが変えられる。リダイレクトとプロキシには従わない。`https` は必要になったときに加える |
+| Plugin の承認    | Capability の宣言 1 つごとに承認し、PC ごとに保存する。聞き直すのは、宣言が増えたか変わったときだけ。ID と配布元の区分が一致しない Plugin には引き継がない |
+| Plugin の識別    | ID と名前空間は、入っている Plugin の間で重ならない。`viiiv.` で始まる ID は公式の Plugin だけが使える |
+| Plugin の設定と一覧 | 接続先は人の設定として Host が承認と一緒に持つ。話者一覧など取り直せるものは Plugin Data に置く。どちらも Project に含めない |
+| Job の結果      | 始めたときから行が変わっていれば捨てる。同じ行の同じ Job は新しいほうだけを使う。Artifact の名前は入力から決め、同じ名前があれば作り直さない |
 | 元に戻せない作用      | 人の操作だけで始め、自動でやり直さない                                                                    |
 | UI の責任        | Declarative UI は Core、Custom UI は Plugin が PC・モバイル両方の可用性を担保する                          |
 | UI の反応        | 楽観的 UI。拒否した値は黙って巻き戻さない                                                                 |

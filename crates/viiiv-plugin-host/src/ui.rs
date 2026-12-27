@@ -4,9 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
+use crate::folder::is_inner_path;
 
 const MAX_NODES: usize = 1_000;
 const MAX_DEPTH: usize = 16;
+const MAX_ITEMS: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,13 +37,38 @@ pub struct Canvas {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Select {
+    pub slot: String,
+    pub value: Option<String>,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Audio {
+    pub label: String,
+    pub artifact: String,
+    pub action: String,
+    /// Whether the Host has the artifact.
+    pub is_ready: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum UiKind {
     Stack { direction: Direction },
     Text { text: String },
     Button { label: String, action: String },
     Slider(Slider),
+    Select(Select),
     Canvas(Canvas),
+    Audio(Audio),
 }
 
 /// Serializes to the `UiNode` of `packages/ui-tree`.
@@ -66,6 +93,9 @@ pub enum Flaw {
     Slot,
     Range,
     Length,
+    Choice,
+    Items,
+    Artifact,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -75,6 +105,25 @@ pub struct UiTree(Vec<UiNode>);
 impl UiTree {
     pub fn nodes(&self) -> &[UiNode] {
         &self.0
+    }
+}
+
+impl UiTree {
+    /// `has` answers whether the Host has an artifact.
+    pub(crate) fn mark_ready(mut self, has: impl Fn(&str) -> bool) -> Result<Self> {
+        for UiNode { id, kind, .. } in &mut self.0 {
+            let UiKind::Audio(audio) = kind else {
+                continue;
+            };
+            if !is_inner_path(&audio.artifact) {
+                return Err(Error::InvalidUi {
+                    flaw: Flaw::Artifact,
+                    node: id.clone(),
+                });
+            }
+            audio.is_ready = has(&audio.artifact);
+        }
+        Ok(self)
     }
 }
 
@@ -98,18 +147,39 @@ fn find_flaw(nodes: &[UiNode]) -> Option<(Flaw, &str)> {
     }
     let mut by_id = HashMap::new();
     let mut slots = HashSet::new();
+    let mut items = 0;
     for node in nodes {
         let id = node.id.as_str();
         if by_id.insert(id, node).is_some() {
             return Some((Flaw::Duplicate, id));
         }
         let (slot, min, max, values) = match &node.kind {
-            UiKind::Stack { .. } | UiKind::Text { .. } | UiKind::Button { .. } => continue,
+            UiKind::Stack { .. }
+            | UiKind::Text { .. }
+            | UiKind::Button { .. }
+            | UiKind::Audio(_) => continue,
+            UiKind::Select(select) => {
+                items += select.options.len();
+                if items > MAX_ITEMS {
+                    return Some((Flaw::Items, id));
+                }
+                if !slots.insert(&select.slot) {
+                    return Some((Flaw::Slot, id));
+                }
+                if !has_valid_choices(select) {
+                    return Some((Flaw::Choice, id));
+                }
+                continue;
+            }
             UiKind::Slider(slider) => {
                 let values = vec![slider.value, slider.fallback];
                 (&slider.slot, slider.min, slider.max, values)
             }
             UiKind::Canvas(canvas) => {
+                items += canvas.labels.len().max(canvas.values.len());
+                if items > MAX_ITEMS {
+                    return Some((Flaw::Items, id));
+                }
                 let values = [&canvas.values[..], &canvas.fallback].concat();
                 (&canvas.slot, canvas.min, canvas.max, values)
             }
@@ -167,6 +237,13 @@ fn find_flaw(nodes: &[UiNode]) -> Option<(Flaw, &str)> {
         .or_else(|| find(Flaw::Depth, &|depth| depth.is_some_and(|d| *d > MAX_DEPTH)))
 }
 
+fn has_valid_choices(Select { value, options, .. }: &Select) -> bool {
+    let mut known = HashSet::from([""]);
+    let is_unique = options.iter().all(|option| known.insert(&option.value));
+    let is_known = |value: &str| !value.is_empty() && known.contains(value);
+    is_unique && value.as_deref().is_none_or(is_known)
+}
+
 impl From<api::UiNode> for UiNode {
     fn from(node: api::UiNode) -> Self {
         let kind = match node.kind {
@@ -184,6 +261,21 @@ impl From<api::UiNode> for UiNode {
                 fallback: slider.fallback,
                 min: slider.min,
                 max: slider.max,
+            }),
+            api::UiKind::Select(select) => UiKind::Select(Select {
+                slot: select.slot,
+                value: select.value,
+                options: select
+                    .options
+                    .into_iter()
+                    .map(|api::Choice { value, label }| Choice { value, label })
+                    .collect(),
+            }),
+            api::UiKind::Audio(audio) => UiKind::Audio(Audio {
+                label: audio.label,
+                artifact: audio.artifact,
+                action: audio.action,
+                is_ready: false,
             }),
             api::UiKind::Canvas(canvas) => UiKind::Canvas(Canvas {
                 slot: canvas.slot,
@@ -238,6 +330,25 @@ mod tests {
         let nodes: Vec<_> = (0..=MAX_NODES).map(node).collect();
         assert_eq!(find_flaw(&nodes[..MAX_NODES]), None);
         assert_eq!(find_flaw(&nodes), Some((Flaw::Size, "1000")));
+    }
+
+    #[test]
+    fn rejects_too_many_bars_and_options_in_total() {
+        let canvas = |id: &str, count| UiNode {
+            id: id.into(),
+            parent: (id != "0").then(|| "root".to_owned()),
+            kind: UiKind::Canvas(Canvas {
+                slot: id.into(),
+                values: vec![0.0; count],
+                fallback: vec![0.0; count],
+                labels: vec![String::new(); count],
+                min: 0.0,
+                max: 1.0,
+            }),
+        };
+        assert_eq!(find_flaw(&[canvas("0", MAX_ITEMS)]), None);
+        let nodes = [canvas("0", MAX_ITEMS), canvas("1", 1)];
+        assert_eq!(find_flaw(&nodes), Some((Flaw::Items, "1")));
     }
 
     #[test]

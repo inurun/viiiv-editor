@@ -191,5 +191,164 @@
       { "id": "15", "parent": "14", "kind": "stack", "direction": "row" },
       { "id": "16", "parent": "15", "kind": "stack", "direction": "row" }
     ]
+  },
+  {
+    "name": "select and audio",
+    "flaw": null,
+    "nodes": [
+      {
+        "id": "root",
+        "parent": null,
+        "kind": "stack",
+        "direction": "row"
+      },
+      {
+        "id": "a",
+        "parent": "root",
+        "kind": "select",
+        "slot": "s",
+        "value": "2",
+        "options": [
+          {
+            "value": "1",
+            "label": "1"
+          },
+          {
+            "value": "2",
+            "label": "2"
+          }
+        ]
+      },
+      {
+        "id": "b",
+        "parent": "root",
+        "kind": "select",
+        "slot": "t",
+        "value": null,
+        "options": []
+      },
+      {
+        "id": "c",
+        "parent": "root",
+        "kind": "audio",
+        "label": "再生",
+        "artifact": "a.wav",
+        "action": "make",
+        "isReady": false
+      }
+    ]
+  },
+  {
+    "name": "choice that is not an option",
+    "flaw": "choice",
+    "nodes": [
+      {
+        "id": "root",
+        "parent": null,
+        "kind": "stack",
+        "direction": "row"
+      },
+      {
+        "id": "a",
+        "parent": "root",
+        "kind": "select",
+        "slot": "s",
+        "value": "3",
+        "options": [
+          {
+            "value": "1",
+            "label": "1"
+          },
+          {
+            "value": "2",
+            "label": "2"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "same option twice",
+    "flaw": "choice",
+    "nodes": [
+      {
+        "id": "root",
+        "parent": null,
+        "kind": "stack",
+        "direction": "row"
+      },
+      {
+        "id": "a",
+        "parent": "root",
+        "kind": "select",
+        "slot": "s",
+        "value": null,
+        "options": [
+          {
+            "value": "1",
+            "label": "1"
+          },
+          {
+            "value": "1",
+            "label": "1"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "empty option",
+    "flaw": "choice",
+    "nodes": [
+      {
+        "id": "root",
+        "parent": null,
+        "kind": "stack",
+        "direction": "row"
+      },
+      {
+        "id": "a",
+        "parent": "root",
+        "kind": "select",
+        "slot": "s",
+        "value": null,
+        "options": [
+          {
+            "value": "",
+            "label": ""
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "select and slider with one slot",
+    "flaw": "slot",
+    "nodes": [
+      {
+        "id": "root",
+        "parent": null,
+        "kind": "stack",
+        "direction": "row"
+      },
+      {
+        "id": "a",
+        "parent": "root",
+        "kind": "select",
+        "slot": "s",
+        "value": null,
+        "options": []
+      },
+      {
+        "id": "b",
+        "parent": "root",
+        "kind": "slider",
+        "slot": "s",
+        "value": 0.0,
+        "fallback": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      }
+    ]
   }
 ]
