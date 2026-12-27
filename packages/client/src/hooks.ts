@@ -1,0 +1,37 @@
+import type { Slots } from "@viiiv/ui-tree";
+import { useCallback, useSyncExternalStore } from "react";
+
+import type { Rows, RowSource } from "./rows.ts";
+import type { Selection } from "./selection.ts";
+
+export function useSlot(slots: Slots, key: string) {
+  const subscribe = useCallback(
+    (listener: () => void) => slots.subscribe(key, listener),
+    [slots, key],
+  );
+  return useSyncExternalStore(subscribe, () => slots.get(key));
+}
+
+export function useRow<R>(rows: RowSource<R>, id: number | null) {
+  const subscribe = useCallback(
+    (listener: () => void) => (id === null ? () => {} : rows.subscribe(id, listener)),
+    [rows, id],
+  );
+  return useSyncExternalStore(subscribe, () => (id === null ? undefined : rows.get(id)));
+}
+
+export function useView<R extends { id: number }>(rows: Rows<R>) {
+  return useSyncExternalStore(rows.subscribeView, rows.view);
+}
+
+export function useSelected(selection: Selection) {
+  return useSyncExternalStore(selection.subscribe, selection.get);
+}
+
+export function useIsSelected(selection: Selection, id: number) {
+  const subscribe = useCallback(
+    (listener: () => void) => selection.subscribeRow(id, listener),
+    [selection, id],
+  );
+  return useSyncExternalStore(subscribe, () => selection.get() === id);
+}

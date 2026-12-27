@@ -1,3 +1,5 @@
+import { createListeners } from "./listeners.ts";
+
 export type SlotValue = string | number | readonly number[] | null;
 
 export type Slot =
@@ -13,14 +15,14 @@ export function slotValue<V extends SlotValue>(slot: Slot | undefined, value: V,
 
 export function createSlots(send: (key: string, value: SlotValue) => Promise<void>) {
   const slots = new Map<string, Slot>();
-  const listeners = new Map<string, Set<() => void>>();
+  const listeners = createListeners<string>();
   const inFlight = new Set<string>();
   const queued = new Set<string>();
 
   function set(key: string, slot: Slot | undefined) {
     if (slot) slots.set(key, slot);
     else slots.delete(key);
-    listeners.get(key)?.forEach((listener) => listener());
+    listeners.notify(key);
   }
 
   async function commit(key: string): Promise<void> {
@@ -60,13 +62,6 @@ export function createSlots(send: (key: string, value: SlotValue) => Promise<voi
     discard(key: string) {
       if (slots.get(key)?.state === "rejected") set(key, undefined);
     },
-    subscribe(key: string, listener: () => void) {
-      const current = listeners.get(key) ?? new Set();
-      listeners.set(key, current.add(listener));
-      return () => {
-        current.delete(listener);
-        if (current.size === 0) listeners.delete(key);
-      };
-    },
+    subscribe: listeners.subscribe,
   };
 }

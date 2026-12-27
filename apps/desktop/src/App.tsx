@@ -1,14 +1,15 @@
+import { useRow, useSelected, useView } from "@viiiv/client";
 import { accentTree, buildTree, type Slots } from "@viiiv/ui-tree";
 import { useMemo, useRef, useState } from "react";
 
 import { ipc, type Match, type Row } from "./ipc";
 import { ROW_HEIGHT, RowList } from "./RowList";
 import { TreeView } from "./TreeView";
-import { useScript } from "./useScript";
+import { useScript, type Session } from "./useScript";
 
 export function App() {
   const script = useScript();
-  const { window, selected, error, opened, run, select } = script;
+  const { error, opened, open, run, show, select, range } = script;
   const [dir, setDir] = useState("");
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Match[]>([]);
@@ -25,7 +26,7 @@ export function App() {
         onSubmit={(event) => {
           event.preventDefault();
           setMatches([]);
-          void script.open(dir);
+          void open(dir);
         }}
       >
         <input
@@ -37,31 +38,7 @@ export function App() {
       </form>
       {opened && (
         <>
-          <div>
-            <button
-              onClick={() => run(() => ipc.insertRow(selected?.id ?? null, "line", ""))}
-              type="button"
-            >
-              行を追加
-            </button>
-            <button
-              disabled={!selected}
-              onClick={() => selected && run(() => ipc.deleteRow(selected.id))}
-              type="button"
-            >
-              削除
-            </button>
-            <button onClick={() => run(ipc.undo)} type="button">
-              元に戻す
-            </button>
-            <button onClick={() => run(ipc.redo)} type="button">
-              やり直す
-            </button>
-            <button onClick={() => run(ipc.flush)} type="button">
-              書き戻す
-            </button>
-            {window.total} 行
-          </div>
+          <Toolbar run={run} session={opened} />
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -88,14 +65,64 @@ export function App() {
       )}
       {error && <p role="alert">{error}</p>}
       {opened && (
-        <RowList key={opened.generation} ref={list} script={script} slots={opened.slots} />
+        <RowList
+          key={opened.generation}
+          range={range}
+          ref={list}
+          rows={opened.rows}
+          select={select}
+          selection={opened.selection}
+          show={show}
+          slots={opened.slots}
+        />
       )}
-      {opened && selected && <Panel row={selected} slots={opened.slots} />}
+      {opened && <Panel session={opened} />}
     </main>
   );
 }
 
-function Panel({ row, slots }: { row: Row; slots: Slots }) {
+function useSelectedRow({ rows, selection }: Session) {
+  return useRow(rows, useSelected(selection));
+}
+
+function Toolbar({ session, run }: { session: Session; run: ReturnType<typeof useScript>["run"] }) {
+  const selected = useSelectedRow(session);
+  const { total } = useView(session.rows);
+  return (
+    <div>
+      <button
+        onClick={() => run(() => ipc.insertRow(selected?.id ?? null, "line", ""))}
+        type="button"
+      >
+        行を追加
+      </button>
+      <button
+        disabled={!selected}
+        onClick={() => selected && run(() => ipc.deleteRow(selected.id))}
+        type="button"
+      >
+        削除
+      </button>
+      <button onClick={() => run(ipc.undo)} type="button">
+        元に戻す
+      </button>
+      <button onClick={() => run(ipc.redo)} type="button">
+        やり直す
+      </button>
+      <button onClick={() => run(ipc.flush)} type="button">
+        書き戻す
+      </button>
+      {total} 行
+    </div>
+  );
+}
+
+function Panel({ session }: { session: Session }) {
+  const row = useSelectedRow(session);
+  return row ? <RowPanel row={row} slots={session.slots} /> : null;
+}
+
+function RowPanel({ row, slots }: { row: Row; slots: Slots }) {
   const tree = useMemo(
     () =>
       buildTree(

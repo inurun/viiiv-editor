@@ -8,20 +8,27 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "vitest run"
   },
   "dependencies": {
     "@tauri-apps/api": "~2.13.0",
+    "@viiiv/client": "workspace:*",
     "@viiiv/ui-tree": "workspace:*",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },
   "devDependencies": {
+    "@babel/core": "^7.29.0",
+    "@rolldown/plugin-babel": "^0.3.2",
     "@tauri-apps/cli": "~2.13.1",
     "@types/react": "~19.3.0",
     "@types/react-dom": "~19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "jsdom": "^31.3.0",
     "typescript": "~6.0.3",
-    "vite": "^8.4.6"
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   }
 }

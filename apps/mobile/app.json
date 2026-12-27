@@ -5,6 +5,9 @@
     "version": "0.0.0",
     "platforms": ["ios", "android"],
     "userInterfaceStyle": "light",
+    "experiments": {
+      "reactCompiler": true
+    },
     "ios": {
       "bundleIdentifier": "work.inurun.viiiv",
       "supportsTablet": true

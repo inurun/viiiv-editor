@@ -5,6 +5,7 @@
 | [`apps/desktop/`](apps/desktop/) | Tauri and React client |
 | [`apps/mobile/`](apps/mobile/) | Expo client |
 | [`packages/ui-tree/`](packages/ui-tree/) | UI tree and slots shared by the clients |
+| [`packages/client/`](packages/client/) | Row and selection stores shared by the clients |
 | [`crates/`](crates/) | Rust workspace |
 | [`wit/plugin.wit`](wit/plugin.wit) | Plugin contract |
 | [`plugins/`](plugins/) | Built-in plugins |

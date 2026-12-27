@@ -1,3 +1,4 @@
+import { useSlot } from "@viiiv/client";
 import {
   barAt,
   paint,
@@ -9,8 +10,6 @@ import {
 } from "@viiiv/ui-tree";
 import { useEffect, useRef, type PointerEvent } from "react";
 
-import { useSlot } from "./useSlot";
-
 type Props<Kind extends UiNode["kind"]> = {
   node: Extract<UiNode, { kind: Kind }>;
   slots: Slots;
@@ -18,7 +17,7 @@ type Props<Kind extends UiNode["kind"]> = {
 
 export function TreeView({
   tree,
-  node = tree.root,
+  node: given,
   slots,
   act,
 }: {
@@ -27,6 +26,7 @@ export function TreeView({
   slots: Slots;
   act: (action: string) => void;
 }) {
+  const node = given ?? tree.root;
   switch (node.kind) {
     case "stack":
       return (
