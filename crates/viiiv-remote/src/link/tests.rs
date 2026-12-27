@@ -77,7 +77,7 @@ impl Host {
         // Guests finish what they have accepted before they let go of the script.
         let deadline = std::time::Instant::now() + WAIT;
         while viiiv_core::Script::open(
-            &dir.path().join("scripts/default"),
+            &viiiv_host::default_script(dir.path()),
             viiiv_core::Durability::PowerLoss,
         )
         .is_err()
@@ -401,4 +401,13 @@ fn the_traffic_of_an_edit_does_not_grow_with_the_script() {
         bytes
     };
     assert_eq!(traffic(200), traffic(900));
+}
+
+#[test]
+fn the_keys_are_outside_the_project_of_the_default_script() {
+    let host = Host::start(1);
+    let script = host.desk.with(|session| session.dir().to_owned()).unwrap();
+    let project = script.ancestors().nth(2).unwrap();
+    let keys = host.dir.path().join("remote.json").canonicalize().unwrap();
+    assert!(!keys.starts_with(project), "{keys:?} is in {project:?}");
 }

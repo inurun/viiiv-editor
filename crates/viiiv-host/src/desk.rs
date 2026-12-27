@@ -23,6 +23,11 @@ const MAX_FAILURE_CHARS: usize = 500;
 
 pub type Reported<T> = Result<T, String>;
 
+/// The script that opens without a choice. Its project is apart from what `dir` holds for this PC, such as keys.
+pub fn default_script(dir: &Path) -> PathBuf {
+    dir.join("projects/default/scripts/default")
+}
+
 /// Everything that belongs to one opening of a script. It is dropped as a whole when another is opened.
 struct Open {
     number: u64,
@@ -126,7 +131,7 @@ impl Desk {
 
     pub fn open(&self, by: &ClientId, dir: &str) -> Reported<()> {
         let dir = if dir.is_empty() {
-            self.dir.join("scripts").join("default")
+            default_script(&self.dir)
         } else {
             PathBuf::from(dir)
         };

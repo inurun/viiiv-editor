@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use viiiv_core::{ClientId, Durability, Edit, Kind, NewRow, RowId, Script, Ver};
-use viiiv_host::Desk;
+use viiiv_host::{Desk, default_script};
 use viiiv_plugin_host::{Origin, PluginId};
 use viiiv_remote::Remote;
 
@@ -38,7 +38,7 @@ fn main() -> Result<()> {
         [relay, dir, rows] => (relay, Path::new(dir), rows.parse()?),
         _ => return Err("usage: host <relay> <data-dir> [rows]".into()),
     };
-    fill(&dir.join("scripts/default"), rows)?;
+    fill(&default_script(dir), rows)?;
     let desk = Arc::new(Desk::new(dir.to_owned()));
     desk.open(&desktop(), "")?;
     let remote = Remote::start(desk.clone(), dir)?;
