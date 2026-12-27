@@ -1,0 +1,106 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const ROOT = join(import.meta.dirname, "../../..");
+const EXE = process.platform === "win32" ? ".exe" : "";
+const HOST = join(ROOT, `target/debug/examples/host${EXE}`);
+
+type View = {
+  link: { state: string };
+  devices: { id: string; name: string; isConnected: boolean }[];
+  offer: { code: string; seconds: number } | null;
+};
+type Window = { total: number; rows: { id: number; text: string }[] };
+
+// The real Host in its own process, without a window.
+export async function startHost(relay: string, rows: number) {
+  const dir = await mkdtemp(join(tmpdir(), "viiiv-e2e-"));
+
+  async function launch() {
+    const child = spawn(HOST, [relay, dir, `${rows}`], { stdio: ["pipe", "pipe", "inherit"] });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    let last: Promise<unknown> = Promise.resolve();
+    const run = <T>(command: string) => {
+      const answer = last.then(async () => {
+        child.stdin.write(`${command}\n`);
+        const { value } = await lines.next();
+        const parsed = JSON.parse(value ?? '{ "error": "the Host is gone" }');
+        if (parsed.error) throw new Error(parsed.error);
+        return parsed as T;
+      });
+      last = answer.catch(() => {});
+      return answer;
+    };
+    const stop = async () => {
+      const ended = new Promise((resolve) => child.once("exit", resolve));
+      child.kill();
+      await ended;
+    };
+    const view = () => run<View>("view");
+    await until(async () => (await view()).link.state === "online");
+    return { run, stop, view };
+  }
+
+  let host = await launch();
+  return {
+    run: <T = View>(command: string) => host.run<T>(command),
+    view: () => host.view(),
+    rows: async (start: number, count: number) => host.run<Window>(`rows ${start} ${count}`),
+    async offer() {
+      const { offer } = await host.run<View>("offer");
+      return offer!.code;
+    },
+    async restart() {
+      await host.stop();
+      host = await launch();
+    },
+    async close() {
+      await host.stop();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+export type Host = Awaited<ReturnType<typeof startHost>>;
+
+export async function until(isDone: () => boolean | Promise<boolean>, limitMs = 10_000) {
+  const deadline = performance.now() + limitMs;
+  // oxlint-disable-next-line no-await-in-loop
+  while (!(await isDone())) {
+    if (performance.now() > deadline) throw new Error(`not done: ${isDone}`);
+    // oxlint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+const SOUND = Buffer.alloc(300_000, "RIFF sound ");
+
+const mora = (text: string, pitch: number) => ({ text, pitch });
+
+// Answers like VOICEVOX Engine.
+export async function startEngine() {
+  const answers: Record<string, unknown> = {
+    "/speakers": Array.from({ length: 60 }, (_, at) => ({
+      name: `話者${at + 1}`,
+      styles: [{ name: "ノーマル", id: at + 1, type: "talk" }],
+    })),
+    "/audio_query": {
+      accent_phrases: [{ moras: [mora("ア", 5), mora("ス", 5.5)] }],
+      speedScale: 1,
+    },
+  };
+  const server = createServer((request, response) => {
+    const { pathname } = new URL(request.url!, "http://localhost");
+    request.resume().on("end", () => {
+      response.end(pathname === "/synthesis" ? SOUND : JSON.stringify(answers[pathname]));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return { origin: `http://127.0.0.1:${port}`, sound: SOUND, close: () => server.close() };
+}

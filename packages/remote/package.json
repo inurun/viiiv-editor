@@ -1,0 +1,23 @@
+{
+  "name": "@viiiv/remote",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "node --test",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "@viiiv/client": "workspace:*",
+    "@viiiv/ui-tree": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "~26.6.0",
+    "typescript": "~6.0.3"
+  }
+}

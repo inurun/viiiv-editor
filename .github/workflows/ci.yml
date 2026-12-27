@@ -23,6 +23,7 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       spec: ${{ steps.filter.outputs.spec }}
       web: ${{ steps.filter.outputs.web }}
+      e2e: ${{ steps.filter.outputs.e2e }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -47,10 +48,21 @@ jobs:
             web:
               - "apps/**"
               - "packages/**"
+              - "relay/**"
               - "package.json"
               - "pnpm-*.yaml"
               - ".oxlintrc.json"
               - ".oxfmtrc.json"
+              - "mise.toml"
+              - ".github/workflows/**"
+            e2e:
+              - "crates/**"
+              - "plugins/**"
+              - "wit/**"
+              - "packages/**"
+              - "relay/**"
+              - "Cargo.*"
+              - "pnpm-*.yaml"
               - "mise.toml"
               - ".github/workflows/**"
 
@@ -89,7 +101,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p viiiv-core -p viiiv-plugin-host -p viiiv-plugin-check -p viiiv-cli --locked
+      - run: cargo test -p viiiv-core -p viiiv-plugin-host -p viiiv-plugin-check -p viiiv-cli -p viiiv-host -p viiiv-remote --locked
 
   spec:
     needs: changes
@@ -126,8 +138,25 @@ jobs:
       - run: pnpm --filter @viiiv/mobile exec expo config --type public
       - run: pnpm --filter @viiiv/mobile exec expo export --platform ios --platform android
 
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          install_args: rust node pnpm
+          cache: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @viiiv/relay test:e2e
+
   ci-ok:
-    needs: [changes, rust, rust-windows, spec, web]
+    needs: [changes, rust, rust-windows, spec, web, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

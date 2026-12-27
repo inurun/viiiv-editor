@@ -1,0 +1,261 @@
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+
+import { startRelay } from "../relay.ts";
+import { startEngine, startHost, until, type Host } from "./host.ts";
+import { createWire, startPhone, type Wire } from "./phone.ts";
+
+const ROUND_TRIP_MS = 200;
+const VOICEVOX = "viiiv.voicevox";
+
+let relay: Awaited<ReturnType<typeof startRelay>>;
+before(async () => {
+  relay = await startRelay();
+});
+after(() => relay.close());
+
+type Phone = ReturnType<typeof startPhone>;
+
+async function withHost(
+  rows: number,
+  run: (host: Host, start: (wire?: Wire) => Promise<Phone>) => Promise<void>,
+) {
+  const host = await startHost(relay.url, rows);
+  const phones: Phone[] = [];
+  try {
+    await run(host, async (wire) => {
+      const phone = startPhone(await host.offer(), wire);
+      phones.push(phone);
+      await phone.ready();
+      return phone;
+    });
+  } finally {
+    phones.forEach((phone) => phone.host.stop());
+    await host.close();
+  }
+}
+
+async function measure(run: () => void, isDone: () => boolean) {
+  const from = performance.now();
+  run();
+  await until(isDone);
+  return performance.now() - from;
+}
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
+const refused = (phone: Phone) => until(() => phone.host.state.get() === "refused");
+
+describe("one Host", { concurrency: false }, () => {
+  test("a phone edits, undoes and redoes, and the Relay reads nothing", () =>
+    withHost(3, async (host, start) => {
+      const phone = await start();
+      const { rows, selection, undo, redo, insert, remove, select, waiting } = phone.workspace();
+      assert.deepEqual(rows.view(), { start: 0, total: 3, ids: [1, 2, 3] });
+      const settle = () => until(() => waiting.get() === 0);
+      const texts = async () => (await host.rows(0, 10)).rows.map((row) => row.text);
+      const [, second, third] = await texts();
+
+      assert.equal(await phone.edit(1, "秘密の台詞 secret"), undefined);
+      assert.equal(phone.text(1), "秘密の台詞 secret");
+      insert(1, "line");
+      await settle();
+      assert.deepEqual(await texts(), ["秘密の台詞 secret", "", second, third]);
+      remove(2);
+      await settle();
+      assert.deepEqual(rows.view().ids, [1, 4, 3]);
+      undo();
+      undo();
+      undo();
+      await settle();
+      assert.deepEqual(await texts(), ["これは1行目の台詞です。", second, third]);
+      redo();
+      await settle();
+      assert.equal(phone.text(1), "秘密の台詞 secret");
+
+      await host.run("text 3 PC で変えた secret");
+      await until(() => phone.text(3) === "PC で変えた secret");
+      select(2);
+      await until(() => phone.workspace().panel.get()?.row.id === 2);
+      remove(2);
+      await until(() => selection.get() === null);
+
+      const { frames } = phone.wire;
+      assert.ok(frames.length > 20);
+      for (const { bytes } of frames) {
+        const seen = Buffer.from(bytes);
+        for (const text of ["秘密", "台詞", "secret", "setText", "rows", "e2e phone"]) {
+          assert.equal(seen.indexOf(text), -1);
+        }
+      }
+    }));
+
+  test("a plugin makes a sound that arrives whole", async () => {
+    const engine = await startEngine();
+    try {
+      await withHost(1, async (host, start) => {
+        await host.run(`voicevox ${engine.origin}`);
+        const phone = await start();
+        const { act, select, slots, panel, artifact } = phone.workspace();
+        const node = (kind: string) => phone.node(VOICEVOX, kind);
+        select(1);
+        await until(() => node("button") !== undefined);
+        act(1, VOICEVOX, "speakers");
+        await until(() => node("select") !== undefined);
+        const choice = node("select");
+        assert.equal(choice?.kind === "select" && choice.options.length, 60);
+
+        const set = async (slot: string, value: string | number[]) => {
+          const key = `plugin:1:${VOICEVOX}:${slot}`;
+          slots.input(key, value);
+          await slots.commit(key);
+          assert.equal(slots.get(key), undefined);
+        };
+        await set("style", "7");
+        await until(() => node("canvas") !== undefined);
+        await set("pitch", [6, 5.5]);
+        const canvas = node("canvas");
+        assert.deepEqual(canvas?.kind === "canvas" && canvas.values, [6, 5.5]);
+
+        act(1, VOICEVOX, "synthesize");
+        const audio = () => {
+          const found = node("audio");
+          return found?.kind === "audio" ? found : undefined;
+        };
+        await until(() => audio()?.isReady === true);
+        const sound = await artifact(VOICEVOX, audio()!.artifact);
+        assert.ok(Buffer.from(sound).equals(engine.sound));
+        await assert.rejects(async () => {
+          await artifact(VOICEVOX, "../script.jsonl").catch((reason) => {
+            throw new Error(reason);
+          });
+        });
+        assert.equal(
+          panel.get()?.plugins.every((shown) => shown.error === null),
+          true,
+        );
+      });
+    } finally {
+      engine.close();
+    }
+  });
+
+  test("a changed or repeated frame ends the connection and changes nothing", () =>
+    withHost(2, async (host, start) => {
+      const phone = await start();
+      const { wire, workspace } = phone;
+      let changes = 0;
+      wire.change = ({ isSent, bytes }) => {
+        if (!isSent || changes > 0) return [bytes];
+        changes++;
+        const changed = bytes.slice();
+        changed[Math.floor(changed.length / 2)]! ^= 1;
+        return [changed];
+      };
+      // The edit arrives after a new connection, although its first frame was destroyed.
+      assert.equal(await phone.edit(1, "changed on the way"), undefined);
+      assert.equal(changes, 1);
+
+      wire.change = ({ isSent, bytes }) => (isSent ? [bytes, bytes] : [bytes]);
+      workspace().insert(null, "line");
+      await until(async () => (await host.rows(0, 9)).total === 3);
+      wire.change = ({ bytes }) => [bytes];
+      await until(() => workspace().waiting.get() === 0);
+      const old = wire.frames.filter(({ isSent }) => isSent).map(({ bytes }) => bytes);
+      for (const bytes of old) wire.replay(bytes);
+      assert.equal(await phone.edit(2, "last"), undefined);
+      const texts = (await host.rows(0, 9)).rows.map((row) => row.text);
+      assert.deepEqual(texts, ["changed on the way", "last", ""]);
+    }));
+
+  test("wrong keys, used codes and revoked phones are refused", () =>
+    withHost(1, async (host, start) => {
+      const phone = await start();
+      const pairing = phone.pairing();
+      assert.equal(pairing.secret, null);
+      const code = await host.offer();
+      const used = startPhone(code);
+      await used.ready();
+      const other = "A".repeat(43);
+      const strangers = [
+        startPhone(code),
+        startPhone({ ...pairing, hostKey: used.pairing().deviceKey }),
+        startPhone({ ...pairing, deviceKey: other }),
+        startPhone({ ...pairing, secret: other }),
+      ];
+      await Promise.all(strangers.map(refused));
+
+      const { devices } = await host.view();
+      assert.deepEqual(
+        devices.map(({ name, isConnected }) => [name, isConnected]),
+        [
+          ["e2e phone", true],
+          ["e2e phone", true],
+        ],
+      );
+      await host.run("revoke");
+      await Promise.all([phone, used].map(refused));
+      assert.deepEqual((await host.view()).devices, []);
+      [used, ...strangers].forEach((stranger) => stranger.host.stop());
+    }));
+
+  test("a restarted Host still knows the phone and repeats nothing", () =>
+    withHost(1, async (host, start) => {
+      const phone = await start();
+      phone.wire.change = ({ isSent, bytes }) => (isSent ? [bytes] : []);
+      const edit = phone.edit(1, "once");
+      phone.workspace().insert(null, "line");
+      await until(async () => (await host.rows(0, 9)).total === 2);
+      await host.restart();
+      phone.wire.change = ({ bytes }) => [bytes];
+      phone.wire.cut();
+      assert.equal(await edit, undefined);
+      await until(() => phone.workspace().waiting.get() === 0);
+      assert.equal(phone.workspace().rows.view().total, 2);
+      assert.equal((await host.rows(0, 9)).total, 2);
+      assert.equal(phone.text(1), "once");
+    }));
+
+  test("50,000 rows over a slow connection: opening, scrolling, typing and T4", (t) =>
+    withHost(50_000, async (host, start) => {
+      const phone = await start(createWire(ROUND_TRIP_MS));
+      const { rows, show, slots } = phone.workspace();
+      assert.equal(rows.view().total, 50_000);
+      const sizes = () => phone.wire.frames.reduce((sum, { bytes }) => sum + bytes.length, 0);
+      const sizeBefore = sizes();
+      const scroll = await measure(
+        () => [10_000, 20_000, 30_000, 40_000].forEach((at) => show(at, 300)),
+        () => rows.view().start === 40_000,
+      );
+      t.diagnostic(`scrolling to row 40,000: ${seconds(scroll)}, ${sizes() - sizeBefore} bytes`);
+      assert.ok(scroll < 3 * ROUND_TRIP_MS);
+      assert.equal(phone.text(40_001), "これは40001行目の台詞です。");
+
+      const typed = performance.now();
+      slots.input("text:40001", "typed");
+      const shown = performance.now() - typed;
+      assert.equal(slots.get("text:40001")?.value, "typed");
+      const commit = await measure(
+        () => void slots.commit("text:40001"),
+        () => slots.get("text:40001") === undefined,
+      );
+      t.diagnostic(`typing: ${shown.toFixed(2)} ms, commit: ${seconds(commit)}`);
+      assert.ok(shown < 16);
+      assert.ok(commit < ROUND_TRIP_MS + 100);
+
+      phone.wire.isDown = true;
+      phone.wire.cut();
+      await host.run("text 40002 changed meanwhile");
+      const offline = phone.edit(40_003, "sent again");
+      const reconnected = await measure(
+        () => {
+          phone.wire.isDown = false;
+          phone.host.wake();
+        },
+        () => phone.text(40_002) === "changed meanwhile",
+      );
+      t.diagnostic(`T4 with a round trip of ${ROUND_TRIP_MS} ms: ${seconds(reconnected)}`);
+      assert.ok(reconnected < 2_000);
+      assert.equal(await offline, undefined);
+      assert.equal(rows.view().start, 40_000);
+    }));
+});

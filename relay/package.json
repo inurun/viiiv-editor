@@ -1,0 +1,21 @@
+{
+  "name": "@viiiv/relay",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "typecheck": "tsc -p src && tsc -p test",
+    "test": "node --test --test-timeout=30000 'test/*.test.ts'",
+    "test:e2e": "cargo build -p viiiv-remote --example host --locked && node --test --test-timeout=60000 'test/e2e/*.test.ts'"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@types/node": "~26.6.0",
+    "@viiiv/remote": "workspace:*",
+    "typescript": "~6.0.3",
+    "wrangler": "^4.177.0"
+  }
+}

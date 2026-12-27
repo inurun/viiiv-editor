@@ -3,9 +3,9 @@
   "private": true,
   "license": "MIT OR Apache-2.0",
   "scripts": {
-    "lint": "oxlint --deny-warnings apps packages",
-    "format": "oxfmt apps packages",
-    "format:check": "oxfmt --check apps packages",
+    "lint": "oxlint --deny-warnings apps packages relay",
+    "format": "oxfmt apps packages relay",
+    "format:check": "oxfmt --check apps packages relay",
     "typecheck": "pnpm -r typecheck",
     "build": "pnpm -r build",
     "test": "pnpm -r test"

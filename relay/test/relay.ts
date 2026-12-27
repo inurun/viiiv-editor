@@ -1,0 +1,49 @@
+import { createHash, randomBytes } from "node:crypto";
+
+import { createTestHarness } from "wrangler";
+
+export async function startRelay(vars: Record<string, number> = {}) {
+  const server = createTestHarness({
+    root: `${import.meta.dirname}/..`,
+    workers: [{ configPath: "wrangler.jsonc", vars }],
+  });
+  const { url } = await server.listen();
+  return { url: url.origin.replace(/^http/, "ws"), close: () => server.close() };
+}
+
+export function createRoom() {
+  const secret = randomBytes(32);
+  return {
+    secret: secret.toString("base64url"),
+    name: createHash("sha256").update(secret).digest("base64url"),
+  };
+}
+
+const noop = () => {};
+
+// Collects what arrives, so that a test can wait for it in order.
+export function listen(socket: WebSocket) {
+  socket.binaryType = "arraybuffer";
+  const received: unknown[] = [];
+  let wake = noop;
+  const push = (item: unknown) => {
+    received.push(item);
+    wake();
+  };
+  socket.addEventListener("message", ({ data }) =>
+    push(typeof data === "string" ? data : [...new Uint8Array(data as ArrayBuffer)]),
+  );
+  return {
+    socket,
+    async next() {
+      while (received.length === 0) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        wake = resolve;
+        // oxlint-disable-next-line no-await-in-loop
+        await promise;
+      }
+      return received.shift();
+    },
+    isQuiet: () => received.length === 0,
+  };
+}

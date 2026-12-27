@@ -3,6 +3,7 @@ node_modules/
 dist/
 *.tsbuildinfo
 .expo/
+.wrangler/
 expo-env.d.ts
 apps/desktop/src-tauri/gen/
 apps/mobile/ios/

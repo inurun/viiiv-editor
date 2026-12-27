@@ -13,7 +13,7 @@ pre-commit:
       glob: ["*.{ts,tsx,js,jsx}", "*.oxlintrc.json", "*package.json", "*pnpm-lock.yaml"]
       run: mise exec -- pnpm lint
     - name: oxfmt
-      glob: ["apps/**", "packages/**", "*.oxfmtrc.json", "*pnpm-lock.yaml"]
+      glob: ["apps/**", "packages/**", "relay/**", "*.oxfmtrc.json", "*pnpm-lock.yaml"]
       run: mise exec -- pnpm format:check
 
 commit-msg:
