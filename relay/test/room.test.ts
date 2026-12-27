@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
 import { Close, MAX_CLIENTS, MAX_FRAME_BYTES } from "../src/limits.ts";
-import { createRoom, listen, startRelay } from "./relay.ts";
+import { createRoom, listen, openDeadClient, startRelay } from "./relay.ts";
 
 const DATA = 0;
 const OPENED = 1;
@@ -46,6 +46,12 @@ async function join(server: Peer & { room: { name: string } }) {
     if (type === OPENED) return { ...peer, connection };
     assert.equal(type, CLOSED);
   }
+}
+
+async function untilClosed(server: Peer) {
+  // Pongs may come before.
+  // oxlint-disable-next-line no-await-in-loop
+  for (;;) if (((await server.next()) as number[])[0] === CLOSED) return;
 }
 
 const bytes = (...values: number[]) => Uint8Array.from(values);
@@ -125,6 +131,26 @@ test("a silent connection is closed, one that sends pings stays", async () => {
     clearInterval(ping);
     assert.equal(server.socket.readyState, WebSocket.OPEN);
   } finally {
+    await limited.close();
+  }
+});
+
+test("a client that never answers does not keep others from being closed in time", async () => {
+  const limited = await startRelay({ SILENCE_LIMIT_MS: 500 });
+  const server = await host(createRoom(), undefined, limited.url);
+  const ping = setInterval(() => server.socket.send("ping"), 100);
+  const dead = await openDeadClient(limited.url, server.room.name);
+  try {
+    await untilClosed(server);
+    // The alarms after this meet the dead connection, which is still closing.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    const from = performance.now();
+    const silent = await client(server.room, limited.url);
+    assert.deepEqual(await silent.next(), closing(Close.timeout));
+    assert.ok(performance.now() - from < 2_000);
+  } finally {
+    clearInterval(ping);
+    dead.destroy();
     await limited.close();
   }
 });

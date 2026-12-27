@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { connect } from "node:net";
 
 import { createTestHarness } from "wrangler";
 
@@ -17,6 +19,24 @@ export function createRoom() {
     secret: secret.toString("base64url"),
     name: createHash("sha256").update(secret).digest("base64url"),
   };
+}
+
+// A phone out of reach: it neither sends anything nor answers the end of its connection.
+export async function openDeadClient(url: string, room: string) {
+  const { hostname, port } = new URL(url);
+  const socket = connect(Number(port), hostname);
+  const lines = [
+    `GET /client/${room} HTTP/1.1`,
+    `Host: ${hostname}:${port}`,
+    "Connection: Upgrade",
+    "Upgrade: websocket",
+    "Sec-WebSocket-Version: 13",
+    `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
+  ];
+  socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+  const [answer] = await once(socket, "data");
+  if (!String(answer).includes(" 101 ")) throw new Error(String(answer));
+  return socket;
 }
 
 const noop = () => {};

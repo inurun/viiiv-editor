@@ -94,14 +94,15 @@ export class Room extends DurableObject<RoomEnv> {
 
   override async alarm() {
     const now = Date.now();
-    for (const socket of this.ctx.getWebSockets()) {
+    // A peer out of reach keeps its socket closing for long, and sending to that one throws.
+    for (const socket of this.ctx.getWebSockets().filter(isOpen)) {
       const { connection, since } = peerOf(socket);
       const heard = this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? since;
       if (now - heard <= this.env.SILENCE_LIMIT_MS) continue;
       if (connection === null) close(socket, Close.timeout);
       else this.#leave(socket, connection, Close.timeout);
     }
-    if (this.ctx.getWebSockets().length > 0) await this.#watch();
+    if (this.ctx.getWebSockets().some(isOpen)) await this.#watch();
   }
 
   // A connection that is gone may never report that it closed, so the Host is told now.
