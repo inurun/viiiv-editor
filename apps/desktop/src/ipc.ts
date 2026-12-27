@@ -1,23 +1,11 @@
 import { Channel, invoke as invokeHost } from "@tauri-apps/api/core";
-import type { SlotValue, UiNode } from "@viiiv/ui-tree";
+import type { Kind, Panel, Row } from "@viiiv/client";
+import type { SlotValue } from "@viiiv/ui-tree";
 
 import { tracer } from "./trace";
 
-export type Kind = "line" | "section";
-
-export type Row = { id: number; kind: Kind; text: string };
-
-export type Window = { start: number; total: number; rows: Row[] };
+export type Window = { ver: number; start: number; total: number; rows: Row[] };
 export type Match = { index: number; id: number; text: string };
-
-export type PluginPanel = {
-  plugin: string;
-  tree: UiNode[] | null;
-  error: string | null;
-  isStopped: boolean;
-  isBusy: boolean;
-};
-export type Panel = { row: Row; plugins: PluginPanel[] };
 
 export type Capability =
   | { "read-ext": string }
@@ -47,6 +35,13 @@ export type Plugin = {
   approved: Capability[];
   pending: Capability[];
   endpoints: Endpoint[];
+};
+
+export type Remote = {
+  relay: string | null;
+  link: { state: "off" | "connecting" | "online" } | { state: "failed"; reason: string };
+  devices: { id: string; name: string; isConnected: boolean }[];
+  offer: { code: string; seconds: number } | null;
 };
 
 // The literal import.meta.env.DEV lets production builds drop the development Host.
@@ -90,12 +85,13 @@ function writer() {
       if (opening !== openings) throw new Error("別の Script を開いています");
       await invoke<void>(command, args);
     });
+  // `base` is the version that the person saw, so the Host can refuse to hide a newer change.
   return {
-    setText: (id: number, text: string) => own("set_text", { id, text }),
-    act: (row: number, plugin: string, action: string) =>
-      own("plugin_action", { row, plugin, action }),
-    setSlot: (row: number, plugin: string, slot: string, value: SlotValue) =>
-      own("plugin_slot", { row, plugin, slot, value }),
+    setText: (id: number, text: string, base: number) => own("set_text", { id, text, base }),
+    act: (row: number, plugin: string, action: string, base: number) =>
+      own("plugin_action", { row, plugin, action, base }),
+    setSlot: (row: number, plugin: string, slot: string, value: SlotValue, base: number) =>
+      own("plugin_slot", { row, plugin, slot, value, base }),
   };
 }
 
@@ -110,7 +106,7 @@ export const ipc = {
   search: (query: string) => read<Match[]>("search", { query }),
   insertRow: (after: number | null, kind: Kind, text: string) =>
     write<number>("insert_row", { after, kind, text }),
-  deleteRow: (id: number) => write<void>("delete_row", { id }),
+  deleteRow: (id: number, base: number) => write<void>("delete_row", { id, base }),
   undo: () => write<void>("undo"),
   redo: () => write<void>("redo"),
   flush: () => write<void>("flush"),
@@ -125,6 +121,14 @@ export const ipc = {
   setOrigin: (plugin: string, endpoint: string, origin: string | null) =>
     write<void>("set_origin", { plugin, endpoint, origin }),
   reloadPlugin: (plugin: string) => write<void>("reload_plugin", { plugin }),
-  // The Host calls only the latest listener.
+  // The Host calls only the latest listener, and not for what this window did itself.
   watch: (listener: () => void) => write<void>("watch", { changed: callback(listener) }),
+  remote: () => read<Remote>("remote"),
+  // The Host calls only the latest listener.
+  watchRemote: (listener: () => void) =>
+    write<void>("watch_remote", { changed: callback(listener) }),
+  setRelay: (relay: string | null) => write<void>("set_relay", { relay }),
+  offerPairing: () => write<void>("offer_pairing"),
+  cancelPairing: () => write<void>("cancel_pairing"),
+  revokeDevice: (id: string) => write<void>("revoke_device", { id }),
 };

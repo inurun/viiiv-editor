@@ -1,6 +1,7 @@
+import { createPlayer } from "@viiiv/client";
+
 import { ipc } from "./ipc";
 
-let latest = 0;
 let stop = () => {};
 
 function start(sound: ArrayBuffer, artifact: string) {
@@ -17,13 +18,7 @@ function start(sound: ArrayBuffer, artifact: string) {
   return audio.play();
 }
 
-// Only the latest request plays or fails. An earlier one ends silently, however late its sound arrives.
-export async function play(plugin: string, artifact: string) {
-  const request = ++latest;
-  try {
-    const sound = await ipc.artifact(plugin, artifact);
-    if (request === latest) await start(sound, artifact);
-  } catch (reason) {
-    if (request === latest) throw reason;
-  }
-}
+const playLatest = createPlayer(start);
+
+export const play = (plugin: string, artifact: string) =>
+  playLatest(() => ipc.artifact(plugin, artifact), artifact);

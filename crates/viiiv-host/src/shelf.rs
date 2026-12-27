@@ -29,7 +29,7 @@ pub(crate) struct Shelf {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PluginView {
+pub struct PluginView {
     id: PluginId,
     version: String,
     tier: Tier,

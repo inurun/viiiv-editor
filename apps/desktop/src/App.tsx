@@ -5,11 +5,12 @@ import { useRef, useState } from "react";
 import { ipc, type Match } from "./ipc";
 import { PanelView } from "./PanelView";
 import { PluginSettings } from "./PluginSettings";
+import { RemoteSettings } from "./RemoteSettings";
 import { ROW_HEIGHT, RowList } from "./RowList";
 import type { Session } from "./session";
 import { useScript } from "./useScript";
 
-// The Host is on this PC and changes only through this app, so nothing goes stale or offline.
+// The Host is on this PC and tells about every change, so nothing goes stale or offline.
 const queries = new QueryClient({
   defaultOptions: {
     queries: { networkMode: "always", retry: false, staleTime: Infinity },
@@ -77,6 +78,7 @@ export function App() {
         {opened && <RowList key={opened.generation} ref={list} session={opened} />}
         <QueryClientProvider client={queries}>
           <aside>
+            <RemoteSettings />
             <PluginSettings reload={() => void opened?.reloadPanel()} />
             {opened && <PanelView key={opened.generation} session={opened} />}
           </aside>
@@ -96,7 +98,9 @@ function Toolbar({ session, run }: { session: Session; run: ReturnType<typeof us
       </button>
       <button
         disabled={selected === null}
-        onClick={() => selected !== null && run(() => ipc.deleteRow(selected))}
+        onClick={() =>
+          selected !== null && run(() => ipc.deleteRow(selected, session.seen(selected)))
+        }
         type="button"
       >
         削除

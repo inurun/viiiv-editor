@@ -1,11 +1,11 @@
-import { useSelected, useValue } from "@viiiv/client";
+import { scoped, useSelected, useValue, type PluginPanel } from "@viiiv/client";
 import { buildTree } from "@viiiv/ui-tree";
 import { useMemo, useState } from "react";
 
-import { ipc, type Plugin, type PluginPanel } from "./ipc";
+import { ipc, type Plugin } from "./ipc";
 import { play } from "./player";
 import { Approval, usePlugins } from "./PluginSettings";
-import { scoped, type Session } from "./session";
+import type { Session } from "./session";
 import { TreeView } from "./TreeView";
 
 export function PanelView({ session }: { session: Session }) {

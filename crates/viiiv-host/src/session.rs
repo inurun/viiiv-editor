@@ -2,43 +2,48 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use viiiv_core::{
-    ClientId, Commit, Durability, Edit, FieldEdit, Kind, Namespace, NewRow, Op, Result, RowId,
-    Script,
+    Body, ClientId, Commit, Durability, Edit, FieldEdit, Handled, Kind, Namespace, NewRow, Op,
+    Request, Result, RowId, Script, Ver,
 };
+
+use crate::desk::Reported;
+
+/// Shown to the person whose edit is refused.
+pub(crate) const CONFLICT: &str = "another device changed this first";
 
 const MAX_WINDOW: usize = 1_000;
 const MAX_MATCHES: usize = 100;
 
-#[derive(Serialize)]
-pub(crate) struct RowView {
-    id: RowId,
-    kind: Kind,
-    text: Box<str>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RowView {
+    pub id: RowId,
+    pub kind: Kind,
+    pub text: Box<str>,
+}
+
+#[derive(Default, Serialize)]
+pub struct Window {
+    pub ver: Ver,
+    pub start: usize,
+    pub total: usize,
+    pub rows: Vec<RowView>,
 }
 
 #[derive(Serialize)]
-pub(crate) struct Window {
-    start: usize,
-    total: usize,
-    rows: Vec<RowView>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct Match {
+pub struct Match {
     index: usize,
     id: RowId,
     text: Box<str>,
 }
 
-pub(crate) struct Session {
+pub struct Session {
     dir: PathBuf,
     script: Script,
     order: Vec<RowId>,
-    author: ClientId,
 }
 
 impl Session {
-    pub(crate) fn open(dir: &Path) -> Result<Self> {
+    pub fn open(dir: &Path) -> Result<Self> {
         let script = if dir.join("script.jsonl").try_exists()? {
             Script::open(dir, Durability::PowerLoss)?
         } else {
@@ -47,33 +52,37 @@ impl Session {
         Ok(Self {
             order: script.rows().iter().map(|row| row.id).collect(),
             script,
-            author: "desktop".to_owned().into(),
             dir: dir.canonicalize()?,
         })
     }
 
-    pub(crate) fn dir(&self) -> &Path {
+    pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    pub(crate) fn script(&self) -> &Script {
+    pub fn script(&self) -> &Script {
         &self.script
     }
 
     /// Keeps the ext of the namespace in memory, so reading it needs no file.
-    pub(crate) fn load(&mut self, ns: &Namespace) -> Result<()> {
+    pub fn load(&mut self, ns: &Namespace) -> Result<()> {
         self.script.load(ns)
     }
 
-    pub(crate) fn window(&self, start: usize, count: usize) -> Window {
+    pub fn window(&self, start: usize, count: usize) -> Window {
         let total = self.order.len();
         let start = start.min(total);
         let ids = self.order[start..].iter().take(count.min(MAX_WINDOW));
         let rows = ids.filter_map(|id| self.row(*id)).collect();
-        Window { start, total, rows }
+        Window {
+            ver: self.script.ver(),
+            start,
+            total,
+            rows,
+        }
     }
 
-    pub(crate) fn row(&self, id: RowId) -> Option<RowView> {
+    pub fn row(&self, id: RowId) -> Option<RowView> {
         let row = self.script.rows().get(id)?;
         Some(RowView {
             id,
@@ -82,7 +91,7 @@ impl Session {
         })
     }
 
-    pub(crate) fn search(&self, query: &str) -> Vec<Match> {
+    pub fn search(&self, query: &str) -> Vec<Match> {
         let rows = self.order.iter().enumerate();
         rows.filter_map(|(index, id)| Some((index, self.script.rows().get(*id)?)))
             .filter(|(_, row)| row.text.contains(query))
@@ -95,54 +104,88 @@ impl Session {
             .collect()
     }
 
-    pub(crate) fn insert(&mut self, after: Option<RowId>, kind: Kind, text: &str) -> Result<RowId> {
+    pub fn insert(
+        &mut self,
+        author: &ClientId,
+        after: Option<RowId>,
+        kind: Kind,
+        text: &str,
+    ) -> Reported<RowId> {
         let after = after.or_else(|| self.order.last().copied());
         let row = NewRow {
             kind,
             text: text.into(),
             ext: Vec::new(),
         };
-        let commit = self.edit(Edit::Insert {
-            after,
-            rows: vec![row],
-        })?;
+        let rows = vec![row];
+        // An insertion never conflicts, so what the author has seen does not matter.
+        let commit = self.edit(author, vec![Edit::Insert { after, rows }], 0)?;
         Ok(commit.first_id)
     }
 
-    pub(crate) fn delete(&mut self, id: RowId) -> Result<()> {
-        self.edit(Edit::Delete { id }).map(drop)
+    pub fn delete(&mut self, author: &ClientId, id: RowId, base: Ver) -> Reported<()> {
+        self.edit(author, vec![Edit::Delete { id }], base).map(drop)
     }
 
-    pub(crate) fn set_text(&mut self, id: RowId, text: &str) -> Result<()> {
+    pub fn set_text(
+        &mut self,
+        author: &ClientId,
+        id: RowId,
+        text: &str,
+        base: Ver,
+    ) -> Reported<()> {
         let text = text.into();
-        self.edit(Edit::Field(FieldEdit::SetText { id, text }))
-            .map(drop)
+        self.set_fields(author, vec![FieldEdit::SetText { id, text }], base)
     }
 
     /// Undo takes all of `edits` back at once.
-    pub(crate) fn set_fields(&mut self, edits: Vec<FieldEdit>) -> Result<()> {
+    pub fn set_fields(
+        &mut self,
+        author: &ClientId,
+        edits: Vec<FieldEdit>,
+        base: Ver,
+    ) -> Reported<()> {
         let edits = edits.into_iter().map(Edit::Field).collect();
-        self.script.edit(&self.author, edits).map(drop)
+        self.edit(author, edits, base).map(drop)
     }
 
-    pub(crate) fn undo(&mut self) -> Result<()> {
-        let commit = self.script.undo(&self.author)?;
+    pub fn undo(&mut self, author: &ClientId) -> Result<()> {
+        let commit = self.script.undo(author)?;
         commit.iter().for_each(|commit| self.reindex(commit));
         Ok(())
     }
 
-    pub(crate) fn redo(&mut self) -> Result<()> {
-        let commit = self.script.redo(&self.author)?;
+    pub fn redo(&mut self, author: &ClientId) -> Result<()> {
+        let commit = self.script.redo(author)?;
         commit.iter().for_each(|commit| self.reindex(commit));
         Ok(())
     }
 
-    pub(crate) fn flush(&mut self) -> Result<()> {
+    pub fn flush(&mut self) -> Result<()> {
         self.script.flush()
     }
 
-    fn edit(&mut self, edit: Edit) -> Result<Commit> {
-        let commit = self.script.edit(&self.author, vec![edit])?;
+    /// Handles a request that may arrive more than once. Rows without a place go to the end.
+    pub fn receive(&mut self, client: &ClientId, mut request: Request) -> Result<Handled> {
+        if let Body::Edit(edits) = &mut request.body {
+            for edit in edits {
+                if let Edit::Insert { after, .. } = edit {
+                    *after = after.or_else(|| self.order.last().copied());
+                }
+            }
+        }
+        let handled = self.script.receive(client, request)?;
+        if let Handled::Committed(commit) = &handled {
+            self.reindex(commit);
+        }
+        Ok(handled)
+    }
+
+    /// `base` is the version that `author` saw when starting to edit.
+    fn edit(&mut self, author: &ClientId, edits: Vec<Edit>, base: Ver) -> Reported<Commit> {
+        let commit = self.script.edit_since(author, edits, base);
+        let commit = commit.map_err(|error| error.to_string())?;
+        let commit = commit.ok_or(CONFLICT)?;
         self.reindex(&commit);
         Ok(commit)
     }
@@ -189,27 +232,29 @@ mod tests {
     fn index_follows_edits_undo_redo_and_reopen() {
         let dir = std::env::temp_dir().join(format!("viiiv-desktop-test-{}", std::process::id()));
         let mut session = Session::open(&dir).unwrap();
+        let author = ClientId::from("desktop".to_owned());
 
-        let first = session.insert(None, Kind::Line, "a").unwrap();
-        let last = session.insert(None, Kind::Line, "c").unwrap();
-        session.insert(Some(first), Kind::Line, "b").unwrap();
+        let first = session.insert(&author, None, Kind::Line, "a").unwrap();
+        let last = session.insert(&author, None, Kind::Line, "c").unwrap();
+        let after = Some(first);
+        session.insert(&author, after, Kind::Line, "b").unwrap();
         assert_eq!(texts(&session), ["a", "b", "c"].map(Box::from));
-        session.delete(first).unwrap();
-        session.set_text(last, "d").unwrap();
+        session.delete(&author, first, 3).unwrap();
+        session.set_text(&author, last, "d", 3).unwrap();
         assert_indexed(&session);
 
         for _ in 0..5 {
-            session.undo().unwrap();
+            session.undo(&author).unwrap();
             assert_indexed(&session);
         }
         assert!(session.order.is_empty());
         for _ in 0..5 {
-            session.redo().unwrap();
+            session.redo(&author).unwrap();
             assert_indexed(&session);
         }
         assert_eq!(texts(&session), ["b", "d"].map(Box::from));
         assert_eq!(session.search("d")[0].index, 1);
-        assert!(session.delete(first).is_err());
+        assert!(session.delete(&author, first, 0).is_err());
 
         session.flush().unwrap();
         drop(session);

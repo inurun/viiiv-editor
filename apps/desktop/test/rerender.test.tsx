@@ -38,6 +38,7 @@ const host = vi.hoisted(() => ({
 }));
 
 const panel = (id: number) => ({
+  ver: 2,
   row: hostRow(id),
   plugins: [
     {
@@ -81,9 +82,12 @@ vi.mock("@tauri-apps/api/core", () => {
     ) {
       if (command === "window") {
         const rows = Array.from({ length: args.count }, (_, at) => hostRow(args.start + at + 1));
-        return { start: args.start, total: TOTAL, rows };
+        return { ver: 1, start: args.start, total: TOTAL, rows };
       }
       if (command === "plugins") return [];
+      if (command === "remote") {
+        return { relay: null, link: { state: "off" }, devices: [], offer: null };
+      }
       if (command === "panel") {
         await host.panelGate;
         return panel(args.row);
@@ -179,7 +183,7 @@ test("moving a slider of a plugin re-renders no row and reaches the Host once", 
   }
   expect(host.sent).toEqual([]);
   await settle(() => slider.dispatchEvent(new Event("pointerup", { bubbles: true })));
-  const change = { row: 9, plugin: "test.plugin", slot: "speed", value: 0.7 };
+  const change = { row: 9, plugin: "test.plugin", slot: "speed", value: 0.7, base: 2 };
   expect(host.sent).toEqual([change]);
   expect(slider.value).toBe("0.7");
   expect(renders).toEqual([]);

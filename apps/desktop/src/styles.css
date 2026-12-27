@@ -88,3 +88,11 @@ select {
   color: crimson;
   overflow-wrap: anywhere;
 }
+
+.qr {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  background: white;
+  shape-rendering: crispEdges;
+}

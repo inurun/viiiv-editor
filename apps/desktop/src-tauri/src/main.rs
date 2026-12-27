@@ -1,30 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod desk;
-mod session;
-mod shelf;
-
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::fs;
+use std::sync::{Arc, LazyLock};
 
 use tauri::ipc::{Channel, Response};
 use tauri::{Manager, State};
-use viiiv_core::{Kind, RowId};
+use viiiv_core::{ClientId, Kind, RowId, Ver};
+use viiiv_host::{Desk, Match, Panel, PluginView, Reported, Window};
 use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue};
-
-use desk::{Desk, Panel, Reported};
-use session::{Match, Session, Window};
-use shelf::PluginView;
+use viiiv_remote::{Remote, RemoteView};
 
 type Managed<'a> = State<'a, Arc<Desk>>;
+type Connected<'a> = State<'a, Arc<Remote>>;
 
-fn edit<T>(desk: &Desk, run: impl FnOnce(&mut Session) -> viiiv_core::Result<T>) -> Reported<T> {
-    desk.with(run)?.map_err(|error| error.to_string())
-}
+/// The window of this app among the clients of the Host.
+static WINDOW: LazyLock<ClientId> = LazyLock::new(|| "desktop".to_owned().into());
 
 #[tauri::command(async)]
 fn open_script(desk: Managed, dir: String) -> Reported<()> {
-    desk.open(&dir)
+    desk.open(&WINDOW, &dir)
 }
 
 #[tauri::command(async)]
@@ -39,32 +34,37 @@ fn search(desk: Managed, query: String) -> Reported<Vec<Match>> {
 
 #[tauri::command(async)]
 fn insert_row(desk: Managed, after: Option<RowId>, kind: Kind, text: String) -> Reported<RowId> {
-    edit(&desk, |session| session.insert(after, kind, &text))
+    desk.edit(&WINDOW, |session| {
+        session.insert(&WINDOW, after, kind, &text)
+    })
 }
 
 #[tauri::command(async)]
-fn delete_row(desk: Managed, id: RowId) -> Reported<()> {
-    edit(&desk, |session| session.delete(id))
+fn delete_row(desk: Managed, id: RowId, base: Ver) -> Reported<()> {
+    desk.edit(&WINDOW, |session| session.delete(&WINDOW, id, base))
 }
 
 #[tauri::command(async)]
-fn set_text(desk: Managed, id: RowId, text: String) -> Reported<()> {
-    edit(&desk, |session| session.set_text(id, &text))
+fn set_text(desk: Managed, id: RowId, text: String, base: Ver) -> Reported<()> {
+    desk.edit(&WINDOW, |session| {
+        session.set_text(&WINDOW, id, &text, base)
+    })
 }
 
 #[tauri::command(async)]
 fn undo(desk: Managed) -> Reported<()> {
-    edit(&desk, Session::undo)
+    desk.edit(&WINDOW, |session| session.undo(&WINDOW))
 }
 
 #[tauri::command(async)]
 fn redo(desk: Managed) -> Reported<()> {
-    edit(&desk, Session::redo)
+    desk.edit(&WINDOW, |session| session.redo(&WINDOW))
 }
 
 #[tauri::command(async)]
 fn flush(desk: Managed) -> Reported<()> {
-    edit(&desk, Session::flush)
+    desk.with(|session| session.flush())?
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
@@ -73,8 +73,15 @@ fn panel(desk: Managed, row: RowId) -> Reported<Option<Panel>> {
 }
 
 #[tauri::command(async)]
-fn plugin_action(desk: Managed, plugin: PluginId, row: RowId, action: String) -> Reported<()> {
-    desk.send(&plugin, row, Event::Action { row, action })
+fn plugin_action(
+    desk: Managed,
+    plugin: PluginId,
+    row: RowId,
+    action: String,
+    base: Ver,
+) -> Reported<()> {
+    let event = Event::Action { row, action };
+    desk.send(&WINDOW, base, &plugin, row, event)
 }
 
 #[tauri::command(async)]
@@ -84,13 +91,18 @@ fn plugin_slot(
     row: RowId,
     slot: String,
     value: SlotValue,
+    base: Ver,
 ) -> Reported<()> {
-    desk.send(&plugin, row, Event::SlotChanged { row, slot, value })
+    let event = Event::SlotChanged { row, slot, value };
+    desk.send(&WINDOW, base, &plugin, row, event)
 }
 
 #[tauri::command(async)]
 fn artifact(desk: Managed, plugin: PluginId, path: String) -> Reported<Response> {
-    desk.artifact(&plugin, &path).map(Response::new)
+    let artifact = fs::read(desk.artifact(&plugin, &path)?);
+    artifact
+        .map(Response::new)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
@@ -141,17 +153,53 @@ fn reload_plugin(desk: Managed, plugin: PluginId) -> Reported<()> {
 
 #[tauri::command(async)]
 fn watch(desk: Managed, changed: Channel<()>) {
-    desk.watch(move || {
-        // Fails only while the window closes.
+    desk.watch("window", move |by| {
+        // The window already knows what it did. Sending fails only while it closes.
+        if by != Some(&WINDOW) {
+            let _ = changed.send(());
+        }
+    });
+}
+
+#[tauri::command(async)]
+fn remote(remote: Connected) -> RemoteView {
+    remote.view()
+}
+
+#[tauri::command(async)]
+fn watch_remote(remote: Connected, changed: Channel<()>) {
+    remote.watch(move || {
         let _ = changed.send(());
     });
+}
+
+#[tauri::command(async)]
+fn set_relay(remote: Connected, relay: Option<String>) -> Reported<()> {
+    remote.set_relay(relay)
+}
+
+#[tauri::command(async)]
+fn offer_pairing(remote: Connected) -> Reported<()> {
+    remote.offer()
+}
+
+#[tauri::command(async)]
+fn cancel_pairing(remote: Connected) {
+    remote.cancel_offer();
+}
+
+#[tauri::command(async)]
+fn revoke_device(remote: Connected, id: String) -> Reported<()> {
+    remote.revoke(&id)
 }
 
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(Arc::new(Desk::new(dir)));
+            let desk = Arc::new(Desk::new(dir.clone()));
+            app.manage(Remote::start(desk.clone(), &dir)?);
+            app.manage(desk);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -174,7 +222,13 @@ fn main() -> tauri::Result<()> {
             revoke_plugin,
             set_origin,
             reload_plugin,
-            watch
+            watch,
+            remote,
+            watch_remote,
+            set_relay,
+            offer_pairing,
+            cancel_pairing,
+            revoke_device
         ])
         .run(tauri::generate_context!())
 }

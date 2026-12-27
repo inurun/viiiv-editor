@@ -1,6 +1,7 @@
+import type { Panel, Row } from "@viiiv/client";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
-import type { Capability, Panel, Plugin, Row } from "./ipc";
+import type { Capability, Plugin } from "./ipc";
 
 const JOB_MS = 300;
 const SAMPLE_RATE = 8_000;
@@ -224,8 +225,9 @@ function view(id: string): Plugin {
   };
 }
 
-export function panel({ ext, ...row }: DevRow): Panel {
+export function panel({ ext, ...row }: DevRow, ver: number): Panel {
   return {
+    ver,
     row,
     plugins: [...enabled].map((plugin) => ({
       plugin,

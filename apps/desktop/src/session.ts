@@ -1,16 +1,15 @@
-import { createRows, createSelection, createValue } from "@viiiv/client";
-import { createSlots, type UiNode } from "@viiiv/ui-tree";
+import {
+  createEdits,
+  createRows,
+  createSelection,
+  createValue,
+  slotTarget,
+  type Panel,
+  type Row,
+} from "@viiiv/client";
 
-import { ipc, type Panel, type Row } from "./ipc";
+import { ipc } from "./ipc";
 import { tracer } from "./trace";
-
-const PLUGIN_SLOT = /^plugin:(\d+):([^:]+):(.*)$/s;
-
-const slotKey = (row: number, plugin: string, slot: string) => `plugin:${row}:${plugin}:${slot}`;
-
-// The slot of a plugin is unique only in its own tree.
-export const scoped = (row: number, plugin: string, nodes: readonly UiNode[]) =>
-  nodes.map((node) => ("slot" in node ? { ...node, slot: slotKey(row, plugin, node.slot) } : node));
 
 // A request during a load causes one more load, and all requests end with the last one.
 function coalesce(load: () => Promise<void>) {
@@ -47,10 +46,13 @@ export function createSession(generation: number, report: (reason: unknown) => v
   const selection = createSelection();
   const panel = createValue<Panel | null>(null);
   const range = { current: { start: 0, count: 100 } };
+  let ver = 0;
 
   const loadRows = coalesce(async () => {
     const { start, count } = range.current;
-    rows.load(await ipc.window(start, count));
+    const window = await ipc.window(start, count);
+    ver = window.ver;
+    rows.load(window);
   });
 
   const loadPanel = coalesce(async () => {
@@ -65,13 +67,20 @@ export function createSession(generation: number, report: (reason: unknown) => v
     await Promise.all([loadRows(), loadPanel()]);
   };
 
-  const ownSlots = createSlots(async (key, value) => {
-    const [, row, plugin, slot] = PLUGIN_SLOT.exec(key) ?? [];
-    if (plugin === undefined || slot === undefined) {
-      await writer.setText(Number(key.slice("text:".length)), value as string);
-    } else {
-      await writer.setSlot(Number(row), plugin, slot, value);
-    }
+  const seen = (row: number) => {
+    const shown = panel.get();
+    return shown?.row.id === row ? shown.ver : ver;
+  };
+
+  const seenIn = (key: string) => {
+    const target = slotTarget(key);
+    return target.type === "text" ? ver : seen(target.row);
+  };
+
+  const ownSlots = createEdits(seenIn, async (key, value, base) => {
+    const target = slotTarget(key);
+    if (target.type === "text") await writer.setText(target.row, value as string, base);
+    else await writer.setSlot(target.row, target.plugin, target.slot, value, base);
     // The write is committed, so a failed reload must not mark the slot as rejected.
     await reload().catch(report);
   });
@@ -84,6 +93,9 @@ export function createSession(generation: number, report: (reason: unknown) => v
     range,
     slots: tracer?.slots(ownSlots) ?? ownSlots,
     reload,
+    // What the person has seen of a row, its panel included.
+    seen: (row: number) => Math.max(ver, seen(row)),
+    follow: () => void reload().catch(report),
     reloadPanel: () => loadPanel().catch(report),
     show(start: number, count: number) {
       range.current = { start, count };
@@ -96,7 +108,7 @@ export function createSession(generation: number, report: (reason: unknown) => v
       loadPanel().catch(report);
     },
     act(row: number, plugin: string, action: string) {
-      writer.act(row, plugin, action).then(loadPanel).catch(report);
+      writer.act(row, plugin, action, seen(row)).then(loadPanel).catch(report);
     },
   };
 }

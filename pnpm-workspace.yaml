@@ -1,4 +1,9 @@
 packages:
   - apps/*
   - packages/*
+  - relay
 nodeLinker: hoisted
+# Their platform packages already hold the binaries.
+allowBuilds:
+  esbuild: false
+  workerd: false

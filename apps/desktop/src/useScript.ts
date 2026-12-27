@@ -25,7 +25,7 @@ export function useScript() {
       const next = createSession(generation, (reason) => setError(String(reason)));
       session.current = next;
       setOpened(next);
-      await ipc.watch(next.reloadPanel);
+      await ipc.watch(next.follow);
     });
 
   return { error, opened, open, run };

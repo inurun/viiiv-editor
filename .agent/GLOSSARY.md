@@ -55,6 +55,7 @@
 | **Client**           | Host に対等に接続する PC・モバイル・CLI の画面                                                                                      |
 | **Relay**            | Host と Client の間で暗号化通信を中継するサーバー                                                                                    |
 | **Pairing**          | QR コードなどによる端末の暗号鍵交換・登録                                                                                             |
+| **Pairing コード**      | Pairing に使う使い捨ての文字列。QR コードと貼り付けのどちらでも渡せる                                                                       |
 | **Declarative UI**   | 両環境（PC・モバイル）での可用性を `Core` が担保する標準部品 UI                                                                             |
 | **Custom UI**        | 両環境での可用性を Plugin 側が担保する独自 UI                                                                                       |
 | **UI ツリー**           | Plugin が返し、Client が描画する抽象的な画面の構造                                                                                   |

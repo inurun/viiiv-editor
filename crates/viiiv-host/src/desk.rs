@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
-use viiiv_core::RowId;
+use viiiv_core::{ClientId, RowId, Ver};
 use viiiv_plugin_host::{
     Answer, Capability, Error, Event, Failure, Job, Manifest, Plugin, PluginId, Reply, RowRange,
     Seen, Settings, UiTree,
@@ -21,7 +21,7 @@ const MAX_CHAINED_JOBS: usize = 8;
 const MAX_ATTEMPTS: usize = 3;
 const MAX_FAILURE_CHARS: usize = 500;
 
-pub(crate) type Reported<T> = Result<T, String>;
+pub type Reported<T> = Result<T, String>;
 
 /// Everything that belongs to one opening of a script. It is dropped as a whole when another is opened.
 struct Open {
@@ -51,6 +51,16 @@ struct Target {
     plugin: Arc<Plugin>,
 }
 
+/// What a person did, which everything that a plugin does because of it belongs to.
+#[derive(Clone)]
+struct Cause {
+    author: ClientId,
+    /// The version that the person saw.
+    base: Ver,
+    /// Jobs that may still follow.
+    chain: usize,
+}
+
 struct Started {
     ticket: u64,
     key: JobKey,
@@ -60,7 +70,8 @@ struct Started {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Panel {
+pub struct Panel {
+    ver: Ver,
     row: RowView,
     plugins: Vec<PluginPanel>,
 }
@@ -77,32 +88,43 @@ struct PluginPanel {
 }
 
 /// The open script and its plugins. No plugin call and no job runs while the script is locked.
-pub(crate) struct Desk {
+pub struct Desk {
     dir: PathBuf,
     open: Mutex<Option<Open>>,
     numbers: AtomicU64,
     shelf: OnceLock<Reported<Shelf>>,
-    changed: Mutex<Box<dyn Fn() + Send>>,
+    watchers: Mutex<HashMap<&'static str, Watcher>>,
 }
+
+type Watcher = Box<dyn Fn(Option<&ClientId>) + Send>;
 
 impl Desk {
     /// `dir` is the folder for data of this app on this PC.
-    pub(crate) fn new(dir: PathBuf) -> Self {
+    pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
             open: Mutex::default(),
             numbers: AtomicU64::default(),
             shelf: OnceLock::new(),
-            changed: Mutex::new(Box::new(|| {})),
+            watchers: Mutex::default(),
         }
     }
 
-    /// `changed` runs whenever a job changed something that a client shows.
-    pub(crate) fn watch(&self, changed: impl Fn() + Send + 'static) {
-        *self.changed.lock().unwrap_or_else(PoisonError::into_inner) = Box::new(changed);
+    /// `changed` runs whenever something that clients show may have changed, with the client that did it.
+    /// It must not wait for the desk. A later watcher of the same name replaces this one.
+    pub fn watch(&self, name: &'static str, changed: impl Fn(Option<&ClientId>) + Send + 'static) {
+        self.watchers().insert(name, Box::new(changed));
     }
 
-    pub(crate) fn open(&self, dir: &str) -> Reported<()> {
+    fn changed(&self, by: Option<&ClientId>) {
+        self.watchers().values().for_each(|changed| changed(by));
+    }
+
+    fn watchers(&self) -> MutexGuard<'_, HashMap<&'static str, Watcher>> {
+        self.watchers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn open(&self, by: &ClientId, dir: &str) -> Reported<()> {
         let dir = if dir.is_empty() {
             self.dir.join("scripts").join("default")
         } else {
@@ -124,19 +146,32 @@ impl Desk {
             running: Vec::new(),
             failures: HashMap::new(),
         });
+        drop(current);
+        self.changed(Some(by));
         Ok(())
     }
 
-    pub(crate) fn with<T>(&self, run: impl FnOnce(&mut Session) -> T) -> Reported<T> {
+    pub fn with<T>(&self, run: impl FnOnce(&mut Session) -> T) -> Reported<T> {
         self.with_open(|open| run(&mut open.session))
     }
 
-    pub(crate) fn plugins(&self) -> Reported<Vec<PluginView>> {
+    /// Runs `change`, which may commit, and tells every watcher.
+    pub fn edit<T, E: ToString>(
+        &self,
+        by: &ClientId,
+        change: impl FnOnce(&mut Session) -> Result<T, E>,
+    ) -> Reported<T> {
+        let changed = self.with(change)?.map_err(|error| error.to_string())?;
+        self.changed(Some(by));
+        Ok(changed)
+    }
+
+    pub fn plugins(&self) -> Reported<Vec<PluginView>> {
         Ok(self.shelf()?.view())
     }
 
     /// Changes a decision. The plugin is loaded again with it on its next use.
-    pub(crate) fn decide(
+    pub fn decide(
         &self,
         id: &PluginId,
         change: impl FnOnce(&mut Settings, &Manifest) -> viiiv_plugin_host::Result<()>,
@@ -150,11 +185,13 @@ impl Desk {
             open.running.retain(|running| running.key.plugin != *id);
             open.failures.retain(|(plugin, _), _| plugin != id);
         }
+        drop(settings);
+        self.changed(None);
         Ok(())
     }
 
     /// Nothing if the row does not exist.
-    pub(crate) fn panel(&self, row: RowId) -> Reported<Option<Panel>> {
+    pub fn panel(&self, row: RowId) -> Reported<Option<Panel>> {
         let ids = self.shelf()?.enabled().into_iter();
         let targets: Vec<_> = ids.map(|id| (self.target(&id), id)).collect();
         let asked = self.with_open(|open| {
@@ -165,29 +202,45 @@ impl Desk {
                 failure: open.failure(&id, row),
                 plugin: id,
             };
-            Some((view, targets.into_iter().map(ask).collect::<Vec<_>>()))
+            let asked: Vec<_> = targets.into_iter().map(ask).collect();
+            Some((open.session.script().ver(), view, asked))
         })?;
-        Ok(asked.map(|(row, asked)| Panel {
+        Ok(asked.map(|(ver, row, asked)| Panel {
+            ver,
             row,
             plugins: asked.into_iter().map(PluginPanel::from).collect(),
         }))
     }
 
     /// Hands over what a person did in `row` and performs what the plugin asks for.
-    pub(crate) fn send(self: &Arc<Self>, id: &PluginId, row: RowId, event: Event) -> Reported<()> {
+    /// `base` is the version that `author` saw.
+    pub fn send(
+        self: &Arc<Self>,
+        author: &ClientId,
+        base: Ver,
+        id: &PluginId,
+        row: RowId,
+        event: Event,
+    ) -> Reported<()> {
         let target = self.target(id)?;
         if let Some(open) = self.lock().as_mut() {
             open.failures.remove(&(id.clone(), Some(row)));
             open.failures.remove(&(id.clone(), None));
         }
-        self.deliver(&target, &event, None, MAX_CHAINED_JOBS)
+        let cause = Cause {
+            author: author.clone(),
+            base,
+            chain: MAX_CHAINED_JOBS,
+        };
+        self.deliver(&target, &event, None, &cause)?;
+        self.changed(Some(author));
+        Ok(())
     }
 
-    pub(crate) fn artifact(&self, id: &PluginId, path: &str) -> Reported<Vec<u8>> {
+    pub fn artifact(&self, id: &PluginId, path: &str) -> Reported<PathBuf> {
         let file = self.target(id)?.plugin.artifact(path);
         let file = file.map_err(|error| error.to_string())?;
-        let file = file.ok_or_else(|| format!("{path} does not exist"))?;
-        std::fs::read(file).map_err(|error| error.to_string())
+        file.ok_or_else(|| format!("{path} does not exist"))
     }
 
     fn deliver(
@@ -195,17 +248,17 @@ impl Desk {
         target: &Target,
         event: &Event,
         job: Option<&Seen>,
-        chain: usize,
+        cause: &Cause,
     ) -> Reported<()> {
-        let Some((reads, jobs)) = self.answer(target, event, job)? else {
+        let Some((reads, jobs)) = self.answer(target, event, job, cause)? else {
             return Ok(());
         };
         for started in jobs {
-            self.start(target.clone(), started, chain);
+            self.start(target.clone(), started, cause.clone());
         }
         let is_answer = matches!(event, Event::Rows(_));
         for range in reads.into_iter().filter(|_| !is_answer) {
-            self.deliver(target, &Event::Rows(range), None, chain)?;
+            self.deliver(target, &Event::Rows(range), None, cause)?;
         }
         Ok(())
     }
@@ -217,6 +270,7 @@ impl Desk {
         target: &Target,
         event: &Event,
         job: Option<&Seen>,
+        cause: &Cause,
     ) -> Reported<Option<(Vec<RowRange>, Vec<Started>)>> {
         let plugin = &target.plugin;
         for _ in 0..MAX_ATTEMPTS {
@@ -234,7 +288,7 @@ impl Desk {
             let reply = reply.map_err(|error| error.to_string())?;
             let performed = self.with_target(target, |open| {
                 let is_current = plugin.is_current(open.session.script(), &reply.seen);
-                is_current.then(|| self.perform(open, plugin, reply))
+                is_current.then(|| self.perform(open, plugin, reply, cause))
             })?;
             if let Some(performed) = performed {
                 return performed.map(Some);
@@ -248,6 +302,7 @@ impl Desk {
         open: &mut Open,
         plugin: &Plugin,
         reply: Reply,
+        cause: &Cause,
     ) -> Reported<(Vec<RowRange>, Vec<Started>)> {
         let id = &plugin.manifest().id;
         let running = open.running.iter().filter(|other| other.key.plugin == *id);
@@ -260,8 +315,8 @@ impl Desk {
         }
         if !reply.writes.is_empty() {
             let edits = reply.writes.into_iter().map(Into::into).collect();
-            let written = open.session.set_fields(edits);
-            written.map_err(|error| error.to_string())?;
+            let Cause { author, base, .. } = cause;
+            open.session.set_fields(author, edits, *base)?;
         }
         let mut started = Vec::with_capacity(reply.jobs.len());
         for job in reply.jobs {
@@ -287,7 +342,7 @@ impl Desk {
         Ok((reply.reads, started))
     }
 
-    fn start(self: &Arc<Self>, target: Target, started: Started, chain: usize) {
+    fn start(self: &Arc<Self>, target: Target, started: Started, cause: Cause) {
         let desk = self.clone();
         std::thread::spawn(move || {
             let Started {
@@ -297,7 +352,8 @@ impl Desk {
                 seen,
             } = started;
             let output = job.run(JOB_LIMIT);
-            let result = match (desk.is_latest(&target, ticket, &key), chain.checked_sub(1)) {
+            let is_latest = desk.is_latest(&target, ticket, &key);
+            let result = match (is_latest, cause.chain.checked_sub(1)) {
                 (false, _) => Ok(()),
                 (true, None) => Err("too many jobs in a row".to_owned()),
                 (true, Some(chain)) => {
@@ -306,7 +362,13 @@ impl Desk {
                         row: key.row,
                         output,
                     };
-                    desk.deliver(&target, &event, Some(&seen), chain)
+                    let cause = Cause {
+                        // The row is as it was when the job started, or the result is dropped.
+                        base: Ver::MAX,
+                        chain,
+                        ..cause
+                    };
+                    desk.deliver(&target, &event, Some(&seen), &cause)
                 }
             };
             // Fails only if the script was closed, and the jobs with it.
@@ -317,7 +379,7 @@ impl Desk {
                     open.failures.insert((key.plugin, key.row), error);
                 }
             });
-            desk.changed.lock().unwrap_or_else(PoisonError::into_inner)();
+            desk.changed(None);
         });
     }
 

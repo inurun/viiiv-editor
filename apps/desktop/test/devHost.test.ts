@@ -1,7 +1,8 @@
+import type { Panel } from "@viiiv/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { build } from "vite";
 
-import { ipc, type Panel } from "../src/ipc";
+import { ipc } from "../src/ipc";
 
 const tauri = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri, Channel: vi.fn() }));
@@ -19,15 +20,15 @@ test("the development Host edits, searches, undoes and redoes outside Tauri", as
   const last = await ipc.insertRow(null, "line", "c");
   await ipc.insertRow(first, "line", "b");
   const writer = ipc.writer();
-  await writer.setText(last, "d");
-  await writer.act(last, "viiiv.plain-speaker", "話者 A");
+  await writer.setText(last, "d", 0);
+  await writer.act(last, "viiiv.plain-speaker", "話者 A", 0);
   expect(await speaker(last)).toBe("話者 A");
-  await writer.act(last, "viiiv.plain-speaker", "clear");
-  await ipc.deleteRow(first);
+  await writer.act(last, "viiiv.plain-speaker", "clear", 0);
+  await ipc.deleteRow(first, 0);
   await ipc.flush();
   expect(await texts()).toEqual(["b", "d"]);
   expect(await ipc.search("d")).toEqual([{ index: 1, id: last, text: "d" }]);
-  await expect(ipc.deleteRow(first)).rejects.toBe(`row ${first} does not exist`);
+  await expect(ipc.deleteRow(first, 0)).rejects.toBe(`row ${first} does not exist`);
 
   for (let step = 0; step < 7; step++) await ipc.undo();
   expect(await texts()).toEqual([]);
@@ -57,29 +58,29 @@ test("the development Host runs a voice plugin only while it is approved", async
   const row = await ipc.insertRow(null, "line", "あい");
   const { act, setSlot } = ipc.writer();
   await ipc.enablePlugin(id, true);
-  await expect(act(row, id, "speakers")).rejects.toBe("capability not approved");
+  await expect(act(row, id, "speakers", 0)).rejects.toBe("capability not approved");
   const pending = (await ipc.plugins()).find((plugin) => plugin.id === id)!.pending;
   await ipc.approvePlugin(id, pending);
   await expect(ipc.setOrigin(id, "engine", "https://a")).rejects.toContain("http://");
 
-  await settle(() => act(row, id, "speakers"));
-  await settle(() => setSlot(row, id, "style", "1"));
-  await setSlot(row, id, "pitch", [3, 6]);
+  await settle(() => act(row, id, "speakers", 0));
+  await settle(() => setSlot(row, id, "style", "1", 0));
+  await setSlot(row, id, "pitch", [3, 6], 0);
   expect(nodeOf(await ipc.panel(row), id, "canvas")).toMatchObject({ values: [3, 6] });
   expect(nodeOf(await ipc.panel(row), id, "audio")).toMatchObject({ isReady: false });
-  await settle(() => act(row, id, "synthesize"));
+  await settle(() => act(row, id, "synthesize", 0));
   const audio = nodeOf(await ipc.panel(row), id, "audio");
   if (audio?.kind !== "audio") throw new Error("no audio");
   expect(audio.isReady).toBe(true);
   expect((await ipc.artifact(id, audio.artifact)).byteLength).toBeGreaterThan(44);
   await ipc.revokePlugin(id);
-  await expect(act(row, id, "speakers")).rejects.toBe("capability not approved");
+  await expect(act(row, id, "speakers", 0)).rejects.toBe("capability not approved");
 });
 
 test("demo:N opens N rows and reopening keeps them but drops the history", async () => {
   await ipc.openScript("demo:50000");
   expect((await ipc.window(49_999, 100)).rows).toMatchObject([{ id: 50_000 }]);
-  await ipc.deleteRow(1);
+  await ipc.deleteRow(1, 0);
   await ipc.openScript("");
   await ipc.openScript("demo:50000");
   await ipc.undo();

@@ -1,4 +1,4 @@
-import { useSlot } from "@viiiv/client";
+import { useAudio, useSlot } from "@viiiv/client";
 import {
   barAt,
   paint,
@@ -89,26 +89,10 @@ function AudioButton({
   act: (action: string) => void;
   play: (artifact: string) => void;
 }) {
-  const awaited = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!node.isReady || awaited.current !== node.artifact) return;
-    awaited.current = null;
-    play(node.artifact);
-  }, [node.artifact, node.isReady, play]);
-
-  function press() {
-    if (node.isReady) {
-      play(node.artifact);
-      return;
-    }
-    awaited.current = node.artifact;
-    act(node.action);
-  }
-
+  const { label, press } = useAudio(node, act, play);
   return (
     <button onClick={press} type="button">
-      {node.isReady ? node.label : `作って${node.label}`}
+      {label}
     </button>
   );
 }

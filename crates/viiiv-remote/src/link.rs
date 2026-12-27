@@ -1,0 +1,404 @@
+use std::collections::HashMap;
+use std::io;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{Instant, interval, sleep, timeout};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Error, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
+
+use crate::channel::{Assembly, Channel, Greeting, Refused, accept};
+use crate::guest::Outlet;
+use crate::remote::Remote;
+use crate::store::{DeviceKey, Secret};
+use crate::wire::{FromDevice, Hello};
+
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+const HELLO_LIMIT: Duration = Duration::from_secs(10);
+const PING_INTERVAL: Duration = Duration::from_secs(20);
+/// The relay answers every ping, so a longer silence means that the connection is gone.
+const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+const SWEEP_INTERVAL: Duration = Duration::from_secs(5);
+const MIN_RETRY: Duration = Duration::from_millis(500);
+const MAX_RETRY: Duration = Duration::from_secs(15);
+const MAX_FRAME_BYTES: usize = 128 << 10;
+const MAX_WAITING_FRAMES: usize = 64;
+
+/// The first byte of every frame between the Host and the relay. The number of the connection follows.
+const DATA: u8 = 0;
+const OPENED: u8 = 1;
+const CLOSED: u8 = 2;
+const HEADER_BYTES: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", content = "reason", rename_all = "camelCase")]
+pub enum Link {
+    Off,
+    Connecting,
+    Online,
+    Failed(String),
+}
+
+pub(crate) fn parse(relay: &str) -> Result<String, String> {
+    let relay = relay.trim().trim_end_matches('/');
+    let invalid = || format!("not of the form wss://<host>: {relay:?}");
+    let request = relay.into_client_request().map_err(|_| invalid())?;
+    let uri = request.uri();
+    let is_plain = uri.path() == "/" && uri.query().is_none() && !relay.contains(['@', '#']);
+    if !matches!(uri.scheme_str(), Some("ws" | "wss")) || !is_plain {
+        return Err(invalid());
+    }
+    Ok(relay.to_owned())
+}
+
+fn frame(kind: u8, connection: u32, payload: &[u8]) -> Message {
+    let mut frame = Vec::with_capacity(HEADER_BYTES + payload.len());
+    frame.push(kind);
+    frame.extend_from_slice(&connection.to_be_bytes());
+    frame.extend_from_slice(payload);
+    Message::Binary(frame.into())
+}
+
+/// Leads the frames of one connection to the relay.
+pub(crate) struct Frames {
+    connection: u32,
+    queue: mpsc::Sender<Message>,
+}
+
+impl Frames {
+    /// Waits while too many frames wait for the relay. Returns whether the connection is still there.
+    pub(crate) fn send(&self, payload: &[u8]) -> bool {
+        let frame = frame(DATA, self.connection, payload);
+        self.queue.blocking_send(frame).is_ok()
+    }
+}
+
+/// Runs until the last `Arc` of the remote is dropped.
+pub(crate) fn start(
+    remote: Weak<Remote>,
+    mut relays: watch::Receiver<Option<String>>,
+    mut dismissals: mpsc::UnboundedReceiver<DeviceKey>,
+) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    std::thread::spawn(move || {
+        runtime.block_on(async {
+            let mut retry = MIN_RETRY;
+            loop {
+                let relay = relays.borrow_and_update().clone();
+                let Some(current) = remote.upgrade() else {
+                    return;
+                };
+                let Some(relay) = relay else {
+                    current.set_link(Link::Off);
+                    drop(current);
+                    if relays.changed().await.is_err() {
+                        return;
+                    }
+                    continue;
+                };
+                current.set_link(Link::Connecting);
+                let session = Session {
+                    remote: remote.clone(),
+                    peers: HashMap::new(),
+                };
+                let room = current.room();
+                drop(current);
+                tokio::select! {
+                    changed = relays.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        retry = MIN_RETRY;
+                        continue;
+                    }
+                    (was_online, error) = session.run(&relay, room, &mut dismissals) => {
+                        if was_online {
+                            retry = MIN_RETRY;
+                        }
+                        let Some(current) = remote.upgrade() else {
+                            return;
+                        };
+                        current.set_link(Link::Failed(error));
+                    }
+                }
+                tokio::select! {
+                    changed = relays.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                    }
+                    () = sleep(retry) => retry = MAX_RETRY.min(retry * 2),
+                }
+            }
+        });
+    });
+    Ok(())
+}
+
+/// What is known about one connection that the relay opened for a device.
+enum Peer {
+    Unknown {
+        since: Instant,
+    },
+    /// Proves with its first message that it is there, and is not only a copy of a greeting.
+    Greeted {
+        since: Instant,
+        secured: Secured,
+        offered: Option<Secret>,
+    },
+    Welcome(Secured),
+}
+
+struct Secured {
+    device: DeviceKey,
+    channel: Arc<Channel>,
+    assembly: Assembly,
+}
+
+/// One connection to the relay.
+struct Session {
+    remote: Weak<Remote>,
+    peers: HashMap<u32, Peer>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        for connection in self.peers.keys().copied().collect::<Vec<_>>() {
+            self.part(connection);
+        }
+    }
+}
+
+impl Session {
+    /// Runs until the connection ends. Returns whether there was one, and why it ended.
+    async fn run(
+        mut self,
+        relay: &str,
+        room: (String, String),
+        dismissals: &mut mpsc::UnboundedReceiver<DeviceKey>,
+    ) -> (bool, String) {
+        let mut socket = match timeout(CONNECT_LIMIT, connect(relay, room)).await {
+            Ok(Ok(socket)) => socket,
+            Ok(Err(error)) => return (false, error.to_string()),
+            Err(_) => return (false, "the relay does not answer".to_owned()),
+        };
+        let Some(remote) = self.remote.upgrade() else {
+            return (true, String::new());
+        };
+        remote.set_link(Link::Online);
+        drop(remote);
+
+        let (queue, mut waiting) = mpsc::channel(MAX_WAITING_FRAMES);
+        let mut ping = interval(PING_INTERVAL);
+        let mut sweep = interval(SWEEP_INTERVAL);
+        let mut heard = Instant::now();
+        loop {
+            let outgoing = tokio::select! {
+                message = socket.next() => {
+                    heard = Instant::now();
+                    match message {
+                        Some(Ok(Message::Binary(frame))) => self.receive(&frame, &queue),
+                        Some(Ok(Message::Close(reason))) => {
+                            let reason = reason.map(|reason| reason.reason.to_string());
+                            return (true, reason.unwrap_or_default());
+                        }
+                        Some(Ok(_)) => Vec::new(),
+                        Some(Err(error)) => return (true, error.to_string()),
+                        None => return (true, "the relay closed the connection".to_owned()),
+                    }
+                }
+                Some(frame) = waiting.recv() => vec![frame],
+                Some(device) = dismissals.recv() => self.close_all(|peer| peer.is(&device)),
+                _ = ping.tick() => vec![Message::text("ping")],
+                _ = sweep.tick() => {
+                    if heard.elapsed() > SILENCE_LIMIT {
+                        return (true, "the relay does not answer".to_owned());
+                    }
+                    self.close_all(Peer::is_late)
+                }
+            };
+            for frame in outgoing {
+                match timeout(SILENCE_LIMIT, socket.send(frame)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => return (true, error.to_string()),
+                    Err(_) => return (true, "the relay does not answer".to_owned()),
+                }
+            }
+        }
+    }
+
+    /// Returns the answer to the relay.
+    fn receive(&mut self, frame: &[u8], queue: &mpsc::Sender<Message>) -> Vec<Message> {
+        let Some((header, payload)) = frame.split_at_checked(HEADER_BYTES) else {
+            return Vec::new();
+        };
+        let connection = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+        match header[0] {
+            OPENED => {
+                self.part(connection);
+                let since = Instant::now();
+                self.peers.insert(connection, Peer::Unknown { since });
+                Vec::new()
+            }
+            CLOSED => {
+                self.part(connection);
+                Vec::new()
+            }
+            DATA => {
+                let Some(peer) = self.peers.remove(&connection) else {
+                    return Vec::new();
+                };
+                let answer = self.advance(connection, peer, payload, queue);
+                answer.unwrap_or_else(|Refused| vec![self::frame(CLOSED, connection, &[])])
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Puts the peer back only if it did nothing wrong.
+    fn advance(
+        &mut self,
+        connection: u32,
+        peer: Peer,
+        payload: &[u8],
+        queue: &mpsc::Sender<Message>,
+    ) -> Result<Vec<Message>, Refused> {
+        let remote = self.remote.upgrade().ok_or(Refused)?;
+        let mut answer = Vec::new();
+        let peer = match peer {
+            Peer::Unknown { since } => {
+                let (offered, message) = match Greeting::parse(payload)? {
+                    Greeting::Pairing(message) => (Some(remote.offered().ok_or(Refused)?), message),
+                    Greeting::Connection(message) => (None, message),
+                };
+                let accepted = accept(&remote.keys(), offered.as_ref(), message)?;
+                if offered.is_none() && !remote.is_paired(&accepted.device) {
+                    return Err(Refused);
+                }
+                answer.push(frame(DATA, connection, &accepted.reply));
+                let secured = Secured {
+                    device: accepted.device,
+                    channel: Arc::new(accepted.channel),
+                    assembly: Assembly::default(),
+                };
+                Peer::Greeted {
+                    since,
+                    secured,
+                    offered,
+                }
+            }
+            Peer::Greeted {
+                since,
+                mut secured,
+                offered,
+            } => match secured.read::<Hello>(payload)? {
+                None => Peer::Greeted {
+                    since,
+                    secured,
+                    offered,
+                },
+                Some(hello) => {
+                    let outlet = Outlet {
+                        channel: secured.channel.clone(),
+                        frames: Frames {
+                            connection,
+                            queue: queue.clone(),
+                        },
+                        turn: Mutex::default(),
+                    };
+                    let device = secured.device;
+                    let number = connection.into();
+                    if !remote.welcome(number, device, offered.as_ref(), &hello.name, outlet) {
+                        return Err(Refused);
+                    }
+                    answer = self.close_all(|peer| peer.is(&device));
+                    Peer::Welcome(secured)
+                }
+            },
+            Peer::Welcome(mut secured) => {
+                let message = secured.read::<FromDevice>(payload);
+                if message.is_err() {
+                    remote.part(connection.into(), &secured.device);
+                }
+                if let Some(message) = message? {
+                    remote.with_guest(connection.into(), &secured.device, |guest| {
+                        guest.receive(message);
+                    });
+                }
+                Peer::Welcome(secured)
+            }
+        };
+        self.peers.insert(connection, peer);
+        Ok(answer)
+    }
+
+    fn close_all(&mut self, is_unwanted: impl Fn(&Peer) -> bool) -> Vec<Message> {
+        let unwanted = self.peers.iter().filter(|(_, peer)| is_unwanted(peer));
+        let unwanted: Vec<_> = unwanted.map(|(connection, _)| *connection).collect();
+        let close = |connection| {
+            self.part(connection);
+            frame(CLOSED, connection, &[])
+        };
+        unwanted.into_iter().map(close).collect()
+    }
+
+    fn part(&mut self, connection: u32) {
+        if let Some(Peer::Welcome(secured)) = self.peers.remove(&connection)
+            && let Some(remote) = self.remote.upgrade()
+        {
+            remote.part(connection.into(), &secured.device);
+        }
+    }
+}
+
+impl Peer {
+    fn is(&self, device: &DeviceKey) -> bool {
+        match self {
+            Self::Unknown { .. } => false,
+            Self::Greeted { secured, .. } | Self::Welcome(secured) => secured.device == *device,
+        }
+    }
+
+    fn is_late(&self) -> bool {
+        match self {
+            Self::Unknown { since } | Self::Greeted { since, .. } => since.elapsed() > HELLO_LIMIT,
+            Self::Welcome(_) => false,
+        }
+    }
+}
+
+impl Secured {
+    fn read<T: DeserializeOwned>(&mut self, frame: &[u8]) -> Result<Option<T>, Refused> {
+        let fragment = self.channel.open(frame)?;
+        let message = self.assembly.add(&fragment)?;
+        let parse = |message: Vec<u8>| serde_json::from_slice(&message).map_err(|_| Refused);
+        message.map(parse).transpose()
+    }
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn connect(relay: &str, (room, secret): (String, String)) -> Result<Socket, Error> {
+    let mut request = format!("{relay}/host/{room}").into_client_request()?;
+    let secret = HeaderValue::from_str(&format!("Bearer {secret}"))?;
+    request.headers_mut().insert(AUTHORIZATION, secret);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME_BYTES))
+        .max_frame_size(Some(MAX_FRAME_BYTES));
+    let (socket, _) = connect_async_with_config(request, Some(config), true).await?;
+    Ok(socket)
+}
+
+#[cfg(test)]
+mod tests;

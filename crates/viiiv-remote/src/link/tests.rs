@@ -1,0 +1,404 @@
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use viiiv_core::{ClientId, Kind, RowId};
+use viiiv_host::Desk;
+
+use super::*;
+use crate::channel::tests::{Greeter, greet};
+use crate::channel::{Content, fragments};
+use crate::store::KeyPair;
+
+const WAIT: Duration = Duration::from_secs(20);
+
+struct Host {
+    dir: TempDir,
+    desk: Arc<Desk>,
+    remote: Arc<Remote>,
+    session: Session,
+    queue: mpsc::Sender<Message>,
+    waiting: mpsc::Receiver<Message>,
+    connections: u32,
+}
+
+/// The app side of one connection.
+struct Phone {
+    connection: u32,
+    channel: Channel,
+}
+
+fn desktop() -> ClientId {
+    "desktop".to_owned().into()
+}
+
+fn text_of(at: usize) -> String {
+    format!("secret line {at}")
+}
+
+impl Host {
+    fn start(rows: usize) -> Self {
+        Self::open(tempfile::tempdir().unwrap(), rows)
+    }
+
+    fn open(dir: TempDir, rows: usize) -> Self {
+        let desk = Arc::new(Desk::new(dir.path().to_owned()));
+        desk.open(&desktop(), "").unwrap();
+        for at in 0..rows {
+            let text = text_of(at);
+            desk.edit(&desktop(), |session| {
+                session.insert(&desktop(), None, Kind::Line, &text)
+            })
+            .unwrap();
+        }
+        let remote = Remote::start(desk.clone(), dir.path()).unwrap();
+        let (queue, waiting) = mpsc::channel(MAX_WAITING_FRAMES);
+        Self {
+            session: Session {
+                remote: Arc::downgrade(&remote),
+                peers: HashMap::new(),
+            },
+            dir,
+            desk,
+            remote,
+            queue,
+            waiting,
+            connections: 0,
+        }
+    }
+
+    fn restart(self) -> Self {
+        let Self {
+            dir,
+            desk,
+            remote,
+            session,
+            ..
+        } = self;
+        drop((session, remote, desk));
+        // Guests finish what they have accepted before they let go of the script.
+        let deadline = std::time::Instant::now() + WAIT;
+        while viiiv_core::Script::open(
+            &dir.path().join("scripts/default"),
+            viiiv_core::Durability::PowerLoss,
+        )
+        .is_err()
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Self::open(dir, 0)
+    }
+
+    fn code(&self) -> Secret {
+        // Nothing connects, because nothing listens there.
+        self.remote
+            .set_relay(Some("ws://127.0.0.1:1".to_owned()))
+            .unwrap();
+        self.remote.offer().unwrap();
+        self.remote.offered().unwrap()
+    }
+
+    fn send(&mut self, connection: u32, kind: u8, payload: &[u8]) -> Vec<Vec<u8>> {
+        let header = [&[kind][..], &connection.to_be_bytes()].concat();
+        let answer = self
+            .session
+            .receive(&[&header, payload].concat(), &self.queue);
+        let answer = answer.into_iter().map(|message| match message {
+            Message::Binary(frame) => frame.to_vec(),
+            _ => unreachable!(),
+        });
+        answer.collect()
+    }
+
+    fn greet(
+        &mut self,
+        device: &KeyPair,
+        code: Option<&Secret>,
+    ) -> Option<(u32, Greeter, Vec<u8>)> {
+        let greeter = greet(device, &self.remote.keys().public, code);
+        let kind = if code.is_some() { 1 } else { 2 };
+        self.connections += 1;
+        let connection = self.connections;
+        self.send(connection, OPENED, &[]);
+        let answer = self.send(connection, DATA, &[&[kind][..], &greeter.message].concat());
+        assert_eq!(answer.len(), 1);
+        let reply = answer[0][HEADER_BYTES..].to_vec();
+        (answer[0][0] == DATA).then_some((connection, greeter, reply))
+    }
+
+    fn connect(&mut self, device: &KeyPair, code: Option<&Secret>) -> Option<Phone> {
+        let (connection, greeter, reply) = self.greet(device, code)?;
+        let phone = Phone {
+            connection,
+            channel: greeter.finish(&reply).ok()?,
+        };
+        let answer = self.tell(&phone, &json!({ "name": "phone" }));
+        let is_refused = answer
+            .iter()
+            .any(|frame| frame[0] == CLOSED && frame[1..HEADER_BYTES] == connection.to_be_bytes());
+        (!is_refused).then_some(phone)
+    }
+
+    fn tell(&mut self, phone: &Phone, message: &Value) -> Vec<Vec<u8>> {
+        let message = serde_json::to_vec(message).unwrap();
+        let mut answer = Vec::new();
+        for fragment in fragments(Content::Json, &message) {
+            let sealed = phone.channel.seal(&fragment).unwrap();
+            answer.extend(self.send(phone.connection, DATA, &sealed));
+        }
+        answer
+    }
+
+    /// The next message for the phone, and the size of its frames.
+    fn hear(&mut self, phone: &Phone) -> (Value, usize) {
+        let mut assembly = Assembly::default();
+        let mut bytes = 0;
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            let Ok(Message::Binary(frame)) = self.waiting.try_recv() else {
+                assert!(std::time::Instant::now() < deadline, "no message");
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            if frame[1..HEADER_BYTES] != phone.connection.to_be_bytes() {
+                continue;
+            }
+            bytes += frame.len();
+            assert!(!String::from_utf8_lossy(&frame).contains("secret line"));
+            let fragment = phone.channel.open(&frame[HEADER_BYTES..]).unwrap();
+            if let Some(message) = assembly.add(&fragment).unwrap() {
+                return (serde_json::from_slice(&message).unwrap(), bytes);
+            }
+        }
+    }
+
+    fn hear_a(&mut self, phone: &Phone, kind: &str) -> Value {
+        loop {
+            let (message, _) = self.hear(phone);
+            if message["type"] == kind {
+                return message;
+            }
+        }
+    }
+
+    fn show(&mut self, phone: &Phone, row: Option<u64>) -> Value {
+        let show = json!({ "type": "show", "start": 0, "count": 100, "row": row });
+        self.tell(phone, &show);
+        self.hear_a(phone, "rows")
+    }
+
+    fn text(&self, row: u64) -> String {
+        let row = self.desk.with(|session| session.row(RowId(row)));
+        row.unwrap().unwrap().text.into()
+    }
+
+    fn device_count(&self) -> usize {
+        self.remote.view().devices.len()
+    }
+}
+
+fn request(rows: &Value, seq: u64, action: &Value) -> Value {
+    json!({
+        "type": "request",
+        "script": rows["script"],
+        "client": "client",
+        "seq": seq,
+        "settled": 0,
+        "base": rows["ver"],
+        "action": action,
+    })
+}
+
+fn set_text(rows: &Value, seq: u64, row: u64, text: &str) -> Value {
+    let action = json!({ "type": "setText", "row": row, "text": text });
+    request(rows, seq, &action)
+}
+
+fn assign(rows: &Value, seq: u64, row: u64) -> Value {
+    let plugin = "viiiv.plain-speaker";
+    let action = json!({ "type": "act", "plugin": plugin, "row": row, "action": "assign:x" });
+    request(rows, seq, &action)
+}
+
+#[test]
+fn only_the_address_of_a_relay_is_accepted() {
+    for (relay, parsed) in [
+        ("wss://relay.example.com", "wss://relay.example.com"),
+        (" ws://localhost:8787/ ", "ws://localhost:8787"),
+    ] {
+        assert_eq!(parse(relay).unwrap(), parsed);
+    }
+    for relay in [
+        "",
+        "relay.example.com",
+        "https://relay.example.com",
+        "wss://relay.example.com/a",
+        "wss://relay.example.com?a",
+        "wss://name@relay.example.com",
+    ] {
+        assert!(parse(relay).is_err(), "{relay}");
+    }
+}
+
+#[test]
+fn a_code_pairs_one_device_which_stays_paired_until_it_is_revoked() {
+    let mut host = Host::start(1);
+    let (device, other) = (KeyPair::random().unwrap(), KeyPair::random().unwrap());
+    assert!(host.connect(&device, None).is_none(), "not paired yet");
+    let code = host.code();
+    assert!(host.connect(&device, Some(&code)).is_some());
+    assert_eq!(host.device_count(), 1);
+    assert!(host.remote.view().devices[0].is_connected);
+    assert_eq!(host.remote.view().offer, None);
+
+    assert!(host.connect(&other, Some(&code)).is_none(), "used");
+    let retried = host.connect(&device, Some(&code));
+    assert!(
+        retried.is_some(),
+        "the device may have missed the first answer"
+    );
+    assert_eq!(host.device_count(), 1);
+
+    let mut host = host.restart();
+    assert!(host.connect(&device, Some(&code)).is_none(), "forgotten");
+    let phone = host.connect(&device, None).unwrap();
+    let id = host.remote.view().devices[0].id.clone();
+    host.remote.revoke(&id).unwrap();
+    assert_eq!(host.device_count(), 0);
+    let rows = json!({ "script": "", "ver": 9 });
+    host.tell(&phone, &set_text(&rows, 1, 1, "revoked"));
+    assert!(host.connect(&device, None).is_none());
+    assert!(host.connect(&device, Some(&code)).is_none());
+    assert_eq!(host.text(1), text_of(0));
+}
+
+#[test]
+fn a_copied_greeting_or_frame_changes_nothing() {
+    let mut host = Host::start(1);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let greeter = greet(&device, &host.remote.keys().public, Some(&code));
+    let greeting = [&[1][..], &greeter.message].concat();
+    host.send(1, OPENED, &[]);
+    assert_eq!(host.send(1, DATA, &greeting)[0][0], DATA);
+    let answer = host.send(1, DATA, &greeting);
+    assert_eq!(answer[0][0], CLOSED);
+    assert_eq!(host.device_count(), 0);
+
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let rows = host.show(&phone, None);
+    let message = serde_json::to_vec(&set_text(&rows, 1, 1, "once")).unwrap();
+    let fragment = fragments(Content::Json, &message).next().unwrap();
+    let sealed = phone.channel.seal(&fragment).unwrap();
+    assert!(host.send(phone.connection, DATA, &sealed).is_empty());
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    let answer = host.send(phone.connection, DATA, &sealed);
+    assert_eq!(answer[0][0], CLOSED);
+    assert!(!host.remote.view().devices[0].is_connected);
+    assert_eq!(host.text(1), "once");
+}
+
+#[test]
+fn requests_sent_again_after_a_reconnection_or_restart_apply_once() {
+    let mut host = Host::start(1);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let rows = host.show(&phone, Some(1));
+    let insert = json!({ "type": "insert", "after": 1, "kind": "line", "text": "new" });
+    let requests = [
+        request(&rows, 1, &insert),
+        assign(&rows, 2, 1),
+        set_text(&rows, 3, 1, "after"),
+    ];
+    let mut errors = Vec::new();
+    for attempt in 0..3 {
+        if attempt == 2 {
+            host = host.restart();
+        }
+        let phone = host.connect(&device, None).unwrap();
+        assert_eq!(host.show(&phone, Some(1))["script"], rows["script"]);
+        for request in &requests {
+            host.tell(&phone, request);
+        }
+        let mut replies: Vec<_> = (0..3).map(|_| host.hear_a(&phone, "reply")).collect();
+        replies.sort_by_key(|reply| reply["seq"].as_u64());
+        errors.push(
+            replies
+                .iter()
+                .map(|r| r["error"].clone())
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(errors[0], errors[1]);
+    assert_eq!(errors[2][0], Value::Null);
+    assert_eq!(errors[2][2], Value::Null);
+    let window = host.desk.with(|session| session.window(0, 10)).unwrap();
+    let texts: Vec<_> = window.rows.iter().map(|row| &*row.text).collect();
+    assert_eq!(texts, ["after", "new"]);
+}
+
+#[test]
+fn an_edit_that_would_hide_a_newer_one_is_refused() {
+    let mut host = Host::start(2);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let rows = host.show(&phone, None);
+    let edit = |session: &mut viiiv_host::Session| {
+        session.set_text(&desktop(), RowId(1), "desktop", u64::MAX)
+    };
+    host.desk.edit(&desktop(), edit).unwrap();
+    let update = host.hear_a(&phone, "rows");
+    assert_eq!(update["ids"], Value::Null);
+    assert_eq!(update["rows"].as_array().unwrap().len(), 1);
+
+    host.tell(&phone, &set_text(&rows, 1, 1, "phone"));
+    assert!(host.hear_a(&phone, "reply")["error"].is_string());
+    host.tell(&phone, &set_text(&update, 2, 1, "phone"));
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    let author = desktop();
+    let stale = |session: &mut viiiv_host::Session| {
+        session.set_text(&author, RowId(1), "stale", rows["ver"].as_u64().unwrap())
+    };
+    assert!(host.desk.edit(&author, stale).is_err());
+
+    let undo = json!({ "type": "undo" });
+    host.tell(&phone, &request(&rows, 3, &undo));
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    assert_eq!(host.text(1), "desktop");
+    host.tell(&phone, &request(&rows, 4, &undo));
+    assert!(host.hear_a(&phone, "reply")["error"].is_string());
+}
+
+#[test]
+fn a_request_for_another_script_is_refused() {
+    let mut host = Host::start(1);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let rows = host.show(&phone, None);
+    let other = host.dir.path().join("other");
+    host.desk.open(&desktop(), other.to_str().unwrap()).unwrap();
+    let opened = host.hear_a(&phone, "rows");
+    assert_ne!(opened["script"], rows["script"]);
+    assert_eq!(opened["ids"], json!([]));
+    host.tell(&phone, &set_text(&rows, 1, 1, "wrong script"));
+    assert!(host.hear_a(&phone, "reply")["error"].is_string());
+}
+
+#[test]
+fn the_traffic_of_an_edit_does_not_grow_with_the_script() {
+    let traffic = |rows| {
+        let mut host = Host::start(rows);
+        let device = KeyPair::random().unwrap();
+        let code = host.code();
+        let phone = host.connect(&device, Some(&code)).unwrap();
+        let shown = host.show(&phone, None);
+        assert_eq!(shown["total"], rows);
+        host.tell(&phone, &set_text(&shown, 1, 1, "edited"));
+        let (message, bytes) = host.hear(&phone);
+        assert_eq!(message["type"], "rows");
+        bytes
+    };
+    assert_eq!(traffic(200), traffic(900));
+}

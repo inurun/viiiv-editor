@@ -1,13 +1,20 @@
-import { useIsSelected, useRow, useSlot, useView, type Rows, type Selection } from "@viiiv/client";
-import { visibleRange, type Slots } from "@viiiv/ui-tree";
+import {
+  textSlot,
+  useIsSelected,
+  useRow,
+  useSlot,
+  useView,
+  type Row,
+  type Rows,
+  type Selection,
+} from "@viiiv/client";
+import { rangeAround, visibleRange, type Slots } from "@viiiv/ui-tree";
 import { memo, useEffect, useRef, type RefObject } from "react";
 
-import type { Row } from "./ipc";
 import type { Session } from "./session";
 
 export const ROW_HEIGHT = 32;
-const BUFFER = 50;
-const MARGIN = 10;
+const LOADED = { buffer: 50, margin: 10 };
 
 export function RowList({
   session,
@@ -24,12 +31,8 @@ export function RowList({
     const list = element.current;
     if (!list) return;
     const visible = visibleRange(list.scrollTop, list.clientHeight, ROW_HEIGHT, view.total);
-    const { start, count } = range.current;
-    const isBuffered =
-      (start === 0 || visible.start >= start + MARGIN) &&
-      (start + count >= view.total || visible.end <= start + count - MARGIN);
-    if (isBuffered) return;
-    show(Math.max(0, visible.start - BUFFER), visible.end - visible.start + 2 * BUFFER);
+    const next = rangeAround(visible, range.current, view.total, LOADED);
+    if (next) show(next.start, next.count);
   }
 
   return (
@@ -72,7 +75,7 @@ const Line = memo(function Line({
   selection: Selection;
   select: (id: number) => void;
 }) {
-  const key = `text:${id}`;
+  const key = textSlot(id);
   const row = useRow(rows, id);
   const slot = useSlot(slots, key);
   const isSelected = useIsSelected(selection, id);

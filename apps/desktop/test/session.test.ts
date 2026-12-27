@@ -19,7 +19,7 @@ vi.mock("../src/ipc", () => ({
 
 vi.stubGlobal("requestAnimationFrame", () => 0);
 
-const panel = (id: number) => ({ row: { id, kind: "line", text: "" }, plugins: [] });
+const panel = (id: number) => ({ ver: 0, row: { id, kind: "line", text: "" }, plugins: [] });
 
 test("a failed load does not stop the panel of the row selected meanwhile", async () => {
   const report = vi.fn();

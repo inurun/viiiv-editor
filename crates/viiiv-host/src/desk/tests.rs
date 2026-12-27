@@ -95,6 +95,10 @@ fn answer(mut stream: &TcpStream, requests: &Mutex<Vec<String>>, gate: &Mutex<()
     stream.write_all(&body).unwrap();
 }
 
+fn author() -> ClientId {
+    "desktop".to_owned().into()
+}
+
 struct Client {
     desk: Arc<Desk>,
     changes: Receiver<()>,
@@ -106,8 +110,12 @@ impl Client {
     fn start(dir: &Path, script: &str) -> Self {
         let desk = Arc::new(Desk::new(dir.to_owned()));
         let (sender, changes): (Sender<()>, _) = mpsc::channel();
-        desk.watch(move || sender.send(()).unwrap_or_default());
-        desk.open(script).unwrap();
+        desk.watch("test", move |by| {
+            if by.is_none() {
+                sender.send(()).unwrap_or_default();
+            }
+        });
+        desk.open(&author(), script).unwrap();
         Self {
             desk,
             changes,
@@ -125,12 +133,12 @@ impl Client {
     }
 
     fn insert(&self, text: &str) -> RowId {
-        let insert = |session: &mut Session| session.insert(None, Kind::Line, text);
+        let insert = |session: &mut Session| session.insert(&author(), None, Kind::Line, text);
         self.desk.with(insert).unwrap().unwrap()
     }
 
     fn set_text(&self, row: RowId, text: &str) {
-        let set = |session: &mut Session| session.set_text(row, text);
+        let set = |session: &mut Session| session.set_text(&author(), row, text, Ver::MAX);
         self.desk.with(set).unwrap().unwrap();
     }
 
@@ -158,14 +166,18 @@ impl Client {
 
     fn press(&self, row: RowId, action: &str) -> Reported<()> {
         let action = action.to_owned();
-        self.desk
-            .send(&self.voicevox, row, Event::Action { row, action })
+        self.send(row, Event::Action { row, action })
     }
 
     fn set(&self, row: RowId, slot: &str, value: SlotValue) -> Reported<()> {
         let slot = slot.to_owned();
         let event = Event::SlotChanged { row, slot, value };
-        self.desk.send(&self.voicevox, row, event)
+        self.send(row, event)
+    }
+
+    fn send(&self, row: RowId, event: Event) -> Reported<()> {
+        self.desk
+            .send(&author(), Ver::MAX, &self.voicevox, row, event)
     }
 
     fn choose_style(&self, row: RowId, style: &str) {
@@ -199,7 +211,7 @@ impl Client {
         let sound = self
             .desk
             .artifact(&self.voicevox, artifact.as_str().unwrap());
-        sound.unwrap()
+        fs::read(sound.unwrap()).unwrap()
     }
 }
 
@@ -226,10 +238,13 @@ fn a_line_becomes_sound_and_everything_survives_a_restart() {
     let edited = SlotValue::Numbers(vec![6.0, 3.0]);
     client.set(row, "pitch", edited).unwrap();
     for (replay, pitch) in [
-        (Session::undo as fn(&mut Session) -> _, 5.0),
+        (Session::undo as fn(&mut Session, &ClientId) -> _, 5.0),
         (Session::redo, 6.0),
     ] {
-        let replayed: viiiv_core::Result<()> = client.desk.with(replay).unwrap();
+        let replayed: viiiv_core::Result<()> = client
+            .desk
+            .with(|session| replay(session, &author()))
+            .unwrap();
         replayed.unwrap();
         let values = &client.node(row, "canvas")["values"];
         assert_eq!(*values, json!([pitch, 3.0]));
@@ -354,7 +369,7 @@ fn a_result_never_reaches_a_row_that_changed_meanwhile() {
 
     let gate = engine.gate.lock().unwrap();
     client.press(row, "read").unwrap();
-    let delete = |session: &mut Session| session.delete(row);
+    let delete = |session: &mut Session| session.delete(&author(), row, Ver::MAX);
     client.desk.with(delete).unwrap().unwrap();
     drop(gate);
     client.changes.recv_timeout(WAIT).unwrap();
@@ -370,7 +385,10 @@ fn a_result_never_reaches_another_script_or_a_disabled_plugin() {
 
     let gate = engine.gate.lock().unwrap();
     client.choose_style(row, "3");
-    client.desk.open(other.to_str().unwrap()).unwrap();
+    client
+        .desk
+        .open(&author(), other.to_str().unwrap())
+        .unwrap();
     assert_eq!(client.insert("明日"), row);
     drop(gate);
     client.changes.recv_timeout(WAIT).unwrap();
@@ -411,8 +429,8 @@ fn a_failed_switch_keeps_the_open_script() {
     let client = Client::start(dir.path(), "");
     let file = dir.path().join("file");
     fs::write(&file, "").unwrap();
-    assert!(client.desk.open(file.to_str().unwrap()).is_err());
+    assert!(client.desk.open(&author(), file.to_str().unwrap()).is_err());
     let row = client.insert("a");
-    client.desk.open("").unwrap();
+    client.desk.open(&author(), "").unwrap();
     assert!(client.desk.panel(row).unwrap().is_some());
 }

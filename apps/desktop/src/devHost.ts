@@ -1,5 +1,7 @@
+import type { Kind, Row } from "@viiiv/client";
+
 import { panel, run as runPlugin, send, type DevRow } from "./devPlugins";
-import type { Kind, Row } from "./ipc";
+import { runRemote } from "./devRemote";
 
 const MAX_WINDOW = 1_000;
 const MAX_MATCHES = 100;
@@ -13,7 +15,7 @@ const SAMPLE: [Kind, string][] = [
 
 type Step = () => Step;
 
-type Script = { rows: DevRow[]; nextId: number; undo: Step[]; redo: Step[] };
+type Script = { ver: number; rows: DevRow[]; nextId: number; undo: Step[]; redo: Step[] };
 
 type Args = {
   dir: string;
@@ -45,7 +47,7 @@ function create(dir: string): Script {
       ? SAMPLE
       : [];
   const rows = seeds.map(([kind, text], at) => newRow(at + 1, kind, text));
-  return { rows, nextId: rows.length + 1, undo: [], redo: [] };
+  return { ver: 0, rows, nextId: rows.length + 1, undo: [], redo: [] };
 }
 
 function position({ rows }: Script, id: number) {
@@ -77,6 +79,7 @@ const replace =
   };
 
 function edit(script: Script, step: Step) {
+  script.ver++;
   script.undo.push(step());
   script.redo = [];
 }
@@ -86,9 +89,11 @@ function patch(script: Script, id: number, fields: Partial<DevRow>) {
   edit(script, replace(script, at, { ...script.rows[at]!, ...fields }));
 }
 
-function replay(from: Step[], to: Step[]) {
+function replay(script: Script, from: Step[], to: Step[]) {
   const step = from.pop();
-  if (step) to.push(step());
+  if (!step) return;
+  script.ver++;
+  to.push(step());
 }
 
 function run(command: string, args: Args): unknown {
@@ -112,11 +117,11 @@ function run(command: string, args: Args): unknown {
       const start = Math.min(args.start, rows.length);
       const end = start + Math.min(args.count, MAX_WINDOW);
       const window = rows.slice(start, end).map(({ id, kind, text }): Row => ({ id, kind, text }));
-      return { start, total: rows.length, rows: window };
+      return { ver: script.ver, start, total: rows.length, rows: window };
     }
     case "panel": {
       const row = rows.find(({ id }) => id === args.row);
-      return row ? panel(row) : null;
+      return row ? panel(row, script.ver) : null;
     }
     case "plugin_action":
     case "plugin_slot": {
@@ -144,9 +149,9 @@ function run(command: string, args: Args): unknown {
     case "set_text":
       return patch(script, args.id, { text: args.text });
     case "undo":
-      return replay(script.undo, script.redo);
+      return replay(script, script.undo, script.redo);
     case "redo":
-      return replay(script.redo, script.undo);
+      return replay(script, script.redo, script.undo);
     case "flush":
       return;
     default:
@@ -155,5 +160,5 @@ function run(command: string, args: Args): unknown {
 }
 
 export async function invoke(command: string, args?: Record<string, unknown>) {
-  return run(command, args as Args);
+  return runRemote(command, args) ?? run(command, args as Args);
 }
