@@ -33,6 +33,8 @@ const hostRow = (id: number) => ({
   speed: null,
 });
 
+vi.hoisted(() => vi.stubGlobal("__TAURI_INTERNALS__", {}));
+
 vi.mock("@tauri-apps/api/core", () => {
   return {
     async invoke(
