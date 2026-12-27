@@ -55,3 +55,43 @@ fn is_marked(row: &Row) -> bool {
 }
 
 viiiv_plugin::export!(MyPlugin);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viiiv_plugin::{Action, Ext, RowKind};
+
+    fn row(ext: Vec<Ext>) -> Row {
+        Row {
+            id: 1,
+            kind: RowKind::Line,
+            text: "こんにちは".into(),
+            ext,
+        }
+    }
+
+    #[test]
+    fn a_marked_row_is_shown_and_unmarked() {
+        let marked = row(vec![Ext {
+            namespace: NAMESPACE.into(),
+            auto: false,
+            value: "true".into(),
+        }]);
+
+        let nodes = MyPlugin::render(marked.clone(), None);
+        assert!(matches!(&nodes[1].kind, UiKind::Button(button) if button.label == "★"));
+
+        let event = Event::Action(Action {
+            row: marked,
+            action: TOGGLE.into(),
+        });
+        let requests = MyPlugin::update(event, None).unwrap();
+        assert!(matches!(
+            requests.as_slice(),
+            [Request::WriteExt(ExtWrite {
+                row: 1,
+                value: None
+            })]
+        ));
+    }
+}

@@ -294,3 +294,6 @@ fn button(action: &str, parent: &str, label: &str) -> UiNode {
 }
 
 viiiv_plugin::export!(Voicevox);
+
+#[cfg(test)]
+mod tests;

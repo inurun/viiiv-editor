@@ -124,3 +124,91 @@ fn button(action: &str, label: &str) -> UiNode {
 }
 
 viiiv_plugin::export!(PlainSpeaker);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viiiv_plugin::{Action, Ext};
+
+    fn row(kind: RowKind, ext: Option<&str>) -> Row {
+        let ext = ext.map(|value| Ext {
+            namespace: NAMESPACE.into(),
+            auto: false,
+            value: value.into(),
+        });
+        Row {
+            id: 1,
+            kind,
+            text: String::new(),
+            ext: ext.into_iter().collect(),
+        }
+    }
+
+    fn press(action: &str) -> Result<Vec<Request>, String> {
+        let event = Event::Action(Action {
+            row: row(RowKind::Line, None),
+            action: action.into(),
+        });
+        PlainSpeaker::update(event, None)
+    }
+
+    fn shown(row: Row) -> (String, Vec<String>) {
+        let mut name = String::new();
+        let mut actions = Vec::new();
+        for node in PlainSpeaker::render(row, None) {
+            match node.kind {
+                UiKind::Text(text) => name = text,
+                UiKind::Button(button) => actions.push(button.action),
+                _ => {}
+            }
+        }
+        (name, actions)
+    }
+
+    #[test]
+    fn the_assigned_speaker_is_named_and_can_be_cleared() {
+        let (name, actions) = shown(row(RowKind::Line, Some(r#"{"speaker":"a"}"#)));
+        assert_eq!(name, "話者 A");
+        assert_eq!(
+            actions,
+            ["assign:narrator", "assign:b", "assign:c", "clear"]
+        );
+    }
+
+    #[test]
+    fn a_broken_ext_counts_as_no_speaker() {
+        for ext in ["", "null", "[]", r#"{"speaker":1}"#, "{"] {
+            let (name, actions) = shown(row(RowKind::Line, Some(ext)));
+            assert_eq!(name, "話者なし", "{ext}");
+            assert_eq!(actions.len(), SPEAKERS.len(), "{ext}");
+        }
+    }
+
+    #[test]
+    fn a_section_has_no_speaker() {
+        assert_eq!(
+            PlainSpeaker::render(row(RowKind::Section, None), None).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_action_writes_or_removes_the_speaker() {
+        let requests = press("assign:b").unwrap();
+        assert!(matches!(
+            requests.as_slice(),
+            [Request::WriteExt(ExtWrite { row: 1, value: Some(value) })]
+                if value == r#"{"speaker":"b"}"#
+        ));
+        let requests = press(CLEAR).unwrap();
+        assert!(matches!(
+            requests.as_slice(),
+            [Request::WriteExt(ExtWrite {
+                row: 1,
+                value: None
+            })]
+        ));
+        assert!(press("assign:missing").is_err());
+        assert!(press("").is_err());
+    }
+}

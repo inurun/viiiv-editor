@@ -11,6 +11,7 @@
 ## 確かめる
 
 ```sh
+cargo test
 rustup target add wasm32-unknown-unknown
 cargo build --release
 viiiv plugin pack <target>/wasm32-unknown-unknown/release/my_plugin.wasm my-plugin.wasm
