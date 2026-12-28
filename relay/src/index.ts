@@ -4,10 +4,11 @@ import { Account } from "./account.ts";
 import { tokenOf, verifyWith, type AuthEnv } from "./auth.ts";
 import { KeysUnavailable } from "./keys.ts";
 import { Room, USER_HEADER, type RoomEnv } from "./room.ts";
+import { mayEnter, type VisitorEnv } from "./visitors.ts";
 
 export { Account, Room };
 
-type Env = RoomEnv & AuthEnv;
+type Env = RoomEnv & AuthEnv & VisitorEnv;
 
 const PATH = /^\/(host|client)\/([\w-]{43})$/;
 
@@ -24,10 +25,14 @@ async function isHostOf(room: string, request: Request) {
 }
 
 // Null on a Relay that asks for no account.
-async function userOf(request: Request, { AUTH_JWKS_URL: url, ...env }: Env) {
-  if (!url) return null;
+async function userOf(request: Request, env: Env) {
+  const { AUTH_JWKS_URL = "", AUTH_ISSUER = "", AUTH_AUDIENCE = "" } = env;
+  if (AUTH_JWKS_URL === "") return null;
   const token = tokenOf(request);
-  const user = token === undefined ? null : await verifyWith({ ...env, AUTH_JWKS_URL: url }, token);
+  const user =
+    token === undefined
+      ? null
+      : await verifyWith({ AUTH_JWKS_URL, AUTH_ISSUER, AUTH_AUDIENCE }, token);
   return user ?? new Response(null, { status: 401 });
 }
 
@@ -36,6 +41,10 @@ export default {
     const [, role, room] = PATH.exec(new URL(request.url).pathname) ?? [];
     if (role === undefined || room === undefined) return new Response(null, { status: 404 });
     if (request.headers.get("Upgrade") !== "websocket") return new Response(null, { status: 426 });
+    // Comes before everything that costs something, such as making a room.
+    if (!(await mayEnter(request, env))) {
+      return new Response(null, { status: 429, headers: { "Retry-After": "60" } });
+    }
     const headers = new Headers(request.headers);
     headers.delete(USER_HEADER);
     // A device has no account. It gets in only where a Host is, and counts for the user of that Host.

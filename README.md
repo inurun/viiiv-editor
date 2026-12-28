@@ -45,9 +45,12 @@ pnpm --filter @viiiv/relay dev
 | Variable | Contents |
 | --- | --- |
 | `AUTH_JWKS_URL` | JWKS with the Ed25519 keys that sign the tokens. Lets in only Hosts with an account |
-| `AUTH_ISSUER`, `AUTH_AUDIENCE` | Expected `iss` and `aud`. Optional |
+| `AUTH_ISSUER`, `AUTH_AUDIENCE` | Expected `iss` and `aud`. Required with `AUTH_JWKS_URL` |
+| `RELAY_DOMAIN` | [Custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) in a zone of your account. Turns `workers.dev` off. Optional |
 
-A Host offers its token as the WebSocket subprotocol `viiiv.jwt.<token>` next to `viiiv.relay.v1`, and only to the official Relay. The address of another Relay is set in the desktop client and needs no account.
+`pnpm --filter @viiiv/relay run deploy --mode official` ignores them and deploys the official Relay, whose values are in [`cloudflare.config.ts`](relay/cloudflare.config.ts). A deployed Relay turns away an IP address (a /48 network of IPv6) that connects more than about 120 times in a minute.
+
+A Host gets a token for the Relay from `POST /v1/auth/relay-token` of the cloud. It offers the token as the WebSocket subprotocol `viiiv.jwt.<token>` next to `viiiv.relay.v1`, and only to the official Relay. The address of another Relay is set in the desktop client and needs no account.
 
 Debug builds of the desktop client read `VIIIV_API_URL` and `VIIIV_RELAY_URL` to try another cloud and official Relay.
 

@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:cryp
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 
-export const AUDIENCE = "viiiv";
+export const AUDIENCE = "viiiv-relay";
 export const ISSUER = "https://issuer.example";
 
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");

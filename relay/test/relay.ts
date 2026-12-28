@@ -8,7 +8,11 @@ import { createTestHarness } from "wrangler";
 // What `cf build` makes of cloudflare.config.ts, which the harness cannot read itself.
 const BUILT = `${import.meta.dirname}/../.cloudflare/output/v1/workers/default`;
 
-export async function startRelay(vars: Record<string, number | string> = {}) {
+export async function startRelay(
+  vars: Record<string, number | string> = {},
+  // How many connections a visitor may open in a minute.
+  limit?: number,
+) {
   const built = JSON.parse(await readFile(`${BUILT}/worker.config.json`, "utf8"));
   const config = {
     name: built.name,
@@ -18,10 +22,24 @@ export async function startRelay(vars: Record<string, number | string> = {}) {
     compatibility_flags: built.compatibilityFlags,
     exports: built.exports,
     vars: { SILENCE_LIMIT_MS: built.env.SILENCE_LIMIT_MS.value, ...vars },
+    ...(limit !== undefined && {
+      ratelimits: [
+        { name: "RATE_LIMITER", namespace_id: "1", simple: { limit, period: 60 as const } },
+      ],
+    }),
   };
   const server = createTestHarness({ root: BUILT, workers: [{ config }] });
   const { url } = await server.listen();
-  return { url: url.origin.replace(/^http/, "ws"), close: () => server.close() };
+  return {
+    url: url.origin.replace(/^http/, "ws"),
+    // Setting an alarm makes the table for it, which nothing else in a room does.
+    async hasAlarmed(name: string) {
+      const storage = await server.getWorker().getDurableObjectStorage("Room", { name });
+      const tables = await storage.exec("SELECT name FROM sqlite_master");
+      return tables.some((table) => table["name"] === "_cf_METADATA");
+    },
+    close: () => server.close(),
+  };
 }
 
 export function createRoom() {

@@ -28,7 +28,8 @@ test("a valid token names its user", async () => {
   assert.equal(await check(issue(key, { nbf: Math.floor(Date.now() / 1_000) })), "user");
   const elsewhere = issue(key, { iss: "https://other.example", aud: "other" });
   assert.equal(await check(elsewhere), null);
-  assert.equal(await verify(elsewhere, published(key).keys, {}), "user");
+  const there = { issuer: "https://other.example", audience: "other" };
+  assert.equal(await verify(elsewhere, published(key).keys, there), "user");
 });
 
 test("every flaw makes a token worthless", async () => {

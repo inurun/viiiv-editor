@@ -1,9 +1,9 @@
 import { createKeys, KeysUnavailable, type Keys } from "./keys.ts";
 
-// Without AUTH_JWKS_URL, the Relay asks nobody for an account.
+// Without AUTH_JWKS_URL, the Relay asks nobody for an account. With it, the others are needed too.
 export type AuthEnv = { AUTH_JWKS_URL?: string; AUTH_ISSUER?: string; AUTH_AUDIENCE?: string };
 
-type Expected = { issuer?: string | undefined; audience?: string | undefined };
+type Expected = { issuer: string; audience: string };
 
 // Browsers can set no other header of a WebSocket, and a URL ends up in logs.
 export const PROTOCOL = "viiiv.relay.v1";
@@ -54,8 +54,7 @@ export async function verify(
       time === undefined || (typeof time === "number" && time <= nowSeconds + CLOCK_SKEW_SECONDS);
     if (typeof exp !== "number" || exp <= nowSeconds) return null;
     if (!isPast(iat) || !isPast(nbf)) return null;
-    if (issuer && iss !== issuer) return null;
-    if (audience && ![aud].flat().includes(audience)) return null;
+    if (iss !== issuer || ![aud].flat().includes(audience)) return null;
     return typeof sub === "string" && USER.test(sub) ? sub : null;
   } catch (error) {
     if (error instanceof KeysUnavailable) throw error;
@@ -65,7 +64,7 @@ export async function verify(
 
 let known: { url: string; keys: Keys } | undefined;
 
-export function verifyWith(env: AuthEnv & { AUTH_JWKS_URL: string }, token: string) {
+export function verifyWith(env: Required<AuthEnv>, token: string) {
   const url = env.AUTH_JWKS_URL;
   if (known?.url !== url) known = { url, keys: createKeys(url) };
   return verify(token, known.keys, { issuer: env.AUTH_ISSUER, audience: env.AUTH_AUDIENCE });

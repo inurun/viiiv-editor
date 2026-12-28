@@ -46,7 +46,8 @@ export class Room extends DurableObject<RoomEnv> {
       // The Host before may have given its lease back meanwhile.
       this.ctx.waitUntil(this.#settle());
     } else await this.#admitClient(inner);
-    if ((await this.ctx.storage.getAlarm()) === null) await this.#watch();
+    // Anybody can knock at a room without a Host, so that must leave nothing behind.
+    if (this.#host() && (await this.ctx.storage.getAlarm()) === null) await this.#watch();
     const headers = new Headers(
       speaksProtocol(request) ? { "Sec-WebSocket-Protocol": PROTOCOL } : [],
     );

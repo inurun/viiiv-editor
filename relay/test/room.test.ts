@@ -91,6 +91,26 @@ test("a client learns that the Host is away, and that it left", async () => {
   assert.deepEqual(await peer.next(), closing(Close.hostOffline));
 });
 
+test("a client without a Host sets no alarm", async () => {
+  const room = createRoom();
+  assert.deepEqual(await (await client(room)).next(), closing(Close.hostOffline));
+  assert.equal(await relay.hasAlarmed(room.name), false);
+  await host(room);
+  assert.equal(await relay.hasAlarmed(room.name), true);
+});
+
+test("a visitor that comes too often is turned away before a room is made", async () => {
+  const { url, close } = await startRelay({}, 2);
+  try {
+    const { room } = await host(createRoom(), undefined, url);
+    await client(room, url);
+    await assert.rejects(client(room, url));
+    await assert.rejects(host(createRoom(), undefined, url));
+  } finally {
+    await close();
+  }
+});
+
 test("a new Host takes over the room", async () => {
   const old = await host();
   const peer = await join(old);
