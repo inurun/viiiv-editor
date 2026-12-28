@@ -48,6 +48,18 @@ pub enum Link {
     Failed(String),
 }
 
+impl Link {
+    /// The state without the reason, which may name the relay.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Connecting => "connecting",
+            Self::Online => "online",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
 pub(crate) fn parse(relay: &str) -> Result<String, String> {
     let relay = relay.trim().trim_end_matches('/');
     let invalid = || format!("not of the form wss://<host>: {relay:?}");

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 
 import { startRelay } from "../relay.ts";
-import { startEngine, startHost, until, type Host } from "./host.ts";
+import { startCatalog, startEngine, startHost, until, type Host } from "./host.ts";
 import { createWire, startPhone, type Wire } from "./phone.ts";
 
 const ROUND_TRIP_MS = 200;
@@ -20,8 +20,9 @@ type Phone = ReturnType<typeof startPhone>;
 async function withHost(
   rows: number,
   run: (host: Host, start: (wire?: Wire) => Promise<Phone>) => Promise<void>,
+  catalog?: string,
 ) {
-  const host = await startHost(relay.url, rows);
+  const host = await startHost(relay.url, rows, catalog);
   const phones: Phone[] = [];
   try {
     await run(host, async (wire) => {
@@ -45,6 +46,12 @@ async function measure(run: () => void, isDone: () => boolean) {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 const refused = (phone: Phone) => until(() => phone.host.state.get() === "refused");
+
+const fails = (action: Promise<void>, reason: RegExp) =>
+  action.then(
+    () => assert.fail("done"),
+    (error) => assert.match(error, reason),
+  );
 
 describe("one Host", { concurrency: false }, () => {
   test("a phone edits, undoes and redoes, and the Relay reads nothing", () =>
@@ -137,6 +144,84 @@ describe("one Host", { concurrency: false }, () => {
       });
     } finally {
       engine.close();
+    }
+  });
+
+  test("a phone installs, approves, updates and removes a plugin", async () => {
+    const id = "com.example.hostile";
+    const catalog = await startCatalog();
+    const manage = async (host: Host, start: () => Promise<Phone>) => {
+      const phone = await start();
+      const watcher = await start();
+      const { manager, store } = phone.host;
+      const plugin = () => store.get()?.plugins.find((found) => found.id === id);
+      const offer = () => store.get()?.offers.find((found) => found.id === id);
+      await until(() => store.get() !== null);
+      assert.equal(store.get()!.catalog.state, "unread");
+      assert.equal(store.get()!.app.state, "unconfigured");
+      await manager.refresh();
+      await until(() => store.get()!.catalog.state === "failed");
+
+      await catalog.release("verified", "0.1.0");
+      await manager.refresh();
+      await until(() => offer() !== undefined);
+      const first = offer()!;
+      await manager.install(first);
+      await until(() => plugin()?.pending.length === 3);
+      assert.deepEqual(plugin()!.approved, []);
+      await manager.approve(id, [{ "read-ext": "other" }]);
+      assert.equal(plugin()!.pending.length, 3);
+      await manager.approve(id, plugin()!.pending);
+      await until(() => plugin()!.pending.length === 0);
+
+      const { select, slots } = phone.workspace();
+      select(1);
+      await until(() => phone.node(id, "slider") !== undefined);
+      slots.input(`plugin:1:${id}:slider`, 0.25);
+      await slots.commit(`plugin:1:${id}:slider`);
+      const isKept = async () => (await host.persisted()).includes("[1,2]");
+      await until(isKept);
+
+      await catalog.release("verified-v2", "0.2.0");
+      await manager.refresh();
+      await until(() => plugin()?.update?.version === "0.2.0");
+      const update = plugin()!.update!;
+      await fails(manager.install(first), /./);
+      catalog.break("0.2.0");
+      await fails(manager.install(update), /SHA-256/);
+      assert.equal(plugin()!.version, "0.1.0");
+      await catalog.release("verified-v2", "0.2.0");
+      await manager.install(update);
+      await until(() => plugin()?.version === "0.2.0");
+      assert.deepEqual(plugin()!.pending, [{ "read-ext": "speed" }]);
+      await manager.approve(id, plugin()!.pending);
+
+      await manager.enable(id, false);
+      await until(() => plugin()!.isEnabled === false && plugin()!.approved.length === 4);
+      const seen = () => watcher.host.store.get()?.plugins.find((found) => found.id === id);
+      await until(() => seen()?.isEnabled === false);
+      await manager.remove(id);
+      await until(() => plugin() === undefined);
+      assert.ok(await isKept());
+
+      await fails(manager.sideload("http://example.com/plugin.wasm"), /https/);
+      await fails(manager.sideload(await catalog.release("verified", "0.1.0")), /claims Verified/);
+      await manager.sideload(await catalog.release("none", "0.1.0"));
+      await until(() => plugin()?.isSideloaded === true);
+      assert.equal(plugin()!.tier, "third-party");
+      assert.equal(plugin()!.pending.length, 3);
+      await fails(manager.remove("viiiv.plain-speaker"), /./);
+
+      phone.wire.isDown = true;
+      const lost = fails(manager.remove(id), /接続が切れました/);
+      phone.wire.cut();
+      await lost;
+      await fails(manager.remove(id), /接続していません/);
+    };
+    try {
+      await withHost(2, manage, catalog.url);
+    } finally {
+      catalog.close();
     }
   });
 

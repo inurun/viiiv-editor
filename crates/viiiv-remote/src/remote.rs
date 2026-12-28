@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
+use tracing::{info, warn};
 use viiiv_host::{Desk, Reported};
 
 use crate::guest::{Guest, Ledger, Outlet};
@@ -85,6 +86,14 @@ impl Remote {
                 state.guests.values().for_each(|(_, guest)| guest.changed());
             }
         });
+        let watched = Arc::downgrade(&remote);
+        desk.watch_store("remote", move || {
+            if let Some(remote) = watched.upgrade() {
+                let state = remote.state();
+                let guests = state.guests.values();
+                guests.for_each(|(_, guest)| guest.store_changed());
+            }
+        });
         link::start(Arc::downgrade(&remote), relays, dismissals)?;
         Ok(remote)
     }
@@ -131,6 +140,7 @@ impl Remote {
                 .store
                 .change(|settings| settings.relay.clone_from(&relay))
         })?;
+        info!(is_on = relay.is_some(), "relay changed");
         self.relay.send_replace(relay);
         Ok(())
     }
@@ -170,6 +180,7 @@ impl Remote {
             state.guests.remove(&key);
             state.ledgers.remove(&key);
             let _ = self.dismissed.send(key);
+            info!("device revoked");
             Ok(())
         })
     }
@@ -233,6 +244,11 @@ impl Remote {
         let guest = Guest::start(self.desk.clone(), outlet, device.id(), ledger, salt);
         state.guests.insert(device, (number, guest));
         drop(state);
+        info!(
+            connection = number,
+            is_new = offered.is_some(),
+            "device connected"
+        );
         self.changed();
         true
     }
@@ -251,6 +267,7 @@ impl Remote {
         if state.guests.get(device).is_some_and(is_current) {
             state.guests.remove(device);
             drop(state);
+            info!(connection = number, "device disconnected");
             self.changed();
         }
     }
@@ -258,6 +275,10 @@ impl Remote {
     pub(crate) fn set_link(&self, link: Link) {
         let mut state = self.state();
         if state.link != link {
+            match &link {
+                Link::Failed(_) => warn!(state = link.name(), "relay link"),
+                _ => info!(state = link.name(), "relay link"),
+            }
             state.link = link;
             drop(state);
             self.changed();

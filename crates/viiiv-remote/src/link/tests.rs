@@ -213,6 +213,10 @@ fn set_text(rows: &Value, seq: u64, row: u64, text: &str) -> Value {
     request(rows, seq, &action)
 }
 
+fn manage(id: u32, action: &Value) -> Value {
+    json!({ "type": "manage", "id": id, "action": action })
+}
+
 fn assign(rows: &Value, seq: u64, row: u64) -> Value {
     let plugin = "viiiv.plain-speaker";
     let action = json!({ "type": "act", "plugin": plugin, "row": row, "action": "assign:x" });
@@ -410,4 +414,64 @@ fn the_keys_are_outside_the_project_of_the_default_script() {
     let project = script.ancestors().nth(2).unwrap();
     let keys = host.dir.path().join("remote.json").canonicalize().unwrap();
     assert!(!keys.starts_with(project), "{keys:?} is in {project:?}");
+}
+
+#[test]
+fn a_device_installs_and_approves_a_plugin_and_sees_only_changes() {
+    let mut host = Host::start(1);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    host.tell(&phone, &json!({ "type": "watchStore" }));
+    let store = host.hear_a(&phone, "store")["store"].clone();
+    assert_eq!(store["state"], Value::Null);
+    assert_eq!(store["app"]["state"], "unconfigured");
+    let offer = &store["offers"][0];
+    let plugin = offer["id"].clone();
+    assert_eq!(plugin, "viiiv.voicevox");
+
+    let install = json!({ "type": "install", "plugin": plugin, "sha256": offer["sha256"] });
+    host.tell(&phone, &manage(1, &install));
+    let store = host.hear_a(&phone, "store")["store"].clone();
+    let installed = &store["plugins"][1];
+    assert_eq!(installed["id"], plugin);
+    assert_eq!(installed["approved"], json!([]));
+    let managed = json!({ "type": "managed", "id": 1, "error": null });
+    assert_eq!(host.hear_a(&phone, "managed"), managed);
+
+    let pending = &installed["pending"];
+    let approve = json!({ "type": "approve", "plugin": plugin, "shown": pending });
+    host.tell(&phone, &manage(2, &approve));
+    let store = host.hear_a(&phone, "store")["store"].clone();
+    assert_eq!(store["plugins"][1]["approved"], *pending);
+    assert_eq!(store["plugins"][1]["pending"], json!([]));
+    host.hear_a(&phone, "managed");
+
+    // Asking for the same again changes nothing, so only the answer comes.
+    host.tell(&phone, &manage(3, &approve));
+    let (answer, _) = loop {
+        let heard = host.hear(&phone);
+        if heard.0["type"] != "panel" && heard.0["type"] != "rows" {
+            break heard;
+        }
+    };
+    assert_eq!(answer["id"], 3);
+    let bad = json!({ "type": "sideload", "from": "http://192.0.2.1/a.wasm" });
+    host.tell(&phone, &manage(4, &bad));
+    assert!(host.hear_a(&phone, "managed")["error"].is_string());
+}
+
+#[test]
+fn a_device_that_is_not_paired_manages_nothing() {
+    let mut host = Host::start(1);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let id = host.remote.view().devices[0].id.clone();
+    host.remote.revoke(&id).unwrap();
+    let enable = json!({ "type": "enable", "plugin": "viiiv.plain-speaker", "isEnabled": false });
+    host.tell(&phone, &manage(1, &enable));
+    assert!(host.connect(&device, None).is_none());
+    let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
+    assert_eq!(store["plugins"][0]["isEnabled"], true);
 }

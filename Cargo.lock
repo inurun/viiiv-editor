@@ -4870,6 +4870,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
  "viiiv-core",
  "viiiv-host",
  "viiiv-plugin-host",

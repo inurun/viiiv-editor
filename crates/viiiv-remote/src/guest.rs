@@ -3,18 +3,18 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use viiiv_core::{Body, ClientId, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{Desk, Reported, RowView, Session, Window};
-use viiiv_plugin_host::{Event, PluginId};
+use viiiv_plugin_host::{Event, Origin, PluginId};
 
 use crate::channel::{Channel, Content, fragments};
 use crate::link::Frames;
 use crate::store::{Secret, encode};
-use crate::wire::{FromDevice, Request, ToDevice, Work, artifact_header};
+use crate::wire::{FromDevice, Manage, Request, ToDevice, Work, artifact_header};
 
 const ARTIFACT_PART_BYTES: u64 = 48 << 10;
 const MAX_CLIENT_CHARS: usize = 64;
@@ -80,14 +80,29 @@ impl Drop for Promise {
 }
 
 enum Input {
-    Message(FromDevice),
+    Show {
+        start: usize,
+        count: usize,
+        row: Option<RowId>,
+    },
+    Request(Request),
+    Task(Task),
     Changed,
+}
+
+enum Errand {
+    Watch,
+    Changed,
+    Manage(u32, Manage),
 }
 
 /// One connection of a paired device. It ends when this is dropped, but finishes what it has accepted.
 pub(crate) struct Guest {
     inputs: Sender<Input>,
     is_stale: Arc<AtomicBool>,
+    errands: Sender<Errand>,
+    /// Errands that wait are dropped with the guest, since a revoked device must not install anything.
+    _presence: Arc<()>,
 }
 
 impl Guest {
@@ -101,6 +116,8 @@ impl Guest {
     ) -> Self {
         let (inputs, received) = mpsc::channel();
         let (tasks, queue) = mpsc::channel();
+        let presence = Arc::new(());
+        let (errands, chores) = mpsc::channel();
         let is_stale = Arc::new(AtomicBool::new(false));
         let stage = Stage {
             desk,
@@ -111,6 +128,11 @@ impl Guest {
         let stage = Arc::new(stage);
         let plugins = Plugins {
             stage: stage.clone(),
+            shown: None,
+        };
+        let keeper = Keeper {
+            stage: stage.clone(),
+            guest: Arc::downgrade(&presence),
             shown: None,
         };
         let rows = Rows {
@@ -127,11 +149,45 @@ impl Guest {
         // A slow plugin must not hold up typing, so plugins have their own thread.
         std::thread::spawn(move || plugins.run(&queue));
         std::thread::spawn(move || rows.run(&received));
-        Self { inputs, is_stale }
+        // A download takes longer than anything else.
+        std::thread::spawn(move || keeper.run(&chores));
+        Self {
+            inputs,
+            is_stale,
+            errands,
+            _presence: presence,
+        }
     }
 
     pub(crate) fn receive(&self, message: FromDevice) {
-        let _ = self.inputs.send(Input::Message(message));
+        let input = match message {
+            FromDevice::Show { start, count, row } => Input::Show { start, count, row },
+            FromDevice::Request(request) => Input::Request(request),
+            FromDevice::Artifact {
+                id,
+                plugin,
+                path,
+                offset,
+            } => Input::Task(Task::Artifact {
+                id,
+                plugin,
+                path,
+                offset,
+            }),
+            FromDevice::WatchStore => return self.run_errand(Errand::Watch),
+            FromDevice::Manage { id, action } => {
+                return self.run_errand(Errand::Manage(id, action));
+            }
+        };
+        let _ = self.inputs.send(input);
+    }
+
+    fn run_errand(&self, errand: Errand) {
+        let _ = self.errands.send(errand);
+    }
+
+    pub(crate) fn store_changed(&self) {
+        self.run_errand(Errand::Changed);
     }
 
     pub(crate) fn changed(&self) {
@@ -192,7 +248,7 @@ impl Rows {
                     self.update(false);
                     let _ = self.tasks.send(Task::Render);
                 }
-                Input::Message(FromDevice::Show { start, count, row }) => {
+                Input::Show { start, count, row } => {
                     self.range = (start, count);
                     self.shows += 1;
                     let mut selected =
@@ -204,19 +260,8 @@ impl Rows {
                         let _ = self.tasks.send(Task::Render);
                     }
                 }
-                Input::Message(FromDevice::Request(request)) => self.handle(request),
-                Input::Message(FromDevice::Artifact {
-                    id,
-                    plugin,
-                    path,
-                    offset,
-                }) => {
-                    let task = Task::Artifact {
-                        id,
-                        plugin,
-                        path,
-                        offset,
-                    };
+                Input::Request(request) => self.handle(request),
+                Input::Task(task) => {
                     let _ = self.tasks.send(task);
                 }
             }
@@ -504,5 +549,78 @@ impl Plugins {
             Ok((total, part))
         };
         read().map_err(|error| error.to_string())
+    }
+}
+
+/// Manages the plugins and the app for the device.
+struct Keeper {
+    stage: Arc<Stage>,
+    guest: Weak<()>,
+    /// Nothing until the device asks for the store.
+    shown: Option<Vec<u8>>,
+}
+
+impl Keeper {
+    fn run(mut self, errands: &Receiver<Errand>) {
+        while let Ok(errand) = errands.recv() {
+            if self.guest.strong_count() == 0 {
+                return;
+            }
+            match errand {
+                Errand::Watch => {
+                    self.shown = Some(Vec::new());
+                    self.update();
+                }
+                Errand::Changed => self.update(),
+                Errand::Manage(id, action) => {
+                    let error = self.manage(action).err();
+                    self.update();
+                    self.stage.outlet.send(&ToDevice::Managed { id, error });
+                }
+            }
+        }
+    }
+
+    fn update(&mut self) {
+        let Some(shown) = &mut self.shown else {
+            return;
+        };
+        let store = self.stage.desk.store();
+        let message = store.map(|store| serde_json::to_vec(&ToDevice::Store { store }));
+        if let Ok(Ok(json)) = message
+            && json != *shown
+        {
+            self.stage.outlet.send_all(Content::Json, &json);
+            *shown = json;
+        }
+    }
+
+    fn manage(&self, action: Manage) -> Reported<()> {
+        let desk = &self.stage.desk;
+        match action {
+            Manage::Refresh => desk.refresh_store(),
+            Manage::Install { plugin, sha256 } => desk.install_plugin(&plugin, sha256),
+            Manage::Sideload { from } => desk.sideload_plugin(&from),
+            Manage::Remove { plugin } => desk.remove_plugin(&plugin),
+            Manage::Enable { plugin, is_enabled } => desk.decide(&plugin, |settings, manifest| {
+                settings.set_enabled(manifest, is_enabled)
+            }),
+            Manage::Approve { plugin, shown } => desk.decide(&plugin, |settings, manifest| {
+                settings.approve(manifest, &shown)
+            }),
+            Manage::Revoke { plugin } => {
+                desk.decide(&plugin, |settings, manifest| settings.revoke(manifest))
+            }
+            Manage::SetOrigin {
+                plugin,
+                endpoint,
+                origin,
+            } => desk.decide(&plugin, |settings, manifest| {
+                let origin = origin.map(Origin::try_from).transpose()?;
+                settings.set_origin(manifest, &endpoint, origin)
+            }),
+            Manage::Reload { plugin } => desk.decide(&plugin, |_, _| Ok(())),
+            Manage::UpdateApp { version } => desk.update_app(&version),
+        }
     }
 }

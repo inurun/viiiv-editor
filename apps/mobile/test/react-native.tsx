@@ -6,7 +6,12 @@ const RENDERED_ROWS = 100;
 
 export const AppState = { addEventListener: () => ({ remove: () => {} }) };
 export const Platform = { OS: "ios", isPad: false };
-export const Alert = { alert: () => {} };
+type Choice = { text: string; onPress?: () => void };
+export const alerts: { title: string; note: string; choices: Choice[] }[] = [];
+export const Alert = {
+  alert: (title: string, note: string, choices: Choice[]) =>
+    void alerts.push({ title, note, choices }),
+};
 export const Modal = ({ visible, children }: Children & { visible: boolean }) =>
   visible && children;
 export const StyleSheet = { create: <T,>(styles: T) => styles };

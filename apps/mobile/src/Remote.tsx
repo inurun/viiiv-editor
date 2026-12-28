@@ -4,6 +4,7 @@ import { Alert, Button, StyleSheet, Text, View } from "react-native";
 
 import { forget } from "./connection";
 import { Editor } from "./Editor";
+import { StoreButton } from "./StoreView";
 
 const STATES = {
   connecting: "PC に接続しています…",
@@ -27,10 +28,16 @@ export function Remote({ host }: { host: RemoteHost }) {
         <Text accessibilityLiveRegion="polite" style={styles.state}>
           {STATES[state]}
         </Text>
+        <StoreButton host={host} isOnline={state === "online"} />
         <Button onPress={state === "refused" ? forget : confirm} title="Pairing を解除" />
       </View>
       {workspace ? (
-        <Editor isOnline={state === "online"} key={workspace.id} workspace={workspace} />
+        <Editor
+          host={host}
+          isOnline={state === "online"}
+          key={workspace.id}
+          workspace={workspace}
+        />
       ) : (
         state === "online" && <Text style={styles.empty}>PC で Script を開いてください。</Text>
       )}

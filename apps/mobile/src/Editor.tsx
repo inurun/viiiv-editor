@@ -4,10 +4,18 @@ import { Button, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { PanelView } from "./PanelView";
 import { RowList } from "./RowList";
+import type { StoreAccess } from "./StoreView";
 import { tracer } from "./trace";
 import { Rejection } from "./TreeView";
 
-export function Editor({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+type Props = {
+  workspace: Workspace;
+  isOnline: boolean;
+  // Missing while there is only a mock.
+  host?: StoreAccess;
+};
+
+export function Editor({ workspace, isOnline, host }: Props) {
   const { selection, slots } = workspace;
 
   function select(id: number) {
@@ -21,7 +29,7 @@ export function Editor({ workspace, isOnline }: { workspace: Workspace; isOnline
     <>
       <Toolbar isOnline={isOnline} workspace={workspace} />
       <RowList select={select} workspace={workspace} />
-      <Selected isOnline={isOnline} workspace={workspace} />
+      <Selected host={host} isOnline={isOnline} workspace={workspace} />
     </>
   );
 }
@@ -55,7 +63,7 @@ function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
   );
 }
 
-function Selected({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+function Selected({ workspace, isOnline, host }: Props) {
   const { rows, slots } = workspace;
   const selected = useSelected(workspace.selection);
   const row = useRow(rows, selected);
@@ -75,7 +83,7 @@ function Selected({ workspace, isOnline }: { workspace: Workspace; isOnline: boo
         value={(slot?.value as string | undefined) ?? row.text}
       />
       <Rejection slotKey={key} slots={slots} />
-      <PanelView isOnline={isOnline} workspace={workspace} />
+      <PanelView host={host} isOnline={isOnline} workspace={workspace} />
     </View>
   );
 }

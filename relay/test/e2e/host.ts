@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +10,8 @@ import { createInterface } from "node:readline";
 const ROOT = join(import.meta.dirname, "../../..");
 const EXE = process.platform === "win32" ? ".exe" : "";
 const HOST = join(ROOT, `target/debug/examples/host${EXE}`);
+const CLI = join(ROOT, `target/debug/viiiv${EXE}`);
+const PLUGIN = join(ROOT, "target/wasm32-unknown-unknown/plugin/hostile_plugin.wasm");
 
 type View = {
   link: { state: string; reason?: string };
@@ -17,12 +20,18 @@ type View = {
 };
 type Window = { total: number; rows: { id: number; text: string }[] };
 
+// Tests never ask GitHub.
+const NOWHERE = "http://127.0.0.1:1/plugins.json";
+
 // The real Host in its own process, without a window.
-export async function startHost(relay: string, rows: number) {
+export async function startHost(relay: string, rows: number, catalog = NOWHERE) {
   const dir = await mkdtemp(join(tmpdir(), "viiiv-e2e-"));
 
   async function launch() {
-    const child = spawn(HOST, [relay, dir, `${rows}`], { stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(HOST, [relay, dir, `${rows}`], {
+      stdio: ["pipe", "pipe", "inherit"],
+      env: { ...process.env, VIIIV_CATALOG_URL: catalog },
+    });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     let last: Promise<unknown> = Promise.resolve();
     const run = <T>(command: string) => {
@@ -49,6 +58,12 @@ export async function startHost(relay: string, rows: number) {
   let host = await launch();
   return {
     settings: async () => JSON.parse(await readFile(join(dir, "remote.json"), "utf8")),
+    // All that the Script keeps on disk.
+    async persisted() {
+      const files = await readdir(dir, { recursive: true });
+      const kept = files.filter((file) => file.endsWith(".jsonl"));
+      return (await Promise.all(kept.map((file) => readFile(join(dir, file), "utf8")))).join("");
+    },
     run: <T = View>(command: string) => host.run<T>(command),
     view: () => host.view(),
     rows: async (start: number, count: number) => host.run<Window>(`rows ${start} ${count}`),
@@ -104,4 +119,43 @@ export async function startEngine() {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   return { origin: `http://127.0.0.1:${port}`, sound: SOUND, close: () => server.close() };
+}
+
+// Offers one release of the test plugin, which is in crates/viiiv-plugin-check/tests/hostile.
+export async function startCatalog() {
+  const files = new Map<string, string | Buffer>();
+  const server = createServer(({ url }, response) => {
+    const body = files.get(url!);
+    response.writeHead(body === undefined ? 404 : 200).end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const origin = `http://127.0.0.1:${port}`;
+  return {
+    url: `${origin}/plugins.json`,
+    async release(release: string, version: string) {
+      const dir = await mkdtemp(join(tmpdir(), "viiiv-pack-"));
+      const [module, packed] = [join(dir, "module.wasm"), join(dir, "plugin.wasm")];
+      const built = await readFile(PLUGIN);
+      built.write(`flaw=${release.padEnd(19)}`, built.indexOf("flaw=none"));
+      await writeFile(module, built);
+      execFileSync(CLI, ["plugin", "pack", module, packed], { stdio: "ignore" });
+      const wasm = await readFile(packed);
+      await rm(dir, { recursive: true });
+      const plugin = {
+        id: "com.example.hostile",
+        version,
+        tier: "verified",
+        name: "Test",
+        description: "For tests",
+        url: `${version}.wasm`,
+        sha256: createHash("sha256").update(wasm).digest("hex"),
+      };
+      files.set(`/${version}.wasm`, wasm);
+      files.set("/plugins.json", JSON.stringify({ format: 1, plugins: [plugin] }));
+      return `${origin}/${version}.wasm`;
+    },
+    break: (version: string) => files.set(`/${version}.wasm`, "something else"),
+    close: () => server.close(),
+  };
 }

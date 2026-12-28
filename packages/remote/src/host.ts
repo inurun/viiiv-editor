@@ -1,10 +1,11 @@
-import { createValue } from "@viiiv/client";
+import { createValue, type Store } from "@viiiv/client";
 import type { Slots } from "@viiiv/ui-tree";
 
 import { createArtifacts } from "./artifacts.ts";
 import { toBase64Url } from "./bytes.ts";
 import type { Received } from "./channel.ts";
 import { createLink, type LinkState } from "./link.ts";
+import { createManager } from "./manager.ts";
 import type { Pairing, Random } from "./pairing.ts";
 import {
   createScript,
@@ -22,7 +23,9 @@ type Message =
   | RowsMessage
   | PanelMessage
   | ReplyMessage
-  | { type: "artifactFailed"; id: number; error: string };
+  | { type: "artifactFailed"; id: number; error: string }
+  | { type: "store"; store: Store }
+  | { type: "managed"; id: number; error: string | null };
 
 export type RemoteHost = ReturnType<typeof connectHost>;
 
@@ -46,10 +49,16 @@ export function connectHost({
 }) {
   const state = createValue<LinkState>("connecting");
   const workspace = createValue<Workspace | null>(null);
+  const store = createValue<Store | null>(null);
   let script: Script | null = null;
   let shows: Shows = createShows();
 
   const artifacts = createArtifacts((message) => link.send(message));
+
+  const management = createManager(
+    (message) => link.send(message),
+    () => state.get() === "online",
+  );
 
   function openScript(id: string) {
     return createScript({
@@ -95,6 +104,12 @@ export function connectHost({
         return;
       case "artifactFailed":
         artifacts.fail(message.id, message.error);
+        return;
+      case "store":
+        store.set(message.store);
+        return;
+      case "managed":
+        management.receive(message.id, message.error);
     }
   }
 
@@ -113,9 +128,13 @@ export function connectHost({
           shows.add(null);
           link.send(FIRST_SHOW);
         }
+        link.send({ type: "watchStore" });
       },
       onState(next) {
-        if (next !== "online") artifacts.failAll("接続が切れました");
+        if (next !== "online") {
+          artifacts.failAll("接続が切れました");
+          management.failAll("接続が切れました。結果は一覧で確かめてください");
+        }
         state.set(next);
       },
     },
@@ -125,9 +144,13 @@ export function connectHost({
     state,
     // Null while no Script is open on the Host.
     workspace,
+    // Null until the Host has told about it.
+    store,
+    manager: management.manager,
     wake: link.wake,
     stop() {
       link.stop();
+      management.failAll("接続を終了しました");
       script?.close("接続を終了しました");
     },
   };

@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, NewRow, RowId, Ver};
-use viiiv_host::{Panel, RowView};
-use viiiv_plugin_host::{Event, PluginId, SlotValue};
+use viiiv_host::{Panel, RowView, Store};
+use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, WasmHash};
 
 /// The first message, which also proves that the device is not a copy of an earlier one.
 #[derive(Deserialize)]
@@ -28,6 +30,57 @@ pub(crate) enum FromDevice {
         plugin: PluginId,
         path: String,
         offset: u64,
+    },
+    /// Asks for the store now and after every change. It is answered with `ToDevice::Store`.
+    WatchStore,
+    /// It is answered with `ToDevice::Managed`. The device never sends it again by itself.
+    Manage {
+        id: u32,
+        action: Manage,
+    },
+}
+
+/// Changes the plugins or the app, whichever script is open.
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum Manage {
+    Refresh,
+    Install {
+        plugin: PluginId,
+        sha256: WasmHash,
+    },
+    Sideload {
+        from: String,
+    },
+    Remove {
+        plugin: PluginId,
+    },
+    Enable {
+        plugin: PluginId,
+        is_enabled: bool,
+    },
+    /// `shown` is what the person saw when approving.
+    Approve {
+        plugin: PluginId,
+        shown: BTreeSet<Capability>,
+    },
+    Revoke {
+        plugin: PluginId,
+    },
+    SetOrigin {
+        plugin: PluginId,
+        endpoint: String,
+        origin: Option<String>,
+    },
+    Reload {
+        plugin: PluginId,
+    },
+    UpdateApp {
+        version: String,
     },
 }
 
@@ -145,6 +198,14 @@ pub(crate) enum ToDevice<'a> {
     ArtifactFailed {
         id: u32,
         error: String,
+    },
+    Store {
+        store: Store,
+    },
+    /// Follows the store that the action changed.
+    Managed {
+        id: u32,
+        error: Option<String>,
     },
 }
 
