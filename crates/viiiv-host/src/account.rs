@@ -19,11 +19,11 @@ use viiiv_plugin_host::Address;
 use crate::desk::Reported;
 use callback::{Callback, Returned};
 use cloud::{Call, Cloud, Failure};
-use vault::{Issued, Plan, Session, Unlocked, User, Vault};
+use vault::{Issued, Plan, RelayPass, Session, Unlocked, User, Vault};
 
 pub use vault::Token;
 
-pub const OFFICIAL_CLOUD: &str = "https://viiiv-api.inurun.workers.dev";
+pub const OFFICIAL_CLOUD: &str = "https://api.viiiv.inurun.work";
 
 const CODE_DIGITS: usize = 6;
 const MAX_GOOGLE_LIMIT: Duration = Duration::from_mins(10);
@@ -47,7 +47,7 @@ fn not_saved<E>(_: E) -> String {
     NOT_SAVED.to_owned()
 }
 
-/// Why there is no token right now.
+/// Why the cloud cannot be asked as the person, or did not do it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoToken {
     SignedOut,
@@ -64,7 +64,34 @@ impl From<NoToken> for String {
     }
 }
 
+impl From<Failure> for NoToken {
+    fn from(failure: Failure) -> Self {
+        Self::Unavailable(failure.into())
+    }
+}
+
 /// A sign-in that waits for the person.
+enum Pending {
+    /// Only this challenge accepts the code from the email. It stays on the Host.
+    Code {
+        email: String,
+        challenge: String,
+    },
+    Google,
+}
+
+impl Pending {
+    fn view(&self) -> SignIn {
+        match self {
+            Self::Code { email, .. } => SignIn::Code {
+                email: email.clone(),
+            },
+            Self::Google => SignIn::Google,
+        }
+    }
+}
+
+/// What clients learn about `Pending`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum SignIn {
@@ -94,7 +121,8 @@ pub struct AccountView {
 #[derive(Default)]
 struct State {
     session: Option<Session>,
-    sign_in: Option<SignIn>,
+    relay_pass: Option<RelayPass>,
+    sign_in: Option<Pending>,
     /// Tells the current sign-in from the ones that were given up.
     attempt: u64,
     /// The token that is still in the vault, because the session after it could not be saved.
@@ -103,6 +131,11 @@ struct State {
 }
 
 type Watcher = Box<dyn Fn() + Send>;
+
+#[derive(Deserialize)]
+struct EmailStart {
+    challenge_id: String,
+}
 
 #[derive(Deserialize)]
 struct GoogleStart {
@@ -166,7 +199,7 @@ impl Account {
         };
         AccountView {
             status,
-            sign_in: state.sign_in.clone(),
+            sign_in: state.sign_in.as_ref().map(Pending::view),
             problem: state.problem.clone(),
         }
     }
@@ -186,22 +219,24 @@ impl Account {
         self.refuse_second_sign_in()?;
         let body = json!({ "email": email });
         let call = Call::Post("/v1/auth/email/start", &body);
-        self.cloud.send::<Value>(call, None)?;
-        let email = email.to_owned();
-        self.begin(SignIn::Code { email })?;
+        let start: EmailStart = self.cloud.send(call, None)?;
+        self.begin(Pending::Code {
+            email: email.to_owned(),
+            challenge: start.challenge_id,
+        })?;
         Ok(())
     }
 
     /// Signs in with the code that was sent last.
     pub fn verify_email(&self, code: &str) -> Reported<()> {
         let state = self.state();
-        let Some(SignIn::Code { email }) = state.sign_in.clone() else {
+        let Some(Pending::Code { challenge, .. }) = &state.sign_in else {
             return Err(CANCELED.to_owned());
         };
+        let code = digits(code).ok_or(INVALID_CODE)?;
+        let body = json!({ "challenge_id": challenge, "code": code });
         let attempt = state.attempt;
         drop(state);
-        let code = digits(code).ok_or(INVALID_CODE)?;
-        let body = json!({ "email": email, "code": code });
         let call = Call::Post("/v1/auth/email/verify", &body);
         let issued = self.cloud.send(call, None)?;
         self.accept(attempt, issued)
@@ -228,7 +263,7 @@ impl Account {
             Address::parse(&start.authorization_url)
         };
         let url = url.map_err(|_| String::from(Failure::Unexpected))?;
-        let attempt = self.begin(SignIn::Google)?;
+        let attempt = self.begin(Pending::Google)?;
         if (self.browser)(url.as_str()).is_err() {
             self.give_up(attempt, NO_BROWSER);
             return Err(NO_BROWSER.to_owned());
@@ -290,8 +325,26 @@ impl Account {
 
     /// Forgets the session on this PC even if the cloud cannot be told.
     pub fn sign_out(&self) -> Reported<()> {
+        let (session, cleared) = self.forget();
+        if let Some(session) = session {
+            self.revoke(&session.refresh_token);
+        }
+        cleared
+    }
+
+    /// Ends the sessions on every device, such as after one was lost. Nothing changes if the cloud cannot be told.
+    pub fn sign_out_everywhere(&self) -> Reported<()> {
+        self.call::<Value>(Call::Ask("/v1/auth/logout-all"))?;
+        self.forget().1
+    }
+
+    /// Returns the session that has ended, and whether nothing of it is left on this PC.
+    fn forget(&self) -> (Option<Session>, Reported<()>) {
         let turn = self.take_turn();
-        let vault = self.vault.unlock().map_err(not_saved)?;
+        let vault = match self.vault.unlock().map_err(not_saved) {
+            Ok(vault) => vault,
+            Err(error) => return (None, Err(error)),
+        };
         // Another viiiv on this PC may have renewed the session.
         let saved = self.latest(&vault).ok().flatten();
         let cleared = vault.clear().map_err(not_saved);
@@ -306,14 +359,36 @@ impl Account {
         drop(turn);
         info!("signed out");
         self.changed();
-        if let Some(session) = session {
-            self.revoke(&session.refresh_token);
-        }
-        cleared
+        (session, cleared)
     }
 
-    /// A token for the official relay. It is renewed if it is about to expire.
-    pub fn token(&self) -> Result<Token, NoToken> {
+    /// A token that only the official relay accepts. It is kept, because the cloud gives out only so many.
+    pub fn relay_token(&self) -> Result<Token, NoToken> {
+        let user = self.user_id().ok_or(NoToken::SignedOut)?;
+        let state = self.state();
+        let kept = state.relay_pass.as_ref();
+        if let Some(pass) = kept.filter(|pass| pass.is_fresh_for(&user)) {
+            return Ok(pass.token.clone());
+        }
+        drop(state);
+        let issued = self.call(Call::Ask("/v1/auth/relay-token"))?;
+        let mut state = self.state();
+        // The person may have signed out meanwhile.
+        if state.session.as_ref().map(|session| &session.user.id) != Some(&user) {
+            return Err(NoToken::SignedOut);
+        }
+        let pass = state.relay_pass.insert(RelayPass::new(user, issued));
+        Ok(pass.token.clone())
+    }
+
+    /// Makes sure that a token which the relay refused is not used again.
+    pub fn drop_relay_token(&self, refused: &Token) {
+        let mut state = self.state();
+        state.relay_pass.take_if(|pass| pass.token == *refused);
+    }
+
+    /// The token for the cloud. It is renewed if it is about to expire.
+    fn token(&self) -> Result<Token, NoToken> {
         let session = self.state().session.clone().ok_or(NoToken::SignedOut)?;
         if session.is_fresh() {
             return Ok(session.access_token);
@@ -322,7 +397,7 @@ impl Account {
     }
 
     /// Replaces a token that was refused or is about to expire, unless that has happened already.
-    pub fn renew(&self, old: &Token) -> Result<Token, NoToken> {
+    fn renew(&self, old: &Token) -> Result<Token, NoToken> {
         let unavailable = |_| NoToken::Unavailable(NOT_SAVED.to_owned());
         let _turn = self.take_turn();
         let vault = self.vault.unlock().map_err(unavailable)?;
@@ -352,12 +427,12 @@ impl Account {
                 self.set_session(None);
                 Err(NoToken::SignedOut)
             }
-            Err(failure) => Err(NoToken::Unavailable(failure.into())),
+            Err(failure) => Err(failure.into()),
         }
     }
 
     /// Asks the cloud as the person. Whoever needs the cloud goes through here and never sees a token.
-    fn call<T: serde::de::DeserializeOwned>(&self, call: Call) -> Reported<T> {
+    fn call<T: serde::de::DeserializeOwned>(&self, call: Call) -> Result<T, NoToken> {
         let token = self.token()?;
         let answer = self.cloud.send(call, Some(&token));
         match &answer {
@@ -393,7 +468,7 @@ impl Account {
     }
 
     /// Gives up the sign-in before.
-    fn begin(&self, sign_in: SignIn) -> Reported<u64> {
+    fn begin(&self, sign_in: Pending) -> Reported<u64> {
         self.refuse_second_sign_in()?;
         let mut state = self.state();
         state.attempt += 1;

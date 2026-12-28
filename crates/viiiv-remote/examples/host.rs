@@ -30,6 +30,7 @@ email <address>       ask for a code to sign in
 code <code>           sign in with the code
 refresh               ask for the current plan
 sign-out              forget the account
+sign-out-all          end the sessions of the account on every device
 
 The relay may be `official`, which needs an account.
 VIIIV_CATALOG_URL names another catalog than the one of the last release.
@@ -117,6 +118,7 @@ fn run(desk: &Desk, account: &Account, remote: &Remote, line: &str) -> Result<Va
         "code" => account.verify_email(rest)?,
         "refresh" => account.refresh()?,
         "sign-out" => account.sign_out()?,
+        "sign-out-all" => account.sign_out_everywhere()?,
         "store" => return Ok(serde_json::to_value(desk.store()?)?),
         "voicevox" => {
             let id = PluginId::try_from("viiiv.voicevox".to_owned())?;

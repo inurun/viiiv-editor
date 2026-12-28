@@ -55,7 +55,7 @@ test("signing in opens the Relay to the Host and its phones, and signing out clo
       await phone.ready();
 
       const told = JSON.stringify([account.get(), await host.run("account"), await host.view()]);
-      assert.ok(cloud.tokens.length >= 4);
+      assert.ok(cloud.tokens.length >= 6);
       for (const token of cloud.tokens) assert.ok(!told.includes(token));
 
       await host.run("sign-out");

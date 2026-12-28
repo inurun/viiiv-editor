@@ -60,6 +60,10 @@ impl Host {
     }
 
     fn open_with(dir: TempDir, rows: usize, official: &str) -> Self {
+        Self::open_in(dir, rows, official, NO_CLOUD)
+    }
+
+    fn open_in(dir: TempDir, rows: usize, official: &str, cloud: &str) -> Self {
         let desk = Arc::new(Desk::new(dir.path().to_owned()));
         desk.open(&desktop(), "").unwrap();
         for at in 0..rows {
@@ -69,7 +73,7 @@ impl Host {
             })
             .unwrap();
         }
-        let account = Account::open(dir.path(), NO_CLOUD, Box::new(|_| Ok(()))).unwrap();
+        let account = Account::open(dir.path(), cloud, Box::new(|_| Ok(()))).unwrap();
         let remote = Remote::start(desk.clone(), account.clone(), official, dir.path()).unwrap();
         let (queue, waiting) = mpsc::channel(MAX_WAITING_FRAMES);
         Self {
@@ -512,20 +516,38 @@ fn a_device_that_is_not_paired_manages_nothing() {
 
 /// Refuses every connection with `status` and tells what it was asked.
 fn refusing(status: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    let (address, heard) = answering(move |_| format!("{status}\r\nContent-Length: 0\r\n\r\n"));
+    (format!("ws://{address}"), heard)
+}
+
+/// A cloud that gives out numbered tokens for the relay.
+fn cloud() -> (String, std::sync::mpsc::Receiver<String>) {
+    let (address, heard) = answering(|count| {
+        let body = json!({ "relay_token": format!("secret.relay.{count}"), "expires_in": 900 });
+        let body = body.to_string();
+        let length = body.len();
+        format!("200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}")
+    });
+    (format!("http://{address}"), heard)
+}
+
+fn answering(
+    answer: impl Fn(usize) -> String + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("ws://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap().to_string();
     let (asked, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
+        for (count, stream) in listener.incoming().enumerate() {
             let mut stream = stream.unwrap();
             let mut head = Vec::new();
             let mut part = [0; 4096];
-            while !head.ends_with(b"\r\n\r\n") {
+            while !head.windows(4).any(|end| end == b"\r\n\r\n") {
                 let length = stream.read(&mut part).unwrap();
                 head.extend_from_slice(&part[..length]);
             }
-            let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+            let answer = format!("HTTP/1.1 {}", answer(count + 1));
             stream.write_all(answer.as_bytes()).unwrap();
             if asked.send(String::from_utf8(head).unwrap()).is_err() {
                 return;
@@ -539,9 +561,10 @@ fn refusing(status: &'static str) -> (String, std::sync::mpsc::Receiver<String>)
 fn only_the_official_relay_gets_the_token() {
     let (official, asked) = refusing("429 Too Many Requests");
     let (own, asked_own) = refusing("500 Oops");
+    let (cloud, asked_cloud) = cloud();
     let dir = tempfile::tempdir().unwrap();
     sign_in(&dir);
-    let host = Host::open_with(dir, 0, &official);
+    let host = Host::open_in(dir, 0, &official, &cloud);
     host.remote.set_relay(Some(own.clone())).unwrap();
     let request = asked_own.recv_timeout(WAIT).unwrap();
     assert!(!request.contains("secret."), "{request}");
@@ -554,10 +577,42 @@ fn only_the_official_relay_gets_the_token() {
         let request = asked.recv_timeout(WAIT).unwrap();
         let (line, headers) = request.split_once("\r\n").unwrap();
         assert!(!line.contains("secret"), "{line}");
-        assert!(headers.contains("viiiv.relay.v1, viiiv.jwt.secret.access.token"));
+        assert!(headers.contains("viiiv.relay.v1, viiiv.jwt.secret.relay.1\r\n"));
+        assert!(!headers.contains("secret.access"), "{headers}");
     }
+    let request = asked_cloud.recv_timeout(WAIT).unwrap();
+    assert!(request.starts_with("POST /v1/auth/relay-token "));
+    assert!(request.contains("Bearer secret.access.token\r\n"));
+    assert!(
+        asked_cloud.try_recv().is_err(),
+        "a token was not used again"
+    );
     let failed = host.until_link(|link| matches!(link, Link::Failed(_)));
     assert_eq!(failed, Link::Failed(TOO_MANY_ERROR.to_owned()));
+}
+
+#[test]
+fn a_token_that_the_relay_refuses_is_replaced_once() {
+    let (official, asked) = refusing("401 Unauthorized");
+    let (cloud, asked_cloud) = cloud();
+    let dir = tempfile::tempdir().unwrap();
+    sign_in(&dir);
+    let host = Host::open_in(dir, 0, &official, &cloud);
+    host.remote.set_relay(Some("official".to_owned())).unwrap();
+    for token in ["relay.1", "relay.2", "relay.2"] {
+        let request = asked.recv_timeout(WAIT).unwrap();
+        assert!(request.contains(&format!("viiiv.jwt.secret.{token}\r\n")));
+    }
+    assert_eq!(asked_cloud.try_iter().count(), 2);
+}
+
+#[test]
+fn a_relay_that_is_asked_too_often_does_not_blame_the_account() {
+    let (relay, _asked) = refusing("429 Too Many Requests\r\nRetry-After: 60");
+    let host = Host::start(0);
+    host.remote.set_relay(Some(relay)).unwrap();
+    let failed = host.until_link(|link| matches!(link, Link::Failed(_)));
+    assert_eq!(failed, Link::Failed(TOO_OFTEN_ERROR.to_owned()));
 }
 
 #[test]
@@ -574,7 +629,8 @@ fn the_official_relay_waits_for_an_account_and_ends_with_it() {
 
     let dir = tempfile::tempdir().unwrap();
     sign_in(&dir);
-    let host = Host::open_with(dir, 0, &official);
+    let (cloud, _asked_cloud) = cloud();
+    let host = Host::open_in(dir, 0, &official, &cloud);
     host.remote.set_relay(Some("official".to_owned())).unwrap();
     asked.recv_timeout(WAIT).unwrap();
     host.account.sign_out().unwrap();

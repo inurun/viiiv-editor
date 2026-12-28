@@ -13,7 +13,7 @@ use crate::link::{self, Link, Route};
 use crate::pairing::{Offer, room};
 use crate::store::{Device, DeviceKey, KeyPair, Relay, Secret, Settings, Store, encode};
 
-pub const OFFICIAL_RELAY: &str = "wss://viiiv-relay.inurun.workers.dev";
+pub const OFFICIAL_RELAY: &str = "wss://relay.viiiv.inurun.work";
 
 const MAX_NAME_CHARS: usize = 50;
 

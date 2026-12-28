@@ -48,6 +48,8 @@ impl From<Failure> for String {
 pub(crate) enum Call<'a> {
     Get(&'static str),
     Post(&'static str, &'a Value),
+    /// A `POST` that the token alone explains.
+    Ask(&'static str),
 }
 
 #[derive(Deserialize)]
@@ -89,14 +91,17 @@ impl Cloud {
                 }
                 request.call()
             }
-            Call::Post(path, body) => {
+            Call::Post(path, _) | Call::Ask(path) => {
                 let mut request = agent.post(format!("{base}{path}"));
                 if let Some(bearer) = bearer {
                     request = request.header("Authorization", bearer);
                 }
-                request
-                    .content_type("application/json")
-                    .send(body.to_string())
+                match call {
+                    Call::Post(_, body) => request
+                        .content_type("application/json")
+                        .send(body.to_string()),
+                    _ => request.send_empty(),
+                }
             }
         };
         let mut response = sent.map_err(|_| Failure::Offline)?;

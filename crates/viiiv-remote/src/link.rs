@@ -11,7 +11,9 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, interval, sleep, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
+use tokio_tungstenite::tungstenite::http::header::{
+    AUTHORIZATION, RETRY_AFTER, SEC_WEBSOCKET_PROTOCOL,
+};
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode, Uri};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error, Message};
@@ -124,6 +126,7 @@ const REPLACED_ERROR: &str =
     "another viiiv on this PC took over the relay. Set the relay again to take it back";
 
 const TOO_MANY_ERROR: &str = "the relay has no room left for this account";
+const TOO_OFTEN_ERROR: &str = "the relay was asked too often from this network";
 const REFUSED_ERROR: &str = "the relay did not accept the account";
 
 /// How a connection to the relay ended.
@@ -261,12 +264,12 @@ pub(crate) struct Route {
 impl Route {
     async fn token(&self) -> Result<Option<Token>, End> {
         match self.account.clone() {
-            Some(account) => ask(move || account.token()).await.map(Some),
+            Some(account) => ask(move || account.relay_token()).await.map(Some),
             None => Ok(None),
         }
     }
 
-    /// `can_renew` keeps a relay that accepts no token at all from using up the refreshes.
+    /// `can_renew` keeps a relay that accepts no token at all from using up the tokens of the account.
     async fn open(&self, can_renew: &mut bool) -> Result<Socket, End> {
         let token = self.token().await?;
         let error = match timeout(CONNECT_LIMIT, connect(self, token.as_ref())).await {
@@ -275,13 +278,15 @@ impl Route {
                 return Ok(socket);
             }
             Ok(Err(Error::Http(response))) => match response.status() {
+                StatusCode::TOO_MANY_REQUESTS if response.headers().contains_key(RETRY_AFTER) => {
+                    TOO_OFTEN_ERROR.to_owned()
+                }
                 StatusCode::TOO_MANY_REQUESTS => TOO_MANY_ERROR.to_owned(),
                 StatusCode::UNAUTHORIZED => {
-                    if let (Some(account), Some(token), true) =
-                        (self.account.clone(), token, *can_renew)
+                    if let (Some(account), Some(token), true) = (&self.account, &token, *can_renew)
                     {
                         *can_renew = false;
-                        ask(move || account.renew(&token)).await?;
+                        account.drop_relay_token(token);
                     }
                     REFUSED_ERROR.to_owned()
                 }

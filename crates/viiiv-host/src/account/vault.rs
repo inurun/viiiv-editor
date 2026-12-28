@@ -57,6 +57,38 @@ pub(crate) struct Session {
     refresh_expires_at: u64,
 }
 
+/// What the cloud answers to a request for a token of the relay.
+#[derive(Deserialize)]
+pub(crate) struct IssuedPass {
+    relay_token: Token,
+    expires_in: u64,
+}
+
+/// Lets the Host of one user into the official relay, and does nothing else. It is never saved.
+pub(crate) struct RelayPass {
+    user: String,
+    pub(crate) token: Token,
+    expires_at: u64,
+}
+
+impl RelayPass {
+    pub(crate) fn new(user: String, issued: IssuedPass) -> Self {
+        Self {
+            user,
+            token: issued.relay_token,
+            expires_at: now().saturating_add(issued.expires_in),
+        }
+    }
+
+    pub(crate) fn is_fresh_for(&self, user: &str) -> bool {
+        self.user == user && is_fresh(self.expires_at)
+    }
+}
+
+fn is_fresh(expires_at: u64) -> bool {
+    expires_at > now().saturating_add(MARGIN.as_secs())
+}
+
 fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.unwrap_or_default().as_secs()
@@ -64,7 +96,7 @@ fn now() -> u64 {
 
 impl Session {
     pub(crate) fn is_fresh(&self) -> bool {
-        self.access_expires_at > now().saturating_add(MARGIN.as_secs())
+        is_fresh(self.access_expires_at)
     }
 }
 

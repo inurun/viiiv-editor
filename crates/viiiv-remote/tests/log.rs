@@ -1,5 +1,6 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,27 @@ impl MakeWriter<'_> for Log {
     }
 }
 
+/// Gives a token for the relay to whoever asks first, and answers nobody after that.
+fn cloud() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        drop(listener);
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut part = [0; 4096];
+            let length = stream.read(&mut part).unwrap();
+            head.extend_from_slice(&part[..length]);
+        }
+        let body = r#"{"relay_token":"private.relay.token","expires_in":900}"#;
+        let length = body.len();
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}");
+        stream.write_all(answer.as_bytes()).unwrap();
+    });
+    address
+}
+
 #[test]
 fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
     let log = Log::default();
@@ -55,7 +77,7 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
         "refresh_expires_at": u32::MAX,
     });
     fs::write(dir.path().join("account.json"), account.to_string()).unwrap();
-    let account = Account::open(dir.path(), "http://127.0.0.1:1", Box::new(|_| Ok(()))).unwrap();
+    let account = Account::open(dir.path(), &cloud(), Box::new(|_| Ok(()))).unwrap();
     let relay = "ws://127.0.0.1:1";
     let remote = Remote::start(desk, account.clone(), relay, dir.path()).unwrap();
     remote.set_relay(Some("official".to_owned())).unwrap();
@@ -67,8 +89,9 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
     }
 
     assert!(account.refresh().is_err());
-    let token = account.token().ok().unwrap();
-    assert!(account.renew(&token).is_err());
+    let token = account.relay_token().ok().unwrap();
+    account.drop_relay_token(&token);
+    assert!(account.relay_token().is_err());
     account.sign_out().unwrap();
     assert!(account.start_email("private@example.com").is_err());
 

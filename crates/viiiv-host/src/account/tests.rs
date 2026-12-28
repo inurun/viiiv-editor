@@ -30,6 +30,9 @@ struct Server {
     is_down: bool,
     google: Option<Value>,
     needs_subscription: bool,
+    /// Every challenge that was sent and does still work.
+    challenges: Vec<String>,
+    passes: usize,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -69,11 +72,24 @@ impl Server {
         let body = &request.body;
         match request.path.as_str() {
             "/v1/auth/email/start" if body["email"] == EMAIL => {
-                (200, json!({ "status": "sent", "expires_in": 600 }))
+                let challenge = format!("challenge-{}", self.asked.len());
+                self.challenges.push(challenge.clone());
+                let answer =
+                    json!({ "status": "sent", "challenge_id": challenge, "expires_in": 600 });
+                (200, answer)
             }
             "/v1/auth/email/start" => refusal(422, "invalid_email"),
-            "/v1/auth/email/verify" if body["code"] == "012345" => self.issue(),
-            "/v1/auth/email/verify" => refusal(401, "invalid_code"),
+            "/v1/auth/email/verify" => {
+                assert!(body["email"].is_null());
+                let sent = (self.challenges.iter()).position(|sent| body["challenge_id"] == **sent);
+                match sent.filter(|_| body["code"] == "012345") {
+                    Some(at) => {
+                        self.challenges.remove(at);
+                        self.issue()
+                    }
+                    None => refusal(401, "invalid_code"),
+                }
+            }
             "/v1/auth/google/start" => {
                 assert_eq!(body["code_challenge_method"], "S256");
                 self.google = Some(body.clone());
@@ -112,8 +128,20 @@ impl Server {
                 self.live.retain(|live| body["refresh_token"] != *live);
                 (200, json!({ "status": "logged_out" }))
             }
-            "/v1/auth/me" if request.token.as_ref() != Some(&self.accepted) => {
+            "/v1/auth/me" | "/v1/auth/relay-token" | "/v1/auth/logout-all"
+                if request.token.as_ref() != Some(&self.accepted) =>
+            {
                 refusal(401, "unauthorized")
+            }
+            "/v1/auth/relay-token" => {
+                self.passes += 1;
+                let token = format!("relay-{}", self.passes);
+                let answer = json!({ "relay_token": token, "token_type": "Bearer", "expires_in": self.expires_in });
+                (200, answer)
+            }
+            "/v1/auth/logout-all" => {
+                self.live.clear();
+                (200, json!({ "status": "logged_out" }))
             }
             "/v1/auth/me" if self.needs_subscription => refusal(403, "subscription_required"),
             "/v1/auth/me" => (200, self.user()),
@@ -162,6 +190,8 @@ fn serve() -> (String, Shared) {
         is_down: false,
         google: None,
         needs_subscription: false,
+        challenges: Vec::new(),
+        passes: 0,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -301,6 +331,21 @@ fn a_code_from_an_email_signs_in_and_survives_a_restart() {
 }
 
 #[test]
+fn a_code_counts_only_for_the_challenge_that_was_sent_last() {
+    let fixture = Fixture::new();
+    let account = &fixture.account;
+    account.start_email(EMAIL).unwrap();
+    account.start_email(EMAIL).unwrap();
+    let last = fixture.server().challenges.pop().unwrap();
+    assert_eq!(account.verify_email("012345").unwrap_err(), INVALID_CODE);
+    // Another person who asks for a code to the same address does not get in the way.
+    fixture.server().challenges = vec![last, "of-another-person".to_owned()];
+    account.verify_email("012345").unwrap();
+    assert_eq!(fixture.server().challenges, ["of-another-person"]);
+    assert_eq!(fixture.view(), shown("free"));
+}
+
+#[test]
 fn a_damaged_file_and_an_unknown_plan_do_no_harm() {
     let fixture = Fixture::signed_in();
     let saved = fixture.saved().unwrap();
@@ -419,6 +464,44 @@ fn a_token_is_renewed_once_however_many_ask() {
 }
 
 #[test]
+fn a_token_for_the_relay_is_kept_until_it_is_refused_or_expires() {
+    let fixture = Fixture::new();
+    let account = &fixture.account;
+    assert!(account.relay_token().err() == Some(NoToken::SignedOut));
+    account.start_email(EMAIL).unwrap();
+    account.verify_email("012345").unwrap();
+    let first = account.relay_token().unwrap();
+    assert!(first.expose() == "relay-1" && account.relay_token().unwrap() == first);
+    assert!(!fixture.saved().unwrap().contains("relay-1"));
+
+    account.drop_relay_token(&first);
+    let second = account.relay_token().unwrap();
+    assert!(second.expose() == "relay-2");
+    account.drop_relay_token(&first);
+    assert!(account.relay_token().unwrap() == second);
+
+    // The cloud does not know the token of this PC anymore, but renews it.
+    account.drop_relay_token(&second);
+    fixture.server().accepted = "another".to_owned();
+    fixture.server().expires_in = 30;
+    fixture.server().asked.clear();
+    assert!(account.relay_token().unwrap().expose() == "relay-3");
+    let renewed = [
+        "/v1/auth/relay-token",
+        "/v1/auth/refresh",
+        "/v1/auth/relay-token",
+    ];
+    assert_eq!(fixture.server().asked, renewed);
+    assert!(
+        account.relay_token().unwrap().expose() == "relay-4",
+        "about to expire"
+    );
+
+    account.sign_out().unwrap();
+    assert!(account.relay_token().err() == Some(NoToken::SignedOut));
+}
+
+#[test]
 fn only_the_cloud_ends_a_session() {
     let fixture = Fixture::signed_in();
     let token = fixture.account.token().unwrap();
@@ -462,7 +545,8 @@ fn a_call_that_needs_a_subscription_is_repeated_once() {
     fixture.server().needs_subscription = true;
     let call = Call::Get("/v1/auth/me");
     let answer = fixture.account.call::<Value>(call);
-    assert_eq!(answer.unwrap_err(), "subscription_required");
+    let reason = NoToken::Unavailable("subscription_required".to_owned());
+    assert_eq!(answer.unwrap_err(), reason);
     let asked = ["/v1/auth/me", "/v1/auth/refresh", "/v1/auth/me"];
     assert_eq!(fixture.server().asked, asked);
     assert_eq!(fixture.view(), shown("free"));
@@ -485,6 +569,24 @@ fn signing_out_forgets_everything_even_offline() {
         open(&fixture.dir, &fixture.url).view(),
         fixture.account.view()
     );
+}
+
+#[test]
+fn signing_out_everywhere_needs_the_cloud() {
+    let fixture = Fixture::signed_in();
+    fixture.server().live.push("of-another-pc".to_owned());
+    fixture.server().is_down = true;
+    let refused = fixture.account.sign_out_everywhere();
+    assert_eq!(refused.unwrap_err(), "auth_not_configured");
+    assert_eq!(fixture.view(), shown("free"));
+
+    fixture.server().is_down = false;
+    fixture.account.sign_out_everywhere().unwrap();
+    assert!(fixture.server().live.is_empty());
+    assert!(fixture.saved().is_none());
+    assert_eq!(fixture.view(), signed_out(None));
+    let again = fixture.account.sign_out_everywhere();
+    assert_eq!(again.unwrap_err(), SIGNED_OUT);
 }
 
 #[cfg(unix)]
