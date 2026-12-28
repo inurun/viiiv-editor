@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
+// Loaded on the first request otherwise, which takes too long on a busy machine.
+import "../src/devHost";
 import { AccountSettings } from "../src/AccountSettings";
 import { RemoteSettings } from "../src/RemoteSettings";
 

@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
+// Loaded on the first request otherwise, which takes too long on a busy machine.
+import "../src/devHost";
 import { RemoteSettings } from "../src/RemoteSettings";
 
 const container = document.body.appendChild(document.createElement("div"));
@@ -12,7 +14,7 @@ const writeText = vi.fn(async () => {});
 const button = (label: string) =>
   [...container.querySelectorAll("button")].find((found) => found.textContent === label);
 const shows = (text: string) =>
-  act(() => vi.waitFor(() => expect(container.textContent).toContain(text)));
+  act(() => vi.waitFor(() => expect(container.textContent).toContain(text), 3_000));
 
 const devices = () => container.querySelectorAll("li");
 

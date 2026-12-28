@@ -4,11 +4,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
+// Loaded on the first request otherwise, which takes too long on a busy machine.
+import "../src/devHost";
 import { StoreView } from "../src/StoreView";
 
 const container = document.body.appendChild(document.createElement("div"));
 const text = () => container.textContent;
-const shows = (expected: string) => act(() => vi.waitFor(() => expect(text()).toContain(expected)));
+const shows = (expected: string) =>
+  act(() => vi.waitFor(() => expect(text()).toContain(expected), 3_000));
 const section = (label: string) => container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 
 async function press(label: string, within: HTMLElement = container) {
