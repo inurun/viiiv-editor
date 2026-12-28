@@ -1,6 +1,9 @@
+import { isSignedIn, onSignIn } from "./devAccount";
 import type { Remote } from "./ipc";
 
 const CONNECT_MS = 300;
+const OFFICIAL = "official";
+const OFFICIAL_ADDRESS = "wss://relay.example";
 const NO_KEYS = "A".repeat(128);
 
 let relay: string | null = null;
@@ -12,6 +15,26 @@ let devices: Remote["devices"] = [
 let offer: Remote["offer"] = null;
 let changed = () => {};
 
+function connect() {
+  const isAllowed = relay !== OFFICIAL || isSignedIn();
+  if (relay === null || !isAllowed) {
+    link = { state: relay === null ? "off" : "signedOut" };
+    return;
+  }
+  const connecting: Remote["link"] = { state: "connecting" };
+  link = connecting;
+  setTimeout(() => {
+    if (link === connecting) link = { state: "online" };
+    changed();
+  }, CONNECT_MS);
+}
+
+onSignIn(() => {
+  if (relay !== OFFICIAL) return;
+  connect();
+  changed();
+});
+
 type Args = { relay: string | null; id: string; changed: () => void };
 
 const commands: Record<string, (args: Args) => unknown> = {
@@ -20,19 +43,16 @@ const commands: Record<string, (args: Args) => unknown> = {
     changed = args.changed;
   },
   set_relay(args) {
-    if (args.relay !== null && !/^wss?:\/\/[^/?#@\s]+$/.test(args.relay)) {
+    const isAddress = args.relay !== null && args.relay !== OFFICIAL;
+    if (isAddress && !/^wss?:\/\/[^/?#@\s]+$/.test(args.relay!)) {
       throw `not of the form wss://<host>: "${args.relay}"`;
     }
     relay = args.relay;
     offer = null;
-    link = { state: relay === null ? "off" : "connecting" };
-    setTimeout(() => {
-      if (relay !== null) link = { state: "online" };
-      changed();
-    }, CONNECT_MS);
+    connect();
   },
   offer_pairing() {
-    const address = btoa(relay ?? "").replaceAll("=", "");
+    const address = btoa(relay === OFFICIAL ? OFFICIAL_ADDRESS : (relay ?? "")).replaceAll("=", "");
     offer = { code: `viiiv1:${NO_KEYS}${address}`, seconds: 300 };
   },
   cancel_pairing() {

@@ -1,5 +1,15 @@
 import { Channel, invoke as invokeHost } from "@tauri-apps/api/core";
-import type { Capability, Kind, Manager, Offer, Panel, Row, Store } from "@viiiv/client";
+import type {
+  Account,
+  AccountManager,
+  Capability,
+  Kind,
+  Manager,
+  Offer,
+  Panel,
+  Row,
+  Store,
+} from "@viiiv/client";
 import type { SlotValue } from "@viiiv/ui-tree";
 
 import { tracer } from "./trace";
@@ -7,9 +17,14 @@ import { tracer } from "./trace";
 export type Window = { ver: number; start: number; total: number; rows: Row[] };
 export type Match = { index: number; id: number; text: string };
 
+// Stands for the address of the Relay that needs an account.
+export const OFFICIAL_RELAY = "official";
+
 export type Remote = {
   relay: string | null;
-  link: { state: "off" | "connecting" | "online" } | { state: "failed"; reason: string };
+  link:
+    | { state: "off" | "connecting" | "online" | "signedOut" }
+    | { state: "failed"; reason: string };
   devices: { id: string; name: string; isConnected: boolean }[];
   offer: { code: string; seconds: number } | null;
 };
@@ -95,6 +110,20 @@ export const ipc = {
   offerPairing: () => write<void>("offer_pairing"),
   cancelPairing: () => write<void>("cancel_pairing"),
   revokeDevice: (id: string) => write<void>("revoke_device", { id }),
+  account: () => read<Account>("account"),
+  // The Host calls only the latest listener.
+  watchAccount: (listener: () => void) =>
+    write<void>("watch_account", { changed: callback(listener) }),
+};
+
+// The Host asks a server, which must not hold up edits.
+export const accountManager: AccountManager = {
+  startEmail: (email) => request<void>("start_email", { email }),
+  verifyEmail: (code) => request<void>("verify_email", { code }),
+  startGoogle: () => request<void>("start_google"),
+  cancelSignIn: () => request<void>("cancel_sign_in"),
+  refresh: () => request<void>("refresh_account"),
+  signOut: () => request<void>("sign_out"),
 };
 
 // Downloads take long on purpose, so they neither hold up edits nor count as slow.

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { encode } from "uqr";
 
-import { ipc, type Remote } from "./ipc";
+import { ipc, OFFICIAL_RELAY, type Remote } from "./ipc";
 
 const REMOTE = ["remote"];
 
@@ -10,6 +10,7 @@ const LINKS = {
   off: "切",
   connecting: "接続中…",
   online: "接続済み",
+  signedOut: "ログインが必要です",
   failed: "接続できません",
 };
 
@@ -32,6 +33,7 @@ export function RemoteSettings() {
   const change = useMutation({ mutationFn: (run: () => Promise<void>) => run() });
   if (!remote) return null;
   const { relay, link, devices, offer } = remote;
+  const isOfficial = relay === OFFICIAL_RELAY;
 
   return (
     <details>
@@ -47,10 +49,27 @@ export function RemoteSettings() {
       >
         <label>
           Relay
-          <input defaultValue={relay ?? ""} name="relay" placeholder="wss://…（空欄なら切）" />
+          <input
+            defaultValue={isOfficial ? "" : (relay ?? "")}
+            name="relay"
+            placeholder="wss://…（空欄なら切）"
+          />
         </label>
         <button type="submit">変更</button>
       </form>
+      {isOfficial ? (
+        <p>公式 Relay を使っています。</p>
+      ) : (
+        <button onClick={() => change.mutate(() => ipc.setRelay(OFFICIAL_RELAY))} type="button">
+          公式 Relay を使う
+        </button>
+      )}
+      {link.state === "signedOut" && (
+        <p role="alert">
+          公式 Relay を使うには、アカウントにログインしてください。自前の Relay
+          はログインなしで使えます。
+        </p>
+      )}
       {devices.length > 0 && <p>Relay を変えたら、各端末をもう一度 Pairing してください。</p>}
       {link.state === "failed" && <p role="alert">{link.reason}</p>}
       {offer ? (

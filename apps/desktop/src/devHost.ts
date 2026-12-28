@@ -1,5 +1,6 @@
 import type { Kind, Row } from "@viiiv/client";
 
+import { runAccount } from "./devAccount";
 import { panel, run as runPlugin, send } from "./devPanel";
 import type { DevRow } from "./devPlugins";
 import { runRemote } from "./devRemote";
@@ -174,5 +175,5 @@ function run(command: string, args: Args): unknown {
 }
 
 export async function invoke(command: string, args?: Record<string, unknown>) {
-  return runRemote(command, args) ?? run(command, args as Args);
+  return runAccount(command, args) ?? runRemote(command, args) ?? run(command, args as Args);
 }

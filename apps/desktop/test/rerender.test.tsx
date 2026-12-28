@@ -88,6 +88,7 @@ vi.mock("@tauri-apps/api/core", () => {
         const app = { version: "0.0.0", state: "unconfigured" };
         return { app, plugins: [], offers: [], catalog: { state: "unread" } };
       }
+      if (command === "account") return { plan: "none", signIn: null, problem: null };
       if (command === "remote") {
         return { relay: null, link: { state: "off" }, devices: [], offer: null };
       }

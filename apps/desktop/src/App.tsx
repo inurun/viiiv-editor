@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useSelected, useView } from "@viiiv/client";
 import { useRef, useState } from "react";
 
+import { AccountSettings } from "./AccountSettings";
 import { ipc, type Match } from "./ipc";
 import { PanelView } from "./PanelView";
 import { RemoteSettings } from "./RemoteSettings";
@@ -78,6 +79,7 @@ export function App() {
         {opened && <RowList key={opened.generation} ref={list} session={opened} />}
         <QueryClientProvider client={queries}>
           <aside>
+            <AccountSettings />
             <RemoteSettings />
             <StoreView />
             {opened && <PanelView key={opened.generation} session={opened} />}
