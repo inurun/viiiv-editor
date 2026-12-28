@@ -49,5 +49,5 @@ export function runRemote(command: string, args: Record<string, unknown> | undef
   if (!run) return undefined;
   const result = run(args as Args);
   if (command !== "remote") changed();
-  return result ?? null;
+  return Promise.resolve(result ?? null);
 }
