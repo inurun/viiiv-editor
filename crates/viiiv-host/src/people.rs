@@ -38,6 +38,7 @@ type Listener = Box<dyn Fn(&Change) + Send>;
 
 struct Occupant {
     who: String,
+    connection: u64,
     person: Person,
     changed: Listener,
 }
@@ -79,11 +80,13 @@ pub struct Place {
 
 impl Place {
     /// `who` has one place at a script at most, so a new connection replaces the one before.
+    /// An older one may come later, and then nobody sees its place.
     /// `changed` must not wait for the desk or for people.
     pub(crate) fn take(
         seat: Seat,
         id: u64,
         who: &str,
+        connection: u64,
         name: &str,
         role: Role,
         changed: impl Fn(&Change) + Send + 'static,
@@ -96,12 +99,16 @@ impl Place {
         };
         let occupant = Occupant {
             who: who.to_owned(),
+            connection,
             person,
             changed: Box::new(changed),
         };
         let mut occupants = seat.people().occupants();
-        occupants.retain(|_, other| other.who != who);
-        occupants.insert(id, occupant);
+        let is_newer = |other: &Occupant| other.who == who && other.connection > connection;
+        if !occupants.values().any(is_newer) {
+            occupants.retain(|_, other| other.who != who);
+            occupants.insert(id, occupant);
+        }
         drop(occupants);
         seat.people().tell(&Change::People);
         Self { seat, id }

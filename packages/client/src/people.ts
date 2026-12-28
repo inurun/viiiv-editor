@@ -7,7 +7,7 @@ export type Role = "owner" | "guest";
 export const ROLES: Record<Role, string> = { owner: "所有者", guest: "ゲスト" };
 
 // Somebody else who has the same Script open, and the row that they have selected.
-export type Person = { id: string; name: string; role: Role; row: number | null };
+export type Person = { id: number; name: string; role: Role; row: number | null };
 
 // Whoever moves changes only the rows that they leave and reach.
 export function createPeople() {

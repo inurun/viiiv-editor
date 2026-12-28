@@ -66,7 +66,7 @@ test("a device that may make a Script names it", async () => {
 test("others at the Script are shown with their rows, and why it was closed", async () => {
   const mock = createMock();
   await act(async () => host.workspace.set(mock));
-  await act(async () => mock.people.load([{ id: "1", name: "別の人", role: "owner", row: 2 }]));
+  await act(async () => mock.people.load([{ id: 1, name: "別の人", role: "owner", row: 2 }]));
   expect(container.textContent).toContain("別の人（所有者）");
   const rows = [...container.querySelectorAll("[data-row]")];
   expect(rows.filter((row) => row.textContent!.includes("別の人"))).toHaveLength(1);

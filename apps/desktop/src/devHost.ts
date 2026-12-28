@@ -37,7 +37,7 @@ type Args = {
 
 const scripts = new Map<string, Script>();
 // Somebody else is always at the second row of the first Script.
-const COLLEAGUE: Person = { id: "1", name: "開発用の端末 1", role: "guest", row: 2 };
+const COLLEAGUE: Person = { id: 1, name: "開発用の端末 1", role: "guest", row: 2 };
 
 const newRow = (id: number, kind: Kind, text: string): DevRow => ({
   id,

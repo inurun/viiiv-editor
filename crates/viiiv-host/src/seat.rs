@@ -14,6 +14,7 @@ use viiiv_plugin_host::{
 
 use crate::desk::{Desk, Reported};
 use crate::people::{Change, People, Place, Role};
+use crate::permit::Permit;
 use crate::projects::ScriptKey;
 use crate::session::{RowView, Session, describe};
 
@@ -139,6 +140,7 @@ struct Cause {
     base: Ver,
     /// Jobs that may still follow.
     chain: usize,
+    permit: Permit,
 }
 
 struct Started {
@@ -210,16 +212,18 @@ impl Seat {
     }
 
     /// Shows `name` to everybody else at the script until the place is dropped.
-    /// `who` is never shown. `changed` must not wait for the desk or for people.
+    /// `who` is never shown. A place of an older `connection` never replaces that of a newer one.
+    /// `changed` must not wait for the desk or for people.
     pub fn join(
         &self,
         who: &str,
+        connection: u64,
         name: &str,
         role: Role,
         changed: impl Fn(&Change) + Send + 'static,
     ) -> Place {
         let id = self.0.desk.next_number();
-        Place::take(self.clone(), id, who, name, role, changed)
+        Place::take(self.clone(), id, who, connection, name, role, changed)
     }
 
     fn changed(&self, by: Option<&ClientId>) {
@@ -264,7 +268,7 @@ impl Seat {
     }
 
     /// Hands over what a person did in `row` and performs what the plugin asks for.
-    /// `base` is the version that `author` saw.
+    /// `base` is the version that `author` saw. Once `permit` ends, nothing more is committed or started.
     pub fn send(
         &self,
         author: &ClientId,
@@ -272,6 +276,7 @@ impl Seat {
         id: &PluginId,
         row: RowId,
         event: Event,
+        permit: Permit,
     ) -> Reported<()> {
         let target = self.target(id)?;
         if let Some(open) = self.0.script.lock().as_mut() {
@@ -282,6 +287,7 @@ impl Seat {
             author: author.clone(),
             base,
             chain: MAX_CHAINED_JOBS,
+            permit,
         };
         self.deliver(&target, &event, None, &cause)?;
         self.changed(Some(author));
@@ -304,9 +310,20 @@ impl Seat {
         let Some((reads, jobs)) = self.answer(target, event, job, cause)? else {
             return Ok(());
         };
-        for started in jobs {
-            self.start(target.clone(), started, cause.clone());
+        let tickets: Vec<_> = jobs.iter().map(|started| started.ticket).collect();
+        let begun = cause.permit.run(|| {
+            for started in jobs {
+                self.start(target.clone(), started, cause.clone());
+            }
+        });
+        if begun.is_err() {
+            self.0.script.with_opening(target.opening, |open| {
+                let is_given_up = |running: &Running| tickets.contains(&running.ticket);
+                open.running.retain(|running| !is_given_up(running));
+            })?;
+            self.changed(None);
         }
+        begun?;
         let is_answer = matches!(event, Event::Rows(_));
         for range in reads.into_iter().filter(|_| !is_answer) {
             self.deliver(target, &Event::Rows(range), None, cause)?;
@@ -340,7 +357,12 @@ impl Seat {
             let has_data = reply.data.is_some();
             let performed = self.with_target(target, |open| {
                 let is_current = plugin.is_current(open.session.script(), &reply.seen);
-                is_current.then(|| self.perform(open, plugin, reply, cause))
+                is_current.then(|| {
+                    let performed = cause
+                        .permit
+                        .run(|| self.perform(open, plugin, reply, cause));
+                    performed.flatten()
+                })
             })?;
             if let Some(performed) = performed {
                 if has_data {
@@ -420,6 +442,7 @@ impl Seat {
             let is_latest = seat.is_latest(&target, ticket, &key);
             let (is_ok, ms) = (output.is_ok(), start.elapsed().as_millis());
             info!(job = ticket, is_ok, is_latest, ms, "job finished");
+            let permit = cause.permit.clone();
             let result = match (is_latest, cause.chain.checked_sub(1)) {
                 (false, _) => Ok(()),
                 (true, None) => Err("too many jobs in a row".to_owned()),
@@ -441,7 +464,10 @@ impl Seat {
             // Fails only if the script was closed, and the jobs with it.
             let _ = seat.0.script.with_opening(target.opening, |open| {
                 open.running.retain(|running| running.ticket != ticket);
-                if let Err(error) = result {
+                // The others at the script have no part in what somebody may not do anymore.
+                if let Err(error) = result
+                    && permit.run(|| ()).is_ok()
+                {
                     let error = error.chars().take(MAX_FAILURE_CHARS).collect();
                     open.failures.insert((key.plugin, key.row), error);
                 }

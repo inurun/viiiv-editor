@@ -82,7 +82,9 @@ fn main() -> Result<()> {
 }
 
 fn sit(desk: &Arc<Desk>, key: &ScriptKey) -> Result<Place> {
-    Ok(desk.seat(key)?.join("desktop", "PC", Role::Owner, |_| ()))
+    Ok(desk
+        .seat(key)?
+        .join("desktop", 0, "PC", Role::Owner, |_| ()))
 }
 
 /// Makes all rows with one commit, unless the script is already there.

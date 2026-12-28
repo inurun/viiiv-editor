@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use viiiv_core::{ClientId, Kind, RowId};
 use viiiv_host::{Desk, NO_SCRIPT, ProjectId, Role, ScriptKey, Seat};
+use viiiv_plugin_host::{Origin, PluginId};
 
 use super::*;
 use crate::channel::tests::{Greeter, greet};
@@ -728,8 +729,7 @@ fn a_device_sees_the_account_but_no_token() {
     let code = host.code();
     let phone = host.connect(&device, Some(&code)).unwrap();
     host.tell(&phone, &json!({ "type": "watchStore" }));
-    assert_eq!(host.hear(&phone).0["type"], "access");
-    let (first, _) = host.hear(&phone);
+    let first = host.hear_a(&phone, "account");
     let account = json!({
         "plan": "pro",
         "email": "person@example.com",
@@ -1067,6 +1067,84 @@ fn a_device_that_loses_its_grant_is_cut_off_from_the_script_at_once() {
         remote.offer(guest(Scope::Scripts([].into()))).is_err(),
         "nothing to share"
     );
+}
+
+#[test]
+fn rows_that_waited_for_the_script_are_not_sent_after_the_grant_is_gone() {
+    let mut host = Host::start(1);
+    let Shelves { other, .. } = Shelves::fill(&host);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    host.show(&phone, None);
+    let (id, remote, seat) = (host.id_of(0), host.remote.clone(), host.seat.clone());
+    seat.with(|_| {
+        host.tell(&phone, &show(&ScriptKey::default(), None));
+        // Long enough for the worker to wait for the script.
+        std::thread::sleep(Duration::from_millis(100));
+        let less = guest(Scope::Scripts([other].into()));
+        remote.set_grant(&id, &less).unwrap();
+    })
+    .unwrap();
+    loop {
+        let (message, _) = host.hear(&phone);
+        assert_ne!(message["type"], "rows");
+        if message["type"] == "closed" {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_job_of_a_device_commits_nothing_after_the_grant_is_gone() {
+    let (asked, requests) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (engine, _heard) = answering(move |_| {
+        asked.send(()).unwrap();
+        let _ = gate.recv();
+        let moras = json!([{ "text": "ア", "pitch": 5.0 }]);
+        let body = json!({ "accent_phrases": [{ "moras": moras }], "speedScale": 1.0 });
+        let body = body.to_string();
+        let length = body.len();
+        format!("200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}")
+    });
+    let mut host = Host::start(1);
+    let Shelves { other, .. } = Shelves::fill(&host);
+    let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
+    let offer = &store["offers"][0];
+    let plugin: PluginId = serde_json::from_value(offer["id"].clone()).unwrap();
+    let sha256 = serde_json::from_value(offer["sha256"].clone()).unwrap();
+    host.desk.install_plugin(&plugin, sha256, || true).unwrap();
+    let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
+    let shown = serde_json::from_value(store["plugins"][1]["pending"].clone()).unwrap();
+    host.desk
+        .decide(&plugin, |settings, manifest| {
+            settings.approve(manifest, &shown)?;
+            let origin = Origin::try_from(format!("http://{engine}"))?;
+            settings.set_origin(manifest, "engine", Some(origin))
+        })
+        .unwrap();
+
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let rows = host.show(&phone, Some(1));
+    let style = json!({
+        "type": "setSlot", "plugin": plugin, "row": 1, "slot": "style", "value": "3",
+    });
+    host.tell(&phone, &request(&rows, 1, &style));
+    requests.recv_timeout(WAIT).unwrap();
+    let ver = |host: &Host| host.seat.with(|session| session.window(0, 0).ver).unwrap();
+    let before = ver(&host);
+    let less = guest(Scope::Scripts([other].into()));
+    host.remote.set_grant(&host.id_of(0), &less).unwrap();
+    release.send(()).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let panel = serde_json::to_value(host.seat.panel(RowId(1)).unwrap()).unwrap();
+        if panel["plugins"][1]["isBusy"] == false {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "still busy");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(ver(&host), before);
 }
 
 #[test]

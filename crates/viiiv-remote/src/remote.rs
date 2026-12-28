@@ -381,6 +381,8 @@ impl Remote {
         standing.set_grant(Some(grant));
         let guest = Guest::start(Visit {
             remote: self.me.clone(),
+            // The number from the relay is random.
+            order: self.desk.next_number(),
             desk: self.desk.clone(),
             account: self.account.clone(),
             outlet,

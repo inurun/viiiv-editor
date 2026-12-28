@@ -191,7 +191,7 @@ test("somebody who moves re-renders only the rows that they leave and reach", as
     [12, [11, 12]],
   ] as const) {
     renders.length = 0;
-    host.people = [{ id: "1", name: "phone", role: "guest", row }];
+    host.people = [{ id: 1, name: "phone", role: "guest", row }];
     await settle(() => host.tell("people"));
     expect(renders.toSorted((a, b) => a - b)).toEqual(changed);
     expect(field(row).parentElement!.textContent).toContain("phone");

@@ -139,7 +139,9 @@ export const ipc = {
   setGrant: (id: string, grant: Grant) => write<void>("set_grant", { id, grant }),
   joinedHosts: () => read<{ id: string; name: string }[]>("joined_hosts"),
   joinHost: (host: JoinedHost) => write<void>("join_host", { host }),
-  updateJoined: (host: JoinedHost) => write<void>("update_joined", { host }),
+  // For the window of a joined Host, which has no other command.
+  joinedPaired: (secret: string) => write<void>("joined_paired", { secret }),
+  joinedOpened: (last: ScriptKey) => write<void>("joined_opened", { last }),
   openJoined: (id: string) => write<void>("open_joined", { id }),
   forgetJoined: (id: string) => write<void>("forget_joined", { id }),
   account: () => read<Account>("account"),

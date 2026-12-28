@@ -3,12 +3,13 @@ import { useState } from "react";
 
 import type { Grant, Project, Scope } from "./ipc";
 
-export const EVERYTHING: Grant = { role: "owner", scope: { type: "allProjects" } };
-
-const NOTES: Record<Role, string> = {
-  owner: "Script の編集に加えて、Plugin・アカウントの管理と Project の作成ができます。",
-  guest: "Script の編集と、Plugin の操作・再生だけができます。",
-};
+// Follows `may_create_script` and `may_create_project` of the Host.
+function noteOf(role: Role, scope: Scope["type"]) {
+  const canCreate = scope !== "scripts";
+  const edit = canCreate ? "Script の作成・編集" : "Script の編集";
+  if (role === "guest") return `${edit}と、Plugin の操作・再生だけができます。`;
+  return `${edit}に加えて、Plugin・アカウントの管理${canCreate ? "と Project の作成" : ""}ができます。この PC でプログラムを動かせるため、共有する範囲の外にも手が届きます。信頼できる自分の端末だけに選んでください。`;
+}
 
 const SCOPES: Record<Scope["type"], string> = {
   allProjects: "すべての Project",
@@ -30,21 +31,24 @@ export function describeGrant({ role, scope }: Grant, projects: readonly Project
 const keyOf = ({ projectId, scriptId }: ScriptKey) => `${projectId}/${scriptId}`;
 
 // Lets a person choose the role of a device and what is shared with it.
+// Without `initial`, whoever gets less than everything is a guest until the person says otherwise.
 export function GrantForm({
-  initial: { role: givenRole, scope: given },
+  initial,
   projects,
   label,
   submit,
   isDisabled = false,
 }: {
-  initial: Grant;
+  initial?: Grant;
   projects: readonly Project[];
   label: string;
   submit: (grant: Grant) => void;
   isDisabled?: boolean;
 }) {
-  const [role, setRole] = useState(givenRole);
+  const given: Scope = initial?.scope ?? { type: "allProjects" };
   const [type, setType] = useState(given.type);
+  const [chosenRole, setRole] = useState(initial?.role);
+  const role = chosenRole ?? (type === "allProjects" ? "owner" : "guest");
   const [chosen, setChosen] = useState<ReadonlySet<string>>(
     new Set(
       given.type === "projects" ? given.ids : given.type === "scripts" ? given.ids.map(keyOf) : [],
@@ -96,7 +100,6 @@ export function GrantForm({
           ))}
         </select>
       </label>
-      <p>{NOTES[role]}</p>
       <label>
         共有する範囲
         <select
@@ -111,6 +114,7 @@ export function GrantForm({
           ))}
         </select>
       </label>
+      <p>{noteOf(role, type)}</p>
       {choices.length > 0 && (
         <fieldset>
           <legend>{SCOPES[type]}</legend>

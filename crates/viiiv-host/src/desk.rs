@@ -378,7 +378,8 @@ impl Desk {
         self.shelf.get_or_init(open).as_ref().map_err(Clone::clone)
     }
 
-    pub(crate) fn next_number(&self) -> u64 {
+    /// Every number is higher than those before.
+    pub fn next_number(&self) -> u64 {
         self.numbers.fetch_add(1, Ordering::Relaxed)
     }
 }

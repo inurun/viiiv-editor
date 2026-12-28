@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { encode } from "uqr";
 
-import { describeGrant, EVERYTHING, GrantForm } from "./GrantForm";
+import { describeGrant, GrantForm } from "./GrantForm";
 import { ipc, OFFICIAL_RELAY, type Grant, type Project, type Remote } from "./ipc";
 
 const REMOTE = ["remote"];
@@ -77,7 +77,6 @@ export function RemoteSettings({ projects }: { projects: readonly Project[] }) {
         <Offer cancel={() => change.mutate(ipc.cancelPairing)} offer={offer} projects={projects} />
       ) : (
         <GrantForm
-          initial={EVERYTHING}
           isDisabled={link.state !== "online"}
           label="招待コードを作る"
           projects={projects}

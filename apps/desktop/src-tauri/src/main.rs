@@ -11,12 +11,12 @@ use std::fs;
 use std::sync::Arc;
 
 use tauri::async_runtime::spawn_blocking;
-use tauri::ipc::{Channel, Response};
+use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Kind, RowId, Ver};
 use viiiv_host::{
-    Account, AccountView, App, Desk, Match, OFFICIAL_CLOUD, Panel, Person, ProjectId, ProjectView,
-    Reported, ScriptId, Store, Window,
+    Account, AccountView, App, Desk, Match, OFFICIAL_CLOUD, Panel, Permit, Person, ProjectId,
+    ProjectView, Reported, ScriptId, ScriptKey, Store, Window,
 };
 use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, WasmHash};
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
@@ -227,7 +227,7 @@ fn plugin_action(
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
     let event = Event::Action { row, action };
-    seat.send(&author, base, &plugin, row, event)
+    seat.send(&author, base, &plugin, row, event, Permit::always())
 }
 
 #[tauri::command(async)]
@@ -249,7 +249,7 @@ fn plugin_slot(
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
     let event = Event::SlotChanged { row, slot, value };
-    seat.send(&author, base, &plugin, row, event)
+    seat.send(&author, base, &plugin, row, event, Permit::always())
 }
 
 #[tauri::command(async)]
@@ -407,13 +407,15 @@ fn join_host(app: AppHandle, hosts: Hosts, host: JoinedHost) -> Reported<()> {
     windows::open(&app, &label, &name)
 }
 
-/// Saves what the window of a joined Host has learned about it.
+/// The window has paired with its Host, so the code is not needed anymore.
 #[tauri::command(async)]
-fn update_joined(window: WebviewWindow, hosts: Hosts, host: JoinedHost) -> Reported<()> {
-    if windows::joined_label(&host.id)? != window.label() {
-        return Err("another window belongs to that Host".to_owned());
-    }
-    hosts.update(host)
+fn joined_paired(window: WebviewWindow, hosts: Hosts, secret: String) -> Reported<()> {
+    hosts.paired(windows::joined_id(window.label())?, &secret)
+}
+
+#[tauri::command(async)]
+fn joined_opened(window: WebviewWindow, hosts: Hosts, last: ScriptKey) -> Reported<()> {
+    hosts.opened(windows::joined_id(window.label())?, last)
 }
 
 #[tauri::command(async)]
@@ -486,7 +488,69 @@ fn server(name: &str, official: &str) -> String {
     other.flatten().unwrap_or_else(|| official.to_owned())
 }
 
+fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        subject,
+        projects,
+        watch_projects,
+        create_project,
+        register_project,
+        unregister_project,
+        open_project,
+        create_script,
+        open_script,
+        people,
+        select_row,
+        window,
+        search,
+        insert_row,
+        delete_row,
+        set_text,
+        undo,
+        redo,
+        flush,
+        panel,
+        plugin_action,
+        plugin_slot,
+        artifact,
+        store,
+        watch_store,
+        refresh_store,
+        install_plugin,
+        sideload_plugin,
+        remove_plugin,
+        update_app,
+        enable_plugin,
+        approve_plugin,
+        revoke_plugin,
+        set_origin,
+        reload_plugin,
+        remote,
+        watch_remote,
+        set_relay,
+        offer_pairing,
+        cancel_pairing,
+        revoke_device,
+        set_grant,
+        joined_hosts,
+        join_host,
+        joined_paired,
+        joined_opened,
+        open_joined,
+        forget_joined,
+        account,
+        watch_account,
+        start_email,
+        verify_email,
+        start_google,
+        cancel_sign_in,
+        refresh_account,
+        sign_out
+    ]
+}
+
 fn main() -> tauri::Result<()> {
+    let commands = commands();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -521,62 +585,13 @@ fn main() -> tauri::Result<()> {
                 window.state::<Windows>().leave(window.label());
             }
         })
-        .invoke_handler(tauri::generate_handler![
-            subject,
-            projects,
-            watch_projects,
-            create_project,
-            register_project,
-            unregister_project,
-            open_project,
-            create_script,
-            open_script,
-            people,
-            select_row,
-            window,
-            search,
-            insert_row,
-            delete_row,
-            set_text,
-            undo,
-            redo,
-            flush,
-            panel,
-            plugin_action,
-            plugin_slot,
-            artifact,
-            store,
-            watch_store,
-            refresh_store,
-            install_plugin,
-            sideload_plugin,
-            remove_plugin,
-            update_app,
-            enable_plugin,
-            approve_plugin,
-            revoke_plugin,
-            set_origin,
-            reload_plugin,
-            remote,
-            watch_remote,
-            set_relay,
-            offer_pairing,
-            cancel_pairing,
-            revoke_device,
-            set_grant,
-            joined_hosts,
-            join_host,
-            update_joined,
-            open_joined,
-            forget_joined,
-            account,
-            watch_account,
-            start_email,
-            verify_email,
-            start_google,
-            cancel_sign_in,
-            refresh_account,
-            sign_out
-        ])
+        .invoke_handler(move |invoke| {
+            let label = invoke.message.webview_ref().label();
+            if windows::may_call(label, invoke.message.command()) {
+                return commands(invoke);
+            }
+            invoke.resolver.reject("this window may not do that");
+            true
+        })
         .run(tauri::generate_context!())
 }

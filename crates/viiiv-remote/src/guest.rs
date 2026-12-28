@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockRea
 use serde::Serialize;
 use viiiv_core::{Body, ClientId, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
-    Account, Change, Desk, NO_SCRIPT, Place, ProjectId, Reported, RowView, ScriptId, ScriptKey,
-    Seat, describe,
+    Account, Change, Desk, NO_SCRIPT, Permit, Place, ProjectId, Reported, RowView, ScriptId,
+    ScriptKey, Seat, describe,
 };
 use viiiv_plugin_host::{Event, Origin, PluginId};
 
@@ -190,6 +190,8 @@ impl Stale {
 /// A paired device that has just connected.
 pub(crate) struct Visit {
     pub(crate) remote: Weak<Remote>,
+    /// Higher than that of every visit before.
+    pub(crate) order: u64,
     pub(crate) desk: Arc<Desk>,
     pub(crate) account: Arc<Account>,
     pub(crate) outlet: Outlet,
@@ -350,6 +352,17 @@ impl Stage {
         self.visit.standing.is(|grant| grant.allows(at))
     }
 
+    /// Lasts as long as the script is shared with the device.
+    fn permit(&self, at: &ScriptKey) -> Permit {
+        let (standing, at) = (self.visit.standing.clone(), at.clone());
+        Permit::new(move |run| {
+            let grant = standing.grant();
+            if grant.as_ref().is_some_and(|grant| grant.allows(&at)) {
+                run();
+            }
+        })
+    }
+
     /// Sends nothing if the device has the same already.
     fn send_new(&self, shown: &mut Vec<u8>, message: &ToDevice) {
         if let Ok(json) = serde_json::to_vec(message)
@@ -469,6 +482,7 @@ impl Rows {
     fn enter(&mut self, at: &ScriptKey) -> Reported<Place> {
         self.leave();
         let Visit {
+            order,
             device,
             name,
             standing,
@@ -477,7 +491,7 @@ impl Rows {
         let seat = self.stage.seat(at)?;
         let role = standing.grant().as_ref().ok_or(NO_SCRIPT)?.role;
         let (is_stale, inputs) = (self.is_stale.clone(), self.inputs.clone());
-        Ok(seat.join(&device.id(), name, role, move |change| {
+        Ok(seat.join(&device.id(), *order, name, role, move |change| {
             let what = match change {
                 Change::Content { .. } => CONTENT,
                 Change::People => PEOPLE,
@@ -506,11 +520,11 @@ impl Rows {
     /// Tells what the device may see and do, and closes its script if that is no longer part of it.
     fn update_access(&mut self) {
         let Visit { desk, standing, .. } = &self.stage.visit;
-        // Reading the folders takes longer than a commit may wait for the grant.
+        // Reading the folders takes a while, and the grant may change meanwhile.
+        let projects = desk.projects().unwrap_or_default().into_iter();
         let Some(grant) = standing.grant().clone() else {
             return;
         };
-        let projects = desk.projects().unwrap_or_default().into_iter();
         let projects = projects.filter(|project| grant.sees(&project.id));
         let projects = projects.map(|project| {
             let mut scripts = project.scripts;
@@ -599,10 +613,6 @@ impl Rows {
         };
         let seat = place.seat().clone();
         let at = seat.key();
-        if !self.stage.may_show(at) {
-            self.close(at, NOT_SHARED.to_owned());
-            return;
-        }
         let (start, count) = self.range;
         let selected = self.stage.showing().as_ref().and_then(|now| now.row);
         let view = seat.with(|session| {
@@ -610,6 +620,11 @@ impl Rows {
             let selected = selected.and_then(|id| session.row(id));
             (window, selected)
         });
+        // The grant may have changed while this waited for the script.
+        if !self.stage.may_show(at) {
+            self.close(at, NOT_SHARED.to_owned());
+            return;
+        }
         let (window, selected) = match view {
             Ok(view) => view,
             Err(reason) => {
@@ -814,7 +829,14 @@ impl Plugins {
                 event,
             } => {
                 let sent = if self.stage.may_show(seat.key()) {
-                    seat.send(&author, base, &plugin, row, event)
+                    seat.send(
+                        &author,
+                        base,
+                        &plugin,
+                        row,
+                        event,
+                        self.stage.permit(seat.key()),
+                    )
                 } else {
                     Err(NOT_SHARED.to_owned())
                 };
@@ -922,7 +944,11 @@ impl Plugins {
             file.take(ARTIFACT_PART_BYTES).read_to_end(&mut part)?;
             Ok((total, part))
         };
-        read().map_err(|error| error.to_string())
+        let part = read().map_err(|error| error.to_string())?;
+        if !self.stage.may_show(at) {
+            return Err(NO_SCRIPT.to_owned());
+        }
+        Ok(part)
     }
 }
 

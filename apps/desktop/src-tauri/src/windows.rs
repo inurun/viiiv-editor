@@ -14,6 +14,8 @@ use crate::joined::{Joined, JoinedHost};
 const MAIN: &str = "main";
 const PROJECT: &str = "project-";
 const JOINED: &str = "joined-";
+/// All that the page of a joined Host may ask of this PC, since it works on what another PC sends.
+const OF_JOINED: [&str; 3] = ["subject", "joined_paired", "joined_opened"];
 /// What the others at a script call this PC.
 const NAME: &str = "PC";
 
@@ -60,12 +62,21 @@ pub(crate) fn joined_label(id: &str) -> Reported<String> {
     Ok(format!("{JOINED}{id}"))
 }
 
+pub(crate) fn joined_id(label: &str) -> Reported<&str> {
+    let id = label.strip_prefix(JOINED);
+    id.ok_or_else(|| "this window does not show the Host of another PC".to_owned())
+}
+
+pub(crate) fn may_call(label: &str, command: &str) -> bool {
+    joined_id(label).is_err() || OF_JOINED.contains(&command)
+}
+
 pub(crate) fn subject(label: &str, hosts: &Joined) -> Reported<Subject> {
-    match label.strip_prefix(JOINED) {
-        Some(id) => hosts.find(id).map(|host| Subject::Joined {
+    match joined_id(label) {
+        Ok(id) => hosts.find(id).map(|host| Subject::Joined {
             host: Box::new(host),
         }),
-        None => project_of(label).map(|id| Subject::Project { id }),
+        Err(_) => project_of(label).map(|id| Subject::Project { id }),
     }
 }
 
@@ -113,7 +124,7 @@ impl Windows {
         let project = project_of(label)?;
         let seat = desk.seat(&ScriptKey { project, script })?;
         let me = author(label);
-        let place = seat.join(label, NAME, Role::Owner, move |change| match change {
+        let place = seat.join(label, 0, NAME, Role::Owner, move |change| match change {
             Change::Content { by } if *by == Some(&me) => {}
             Change::Content { .. } => changed(News::Content),
             Change::People => changed(News::People),
@@ -183,6 +194,16 @@ mod tests {
     }
 
     #[test]
+    fn the_window_of_a_joined_host_manages_nothing_on_this_pc() {
+        let joined = joined_label("abc").unwrap();
+        for command in ["remote", "offer_pairing", "sideload_plugin", "join_host"] {
+            assert!(!may_call(&joined, command), "{command}");
+            assert!(may_call(MAIN, command) && may_call("project-a", command));
+        }
+        assert!(OF_JOINED.iter().all(|command| may_call(&joined, command)));
+    }
+
+    #[test]
     fn windows_work_apart_and_hear_only_of_others() {
         let dir = tempfile::tempdir().unwrap();
         let desk = Arc::new(Desk::new(dir.path().to_owned()));
@@ -211,7 +232,7 @@ mod tests {
         let total = |label| seat(label).with(|session| session.window(0, 0).total);
         assert_eq!((total(MAIN).unwrap(), total(&label).unwrap()), (2, 0));
 
-        let phone = seat(&label).join("phone", "phone", Role::Guest, |_| ());
+        let phone = seat(&label).join("phone", 0, "phone", Role::Guest, |_| ());
         phone.select(None);
         assert!(news.try_iter().all(|news| news == News::People));
         assert_eq!(windows.people(&label, &ScriptId::default()).len(), 1);

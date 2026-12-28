@@ -88,6 +88,23 @@ test("an invitation says what it shares, and shares nothing by accident", async 
   await shows("招待コードを作る");
 });
 
+test("whoever gets less than everything is a guest unless the person says otherwise", async () => {
+  const role = () => container.querySelector<HTMLSelectElement>("[name=role]")!.value;
+  expect(role()).toBe("owner");
+  expect(container.textContent).toContain("共有する範囲の外にも手が届きます");
+  expect(container.textContent).toContain("と Project の作成");
+  await choose(container, "scope", "projects");
+  expect(role()).toBe("guest");
+  expect(container.textContent).toContain("Script の作成・編集と、Plugin の操作・再生だけ");
+  await choose(container, "scope", "scripts");
+  expect(role()).toBe("guest");
+  expect(container.textContent).not.toContain("Script の作成");
+  await choose(container, "role", "owner");
+  expect(container.textContent).not.toContain("Project の作成");
+  await choose(container, "scope", "projects");
+  expect(role()).toBe("owner");
+});
+
 test("the role and the scope of a device can be changed", async () => {
   expect(devices()[0]!.textContent).toContain("ゲスト：既定");
   const edit = [...devices()[0]!.querySelectorAll("button")].find(

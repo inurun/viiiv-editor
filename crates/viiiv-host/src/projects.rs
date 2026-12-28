@@ -10,7 +10,7 @@ use viiiv_plugin_host::{is_portable_name, is_shown};
 
 use crate::desk::Reported;
 use crate::private::save_private;
-use crate::session::Session;
+use crate::session::{Session, describe};
 
 const LIST: &str = "projects.json";
 const PROJECTS: &str = "projects";
@@ -384,7 +384,7 @@ fn make_script(root: &Path, id: &ScriptId) -> io::Result<()> {
     }
     Session::open(&folder)
         .map(drop)
-        .map_err(|error| io::Error::other(error.to_string()))
+        .map_err(|error| io::Error::other(describe(&error)))
 }
 
 /// The script that is always there. Its project is apart from what `dir` holds for this PC, such as keys.

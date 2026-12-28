@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::{Value, json};
@@ -11,6 +12,7 @@ use viiiv_plugin_host::{Capability, Event, Origin, SlotValue};
 
 use super::*;
 use crate::people::{Place, Role};
+use crate::permit::Permit;
 use crate::projects::default_script;
 use crate::session::Session;
 
@@ -127,7 +129,7 @@ impl Client {
     fn at(desk: &Arc<Desk>, key: &ScriptKey) -> Self {
         let (sender, changes): (Sender<()>, _) = mpsc::channel();
         let seat = desk.seat(key).unwrap();
-        let place = seat.join("test", "test", Role::Owner, move |change| {
+        let place = seat.join("test", 0, "test", Role::Owner, move |change| {
             if matches!(change, Change::Content { by: None }) {
                 sender.send(()).unwrap_or_default();
             }
@@ -215,8 +217,14 @@ impl Client {
     }
 
     fn send(&self, row: RowId, event: Event) -> Reported<()> {
-        self.seat
-            .send(&author(), Ver::MAX, &self.voicevox, row, event)
+        self.seat.send(
+            &author(),
+            Ver::MAX,
+            &self.voicevox,
+            row,
+            event,
+            Permit::always(),
+        )
     }
 
     fn choose_style(&self, row: RowId, style: &str) {
@@ -474,6 +482,55 @@ fn a_failed_job_is_shown_until_the_next_action() {
     assert!(client.panel(row)["error"].is_string());
 }
 
+#[test]
+fn a_plugin_commits_and_starts_nothing_for_somebody_who_is_not_allowed_anymore() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::start();
+    let (client, row) = Client::ready(dir.path(), &engine);
+    client.choose_style(row, "3");
+    client.settle(row);
+    client.set_text(row, "昨日");
+    let ver = || {
+        client
+            .seat
+            .with(|session| session.window(0, 0).ver)
+            .unwrap()
+    };
+    let is_allowed = Arc::new(AtomicBool::new(true));
+    let guard = is_allowed.clone();
+    let permit = Permit::new(move |run| {
+        if guard.load(Ordering::Relaxed) {
+            run();
+        }
+    });
+    let press = |action: &str| {
+        let action = action.to_owned();
+        let event = Event::Action { row, action };
+        let (id, permit) = (&client.voicevox, permit.clone());
+        client
+            .seat
+            .send(&author(), Ver::MAX, id, row, event, permit)
+    };
+
+    let (asked, before) = (engine.count("/audio_query"), ver());
+    let gate = engine.gate.lock().unwrap();
+    press("read").unwrap();
+    engine.wait_for("/audio_query", asked + 1);
+    is_allowed.store(false, Ordering::Relaxed);
+    drop(gate);
+    client.settle(row);
+    assert_eq!(ver(), before);
+    assert_eq!(client.panel(row)["error"], Value::Null);
+    assert!(press("read").is_err());
+    assert_eq!(engine.count("/audio_query"), asked + 1);
+    assert_eq!(client.panel(row)["isBusy"], false);
+
+    is_allowed.store(true, Ordering::Relaxed);
+    press("read").unwrap();
+    client.settle(row);
+    assert!(ver() > before);
+}
+
 /// Waits for the thread that closes scripts.
 fn until(is_done: impl Fn() -> bool) {
     let deadline = Instant::now() + WAIT;
@@ -518,7 +575,7 @@ fn clients_of_one_script_share_it_and_other_scripts_stay_apart() {
     let plain: PluginId = "viiiv.plain-speaker".to_owned().try_into().unwrap();
     let action = "assign:ナレーター".to_owned();
     let event = Event::Action { row, action };
-    let _ = second.send(&author(), Ver::MAX, &plain, row, event);
+    let _ = second.send(&author(), Ver::MAX, &plain, row, event, Permit::always());
     let panels = [&first.seat, &second].map(|seat| {
         let panel = seat.panel(row).unwrap().unwrap();
         serde_json::to_value(panel).unwrap()
@@ -641,12 +698,12 @@ fn people_see_each_other_but_not_themselves() {
     let desk = Arc::new(Desk::new(dir.path().to_owned()));
     let seat = desk.seat(&ScriptKey::default()).unwrap();
     let (sender, changes) = mpsc::channel();
-    let first = seat.join("1", "PC", Role::Owner, move |change| {
+    let first = seat.join("1", 0, "PC", Role::Owner, move |change| {
         if matches!(change, Change::People) {
             sender.send(()).unwrap_or_default();
         }
     });
-    let second = seat.join("2", "phone", Role::Guest, |_| ());
+    let second = seat.join("2", 1, "phone", Role::Guest, |_| ());
     second.select(Some(RowId(4)));
     let seen = |place: &Place| serde_json::to_value(place.others()).unwrap();
     let phone = json!([{ "id": second_id(&first), "name": "phone", "role": "guest", "row": 4 }]);
@@ -657,10 +714,17 @@ fn people_see_each_other_but_not_themselves() {
     assert!(changes.try_recv().is_err(), "nothing changed");
 
     // The connection before may end only after the new one has begun.
-    let again = seat.join("2", "phone", Role::Guest, |_| ());
+    let again = seat.join("2", 2, "phone", Role::Guest, |_| ());
     drop(second);
     assert_eq!(first.others().len(), 1);
     assert_eq!(again.others().len(), 1);
+    // It may even take its place later than the new one.
+    let shown = second_id(&first);
+    let late = seat.join("2", 1, "phone", Role::Guest, |_| ());
+    late.select(Some(RowId(9)));
+    assert_eq!(second_id(&first), shown);
+    drop(late);
+    assert_eq!(second_id(&first), shown);
     drop(again);
     assert!(first.others().is_empty());
 }

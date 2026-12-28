@@ -16,20 +16,18 @@ const STATES = {
   refused: "相手の PC に拒否されました。新しい招待コードで参加し直してください。",
 };
 
+// The person can go on without it, since the Host still knows this PC.
+const ignore = () => {};
+
 function connect(host: JoinedHost) {
-  let known = host;
-  // The person can go on without it, since the Host still knows this PC.
-  const save = (change: Partial<JoinedHost>) => {
-    known = { ...known, ...change };
-    ipc.updateJoined(known).catch(() => {});
-  };
+  const { secret } = host.pairing;
   return connectHost({
     pairing: host.pairing,
     name: host.me,
     last: host.last,
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
-    onPaired: (pairing) => save({ pairing }),
-    onOpened: (last) => save({ last }),
+    onPaired: () => void (secret && ipc.joinedPaired(secret).catch(ignore)),
+    onOpened: (last) => void ipc.joinedOpened(last).catch(ignore),
     ...(tracer && {
       wrapSlots: tracer.slots,
       measure: (action, run) => tracer!.measure(`host.${action}`, run),

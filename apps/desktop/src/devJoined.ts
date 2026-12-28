@@ -1,3 +1,5 @@
+import type { ScriptKey } from "@viiiv/client";
+
 import { subjectOfProject } from "./devProjects";
 import type { JoinedHost, Subject } from "./ipc";
 
@@ -9,11 +11,15 @@ const save = (hosts: JoinedHost[]) => sessionStorage.setItem(KEY, JSON.stringify
 const without = (id: string) => load().filter((host) => host.id !== id);
 const show = (id: string) => void globalThis.open(`?joined=${encodeURIComponent(id)}`);
 
-type Args = { id: string; host: JoinedHost };
+const here = () => new URLSearchParams(globalThis.location?.search).get("joined");
+const update = (change: (host: JoinedHost) => JoinedHost) =>
+  save(load().map((host) => (host.id === here() ? change(host) : host)));
+
+type Args = { id: string; host: JoinedHost; secret: string; last: ScriptKey };
 
 const commands: Record<string, (args: Args) => unknown> = {
   subject(): Subject {
-    const id = new URLSearchParams(globalThis.location?.search).get("joined");
+    const id = here();
     if (id === null) return subjectOfProject();
     const host = load().find((found) => found.id === id);
     if (!host) throw "this PC does not know that Host";
@@ -24,7 +30,13 @@ const commands: Record<string, (args: Args) => unknown> = {
     save([...without(host.id), host]);
     show(host.id);
   },
-  update_joined: ({ host }) => save([...without(host.id), host]),
+  joined_paired: ({ secret }) =>
+    update((host) =>
+      host.pairing.secret === secret
+        ? { ...host, pairing: { ...host.pairing, secret: null } }
+        : host,
+    ),
+  joined_opened: ({ last }) => update((host) => ({ ...host, last })),
   open_joined: ({ id }) => show(id),
   forget_joined: ({ id }) => save(without(id)),
 };

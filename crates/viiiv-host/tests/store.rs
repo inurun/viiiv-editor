@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tracing_subscriber::fmt::MakeWriter;
 use viiiv_core::{ClientId, Kind, RowId, Ver};
-use viiiv_host::{Desk, ScriptKey, Seat, Session, default_script};
+use viiiv_host::{Desk, Permit, ScriptKey, Seat, Session, default_script};
 use viiiv_plugin_host::{Event, PluginId, SlotValue, WasmHash};
 
 const PLUGIN: &str = "com.example.hostile";
@@ -221,7 +221,14 @@ impl Host {
         let slot = "slider".to_owned();
         let value = SlotValue::Number(0.5);
         let event = Event::SlotChanged { row, slot, value };
-        self.seat.send(&author(), Ver::MAX, &id(PLUGIN), row, event)
+        self.seat.send(
+            &author(),
+            Ver::MAX,
+            &id(PLUGIN),
+            row,
+            event,
+            Permit::always(),
+        )
     }
 
     /// The Persisted files of the script after everything is written back.
@@ -592,7 +599,7 @@ fn the_log_names_what_happened_but_no_text_of_a_script() {
     let event = Event::Action { row, action };
     let plugin = id(PLUGIN);
     host.seat
-        .send(&author(), Ver::MAX, &plugin, row, event)
+        .send(&author(), Ver::MAX, &plugin, row, event, Permit::always())
         .unwrap();
     let is_busy = || {
         let panel = serde_json::to_string(&host.seat.panel(row).unwrap());
