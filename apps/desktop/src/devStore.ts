@@ -108,6 +108,7 @@ function view(plugin: Held): Plugin {
       "connect-http" in capability ? [{ name: "engine", declared: ENGINE, origin }] : [],
     ),
     update: update ? offerOf(update) : null,
+    movedTo: null,
   };
 }
 

@@ -40,6 +40,8 @@ export type Plugin = {
   pending: Capability[];
   endpoints: Endpoint[];
   update: Offer | null;
+  // The store has it in this other tier, which is no update.
+  movedTo: Tier | null;
 };
 
 export type Release = { version: string; notes: string };
@@ -81,6 +83,9 @@ export const TIERS: Record<Tier, string> = {
 
 export const tierOf = ({ tier, isSideloaded }: Pick<Plugin, "tier" | "isSideloaded">) =>
   isSideloaded ? `${TIERS[tier]}・ストア外` : TIERS[tier];
+
+export const describeMove = (movedTo: Tier) =>
+  `ストアでの区分が「${TIERS[movedTo]}」に変わりました。更新するには、削除してから入れ直してください。許可は聞き直します。`;
 
 export const THIRD_PARTY_WARNING =
   "第三者の Plugin です。viiiv は中身を確かめていません。作者を信頼できるときだけ入れてください。";

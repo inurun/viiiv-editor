@@ -19,6 +19,7 @@ export {
   byTier,
   describeApp,
   describeCatalog,
+  describeMove,
   REMOVAL_NOTE,
   THIRD_PARTY_WARNING,
   TIERS,

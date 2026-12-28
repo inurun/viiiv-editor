@@ -4,6 +4,7 @@ import {
   describe,
   describeApp,
   describeCatalog,
+  describeMove,
   REMOVAL_NOTE,
   THIRD_PARTY_WARNING,
   TIERS,
@@ -259,7 +260,7 @@ export function Approval({ plugin, manager }: { plugin: Plugin; manager: Manager
 
 function Installed({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
   const change = useAction();
-  const { id, tier, version, isEnabled, approved, endpoints, update } = plugin;
+  const { id, tier, version, isEnabled, approved, endpoints, update, movedTo } = plugin;
   return (
     <View style={styles.item}>
       <Text>
@@ -291,6 +292,7 @@ function Installed({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
       {update && (
         <InstallButton label={`${update.version} に更新`} manager={manager} offer={update} />
       )}
+      {movedTo && <Text>{describeMove(movedTo)}</Text>}
       {isEnabled && <Approval manager={manager} plugin={plugin} />}
       {isEnabled &&
         endpoints.map((endpoint) => (

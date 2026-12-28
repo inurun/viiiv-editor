@@ -5,6 +5,7 @@ import {
   describe,
   describeApp,
   describeCatalog,
+  describeMove,
   REMOVAL_NOTE,
   THIRD_PARTY_WARNING,
   TIERS,
@@ -224,7 +225,7 @@ export function Approval({ plugin }: { plugin: Plugin }) {
 
 function Installed({ plugin }: { plugin: Plugin }) {
   const change = useAction();
-  const { id, tier, version, isEnabled, approved, endpoints, update } = plugin;
+  const { id, tier, version, isEnabled, approved, endpoints, update, movedTo } = plugin;
   return (
     <section aria-label={id}>
       <h3>
@@ -242,6 +243,7 @@ function Installed({ plugin }: { plugin: Plugin }) {
         />
       )}
       {update && <InstallButton label={`${update.version} に更新`} offer={update} />}
+      {movedTo && <p>{describeMove(movedTo)}</p>}
       {isEnabled && <Approval plugin={plugin} />}
       {approved.length > 0 && (
         <button onClick={() => change.mutate(() => manager.revoke(id))} type="button">

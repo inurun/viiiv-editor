@@ -33,13 +33,14 @@ const plugin = (id: string, changed: Partial<Plugin>): Plugin => ({
   pending: [],
   endpoints: [],
   update: null,
+  movedTo: null,
   ...changed,
 });
 
 const plain = plugin("plain", { tier: "built-in" });
 const store = createValue<Store | null>({
   app: { version: "0.0.0", state: "available", release: { version: "0.1.0", notes: "" } },
-  plugins: [plain, plugin("asks", { pending: [{ "read-ext": "pitch" }] })],
+  plugins: [plain, plugin("asks", { pending: [{ "read-ext": "pitch" }], movedTo: "official" })],
   offers: [offer("official", "official"), offer("third", "third-party")],
   catalog: { state: "unread" },
 });
@@ -81,7 +82,14 @@ test("the store asks for the catalog when a person opens it", async () => {
   expect(manager.refresh).not.toHaveBeenCalled();
   await press("Plugin（許可待ち 1）");
   expect(manager.refresh).toHaveBeenCalledTimes(1);
-  for (const shown of ["公式", "第三者", "標準", "確認済み", "0.1.0 に更新できます"]) {
+  for (const shown of [
+    "公式",
+    "第三者",
+    "標準",
+    "確認済み",
+    "0.1.0 に更新できます",
+    "「公式」に変わりました",
+  ]) {
     expect(container.textContent).toContain(shown);
   }
 });
