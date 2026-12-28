@@ -25,6 +25,7 @@ const check = (token: string) => verify(token, published(key).keys, expected);
 test("a valid token names its user", async () => {
   assert.equal(await check(issue(key, { sub: "a" })), "a");
   assert.equal(await check(issue(key, { aud: ["other", AUDIENCE] })), "user");
+  assert.equal(await check(issue(key, { nbf: Math.floor(Date.now() / 1_000) })), "user");
   const elsewhere = issue(key, { iss: "https://other.example", aud: "other" });
   assert.equal(await check(elsewhere), null);
   assert.equal(await verify(elsewhere, published(key).keys, {}), "user");
@@ -40,6 +41,8 @@ test("every flaw makes a token worthless", async () => {
     "without an end": issue(key, { exp: undefined }),
     "with an end that is a text": issue(key, { exp: `${now + 900}` }),
     "from the future": issue(key, { iat: now + 600 }),
+    "that starts later": issue(key, { nbf: now + 600 }),
+    "with a start that is a text": issue(key, { nbf: `${now}` }),
     "of another issuer": issue(key, { iss: "https://other.example" }),
     "for another audience": issue(key, { aud: "other" }),
     "without a user": issue(key, { sub: undefined }),
@@ -75,6 +78,13 @@ test("only Ed25519 keys for signatures are used", async () => {
     // oxlint-disable-next-line no-await-in-loop
     assert.equal(await verify(issue(key), keys, expected), null);
   }
+});
+
+test("a broken key does not take the others with it", async () => {
+  const { server, keys } = published();
+  const broken = [null, "key", { ...key.jwk, x: 1 }, { ...key.jwk, x: "!".repeat(43) }];
+  server.keys = [...(broken as object[]), createKey().jwk, key.jwk];
+  assert.equal(await verify(issue(key), keys, expected), "user");
 });
 
 test("keys are kept for a while, and an unknown one is asked for only now and then", async () => {

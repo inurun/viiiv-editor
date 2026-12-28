@@ -49,11 +49,11 @@ export async function verify(
     const key = await keys(kid);
     const signed = new TextEncoder().encode(`${head}.${body}`);
     if (!key || !(await crypto.subtle.verify("Ed25519", key, signature, signed))) return null;
-    const { sub, exp, iat, iss, aud } = parse(body);
+    const { sub, exp, iat, nbf, iss, aud } = parse(body);
+    const isPast = (time: unknown) =>
+      time === undefined || (typeof time === "number" && time <= nowSeconds + CLOCK_SKEW_SECONDS);
     if (typeof exp !== "number" || exp <= nowSeconds) return null;
-    if (iat !== undefined && !(typeof iat === "number" && iat <= nowSeconds + CLOCK_SKEW_SECONDS)) {
-      return null;
-    }
+    if (!isPast(iat) || !isPast(nbf)) return null;
     if (issuer && iss !== issuer) return null;
     if (audience && ![aud].flat().includes(audience)) return null;
     return typeof sub === "string" && USER.test(sub) ? sub : null;

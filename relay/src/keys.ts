@@ -9,33 +9,25 @@ export class KeysUnavailable extends Error {}
 
 export type Keys = ReturnType<typeof createKeys>;
 
+async function importKey(jwk: (JsonWebKey & { kid?: unknown }) | null) {
+  try {
+    const { kid, kty, crv, alg = "EdDSA", use = "sig", x } = jwk ?? {};
+    if (kty !== "OKP" || crv !== "Ed25519" || alg !== "EdDSA" || use !== "sig") return [];
+    if (x?.length !== KEY_CHARS) return [];
+    const key = await crypto.subtle.importKey("jwk", { kty, crv, x }, "Ed25519", false, ["verify"]);
+    return [[kid, key] as const];
+  } catch (error) {
+    // The other keys still work.
+    console.error("key not used", error);
+    return [];
+  }
+}
+
 async function read(url: string, load: (url: string) => Promise<Response>) {
   const response = await load(url);
   if (!response.ok) throw new Error(`${response.status}`);
   const { keys } = (await response.json()) as { keys: JsonWebKey[] };
-  const usable = keys.filter(
-    ({ kty, crv, alg, use, x }) =>
-      kty === "OKP" &&
-      crv === "Ed25519" &&
-      (alg ?? "EdDSA") === "EdDSA" &&
-      (use ?? "sig") === "sig" &&
-      x?.length === KEY_CHARS,
-  );
-  return new Map(
-    await Promise.all(
-      usable.map(async (jwk) => {
-        const { kty, crv, x } = jwk;
-        const key = await crypto.subtle.importKey(
-          "jwk",
-          { kty: kty!, crv: crv!, x: x! },
-          "Ed25519",
-          false,
-          ["verify"],
-        );
-        return [(jwk as { kid?: unknown }).kid, key] as const;
-      }),
-    ),
-  );
+  return new Map((await Promise.all(keys.map(importKey))).flat());
 }
 
 const load = (url: string) => fetch(url, { signal: AbortSignal.timeout(FETCH_LIMIT_MS) });

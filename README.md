@@ -40,11 +40,11 @@ pnpm --filter @viiiv/relay dev
 
 ## Relay
 
-`pnpm --filter @viiiv/relay run deploy` puts the Relay on your Cloudflare account with [`cf`](https://developers.cloudflare.com/cf/). As it is, anybody who knows its address can use it. These variables, read when it is built, limit it to Hosts with an account:
+`pnpm --filter @viiiv/relay run deploy` puts the Relay on your Cloudflare account with [`cf`](https://developers.cloudflare.com/cf/). These variables are read when it is built. Without `AUTH_JWKS_URL` it is not deployed, unless `RELAY_OPEN=1` lets everybody who knows its address use it:
 
 | Variable | Contents |
 | --- | --- |
-| `AUTH_JWKS_URL` | JWKS with the Ed25519 keys that sign the tokens. Turns the check on |
+| `AUTH_JWKS_URL` | JWKS with the Ed25519 keys that sign the tokens. Lets in only Hosts with an account |
 | `AUTH_ISSUER`, `AUTH_AUDIENCE` | Expected `iss` and `aud`. Optional |
 
 A Host offers its token as the WebSocket subprotocol `viiiv.jwt.<token>` next to `viiiv.relay.v1`, and only to the official Relay. The address of another Relay is set in the desktop client and needs no account.

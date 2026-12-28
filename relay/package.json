@@ -5,12 +5,12 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {
-    "dev": "cf dev",
-    "build": "cf build",
+    "dev": "cf dev --mode development",
+    "build": "cf build --mode test",
     "deploy": "cf deploy",
-    "typecheck": "cf workers types -q && tsc -p src && tsc -p test",
-    "test": "cf build -q && node --test --test-timeout=30000 'test/*.test.ts'",
-    "test:e2e": "cargo build -p viiiv-remote --example host --locked && cargo build -p viiiv-cli --locked && cargo build -p hostile-plugin --profile plugin --target wasm32-unknown-unknown --locked && cf build -q && node --test --test-concurrency=1 --test-timeout=60000 'test/e2e/*.test.ts' test/account.test.ts"
+    "typecheck": "cf workers types -q --mode test && tsc -p src && tsc -p test",
+    "test": "cf build -q --mode test && node --test --test-timeout=30000 'test/*.test.ts'",
+    "test:e2e": "cargo build -p viiiv-remote --example host --locked && cargo build -p viiiv-cli --locked && cargo build -p hostile-plugin --profile plugin --target wasm32-unknown-unknown --locked && cf build -q --mode test && node --test --test-concurrency=1 --test-timeout=60000 'test/e2e/*.test.ts' test/account.test.ts"
   },
   "devDependencies": {
     "@types/node": "~26.6.0",
