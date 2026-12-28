@@ -24,6 +24,10 @@ pub enum Error {
     /// Another installed plugin already uses the named id or namespace.
     Taken(String),
     InvalidOrigin(String),
+    InvalidCatalog(String),
+    Download(String),
+    /// The downloaded file is not the one that the catalog names.
+    Changed,
     InvalidUi {
         flaw: Flaw,
         node: String,
@@ -61,6 +65,9 @@ impl fmt::Display for Error {
             Self::InvalidOrigin(origin) => {
                 write!(f, "not of the form http://<host>:<port>: {origin:?}")
             }
+            Self::InvalidCatalog(reason) => write!(f, "invalid catalog: {reason}"),
+            Self::Download(reason) => write!(f, "download failed: {reason}"),
+            Self::Changed => f.write_str("the file does not match its SHA-256"),
             Self::InvalidUi { flaw, node } => write!(f, "invalid UI tree: {flaw:?} at {node:?}"),
             Self::InvalidRequest(reason) => write!(f, "invalid request: {reason}"),
             Self::Unapproved(name) => write!(f, "capability not approved: {name}"),
@@ -68,6 +75,33 @@ impl fmt::Display for Error {
             Self::Failed(failure) => write!(f, "plugin {failure}"),
             Self::InputTooLarge => f.write_str("rows are too large for a plugin"),
             Self::Busy => f.write_str("plugin has too many calls waiting"),
+        }
+    }
+}
+
+impl Error {
+    /// Names the error without its details, which may hold text of a script.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Io(_) => "io",
+            Self::Core(_) => "core",
+            Self::InvalidComponent(_) => "invalid-component",
+            Self::InvalidManifest(_) => "invalid-manifest",
+            Self::Taken(_) => "taken",
+            Self::InvalidOrigin(_) => "invalid-origin",
+            Self::InvalidCatalog(_) => "invalid-catalog",
+            Self::Download(_) => "download",
+            Self::Changed => "changed",
+            Self::InvalidUi { .. } => "invalid-ui",
+            Self::InvalidRequest(_) => "invalid-request",
+            Self::Unapproved(_) => "unapproved",
+            Self::Refused(_) => "refused",
+            Self::Failed(Failure::Timeout) => "timeout",
+            Self::Failed(Failure::OutOfMemory) => "out-of-memory",
+            Self::Failed(Failure::InvalidResult) => "invalid-result",
+            Self::Failed(Failure::Trap) => "trap",
+            Self::InputTooLarge => "input-too-large",
+            Self::Busy => "busy",
         }
     }
 }

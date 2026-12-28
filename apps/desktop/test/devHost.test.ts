@@ -2,7 +2,7 @@ import type { Panel } from "@viiiv/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { build } from "vite";
 
-import { ipc } from "../src/ipc";
+import { ipc, manager } from "../src/ipc";
 
 const tauri = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri, Channel: vi.fn() }));
@@ -57,11 +57,12 @@ test("the development Host runs a voice plugin only while it is approved", async
   await ipc.openScript("voice");
   const row = await ipc.insertRow(null, "line", "あい");
   const { act, setSlot } = ipc.writer();
-  await ipc.enablePlugin(id, true);
+  const { offers } = await ipc.store();
+  await manager.install(offers.find((offer) => offer.id === id)!);
   await expect(act(row, id, "speakers", 0)).rejects.toBe("capability not approved");
-  const pending = (await ipc.plugins()).find((plugin) => plugin.id === id)!.pending;
-  await ipc.approvePlugin(id, pending);
-  await expect(ipc.setOrigin(id, "engine", "https://a")).rejects.toContain("http://");
+  const pending = (await ipc.store()).plugins.find((plugin) => plugin.id === id)!.pending;
+  await manager.approve(id, pending);
+  await expect(manager.setOrigin(id, "engine", "https://a")).rejects.toContain("http://");
 
   await settle(() => act(row, id, "speakers", 0));
   await settle(() => setSlot(row, id, "style", "1", 0));
@@ -73,7 +74,7 @@ test("the development Host runs a voice plugin only while it is approved", async
   if (audio?.kind !== "audio") throw new Error("no audio");
   expect(audio.isReady).toBe(true);
   expect((await ipc.artifact(id, audio.artifact)).byteLength).toBeGreaterThan(44);
-  await ipc.revokePlugin(id);
+  await manager.revoke(id);
   await expect(act(row, id, "speakers", 0)).rejects.toBe("capability not approved");
 });
 

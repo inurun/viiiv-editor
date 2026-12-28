@@ -4,10 +4,10 @@ import { useRef, useState } from "react";
 
 import { ipc, type Match } from "./ipc";
 import { PanelView } from "./PanelView";
-import { PluginSettings } from "./PluginSettings";
 import { RemoteSettings } from "./RemoteSettings";
 import { ROW_HEIGHT, RowList } from "./RowList";
 import type { Session } from "./session";
+import { StoreView } from "./StoreView";
 import { useScript } from "./useScript";
 
 // The Host is on this PC and tells about every change, so nothing goes stale or offline.
@@ -79,7 +79,7 @@ export function App() {
         <QueryClientProvider client={queries}>
           <aside>
             <RemoteSettings />
-            <PluginSettings reload={() => void opened?.reloadPanel()} />
+            <StoreView />
             {opened && <PanelView key={opened.generation} session={opened} />}
           </aside>
         </QueryClientProvider>

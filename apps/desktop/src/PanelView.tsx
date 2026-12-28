@@ -1,17 +1,17 @@
-import { scoped, useSelected, useValue, type PluginPanel } from "@viiiv/client";
+import { scoped, useSelected, useValue, type Plugin, type PluginPanel } from "@viiiv/client";
 import { buildTree } from "@viiiv/ui-tree";
 import { useMemo, useState } from "react";
 
-import { ipc, type Plugin } from "./ipc";
+import { manager } from "./ipc";
 import { play } from "./player";
-import { Approval, usePlugins } from "./PluginSettings";
 import type { Session } from "./session";
+import { Approval, useStore } from "./StoreView";
 import { TreeView } from "./TreeView";
 
 export function PanelView({ session }: { session: Session }) {
   const panel = useValue(session.panel);
   const selected = useSelected(session.selection);
-  const plugins = usePlugins();
+  const plugins = useStore()?.plugins ?? [];
   if (!panel) return null;
   const { row } = panel;
   return (
@@ -54,7 +54,7 @@ function OnePlugin({
         {id}
         {isBusy && "（処理中）"}
       </h2>
-      {plugin && <Approval plugin={plugin} reload={session.reloadPanel} />}
+      {plugin && <Approval plugin={plugin} />}
       {tree && (
         <TreeView
           act={(action) => session.act(row, id, action)}
@@ -68,7 +68,7 @@ function OnePlugin({
       )}
       {message && <p role="alert">{message}</p>}
       {isStopped && (
-        <button onClick={() => void ipc.reloadPlugin(id).then(session.reloadPanel)} type="button">
+        <button onClick={() => void manager.reload(id)} type="button">
           Plugin を読み込み直す
         </button>
       )}

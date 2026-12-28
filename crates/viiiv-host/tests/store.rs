@@ -1,0 +1,524 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tracing_subscriber::fmt::MakeWriter;
+use viiiv_core::{ClientId, Kind, RowId, Ver};
+use viiiv_host::{Desk, Session, default_script};
+use viiiv_plugin_host::{Event, PluginId, SlotValue, WasmHash};
+
+const PLUGIN: &str = "com.example.hostile";
+const SECRET: &str = "秘密の台詞";
+
+/// A release of the test plugin. See `release` in its source.
+fn wasm(release: &str) -> Vec<u8> {
+    static MODULE: OnceLock<Vec<u8>> = OnceLock::new();
+    let module = MODULE.get_or_init(|| {
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "--locked", "--profile", "plugin"])
+            .args(["--target", "wasm32-unknown-unknown", "-p", "hostile-plugin"])
+            .arg("--target-dir")
+            .arg(target)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status();
+        assert!(status.unwrap().success());
+        fs::read(target.join("wasm32-unknown-unknown/plugin/hostile_plugin.wasm")).unwrap()
+    });
+    let mut module = module.clone();
+    let mut windows = module.windows(9);
+    let at = windows.position(|bytes| bytes == b"flaw=none").unwrap();
+    let flaw = format!("flaw={release:19}");
+    module[at..at + flaw.len()].copy_from_slice(flaw.as_bytes());
+    viiiv_plugin_check::pack(&module).unwrap()
+}
+
+fn entry(id: &str, tier: &str, version: &str, wasm: &[u8]) -> Value {
+    json!({
+        "id": id,
+        "version": version,
+        "tier": tier,
+        "name": "Test",
+        "description": "For tests",
+        "url": format!("{version}.wasm"),
+        "sha256": WasmHash::of(wasm).to_string(),
+    })
+}
+
+fn is_wasm(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "wasm")
+}
+
+type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
+
+/// Stands in for the releases on GitHub.
+struct Server {
+    origin: String,
+    files: Files,
+}
+
+impl Server {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let files = Files::default();
+        let served = files.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                let request = lines.next().unwrap_or_default();
+                lines.take_while(|line| !line.is_empty()).for_each(drop);
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let body = served.lock().unwrap().get(path).cloned();
+                let status = if body.is_some() {
+                    "200 OK"
+                } else {
+                    "404 Not Found"
+                };
+                let body = body.unwrap_or_default();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                // The Host hangs up on a body that is too large.
+                let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+            }
+        });
+        Self { origin, files }
+    }
+
+    fn put(&self, path: &str, body: Vec<u8>) {
+        self.files.lock().unwrap().insert(path.to_owned(), body);
+    }
+
+    fn publish(&self, entry: &Value) {
+        let catalog = json!({ "format": 1, "plugins": [entry] });
+        self.put("/plugins.json", catalog.to_string().into_bytes());
+    }
+
+    /// Offers one release of the test plugin.
+    fn release(&self, release: &str, tier: &str, version: &str) {
+        let wasm = wasm(release);
+        self.publish(&entry(PLUGIN, tier, version, &wasm));
+        self.put(&format!("/{version}.wasm"), wasm);
+    }
+}
+
+struct Host {
+    dir: TempDir,
+    server: Server,
+    desk: Arc<Desk>,
+}
+
+fn author() -> ClientId {
+    "desktop".to_owned().into()
+}
+
+fn id(id: &str) -> PluginId {
+    id.to_owned().try_into().unwrap()
+}
+
+fn open(dir: &Path, server: &Server) -> Arc<Desk> {
+    let catalog = format!("{}/plugins.json", server.origin);
+    let desk = Arc::new(Desk::new(dir.to_owned()).with_catalog(catalog));
+    desk.open(&author(), "").unwrap();
+    desk
+}
+
+impl Host {
+    fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::start();
+        let desk = open(dir.path(), &server);
+        Self { dir, server, desk }
+    }
+
+    fn restart(self) -> Self {
+        let Self { dir, server, desk } = self;
+        drop(Arc::into_inner(desk).expect("no job runs"));
+        let desk = open(dir.path(), &server);
+        Self { dir, server, desk }
+    }
+
+    fn store(&self) -> Value {
+        serde_json::to_value(self.desk.store().unwrap()).unwrap()
+    }
+
+    fn find(&self, list: &str, id: &str) -> Value {
+        let store = self.store();
+        let mut found = store[list].as_array().unwrap().iter();
+        let found = found.find(|item| item["id"] == id);
+        found.cloned().unwrap_or_default()
+    }
+
+    fn plugin(&self) -> Value {
+        self.find("plugins", PLUGIN)
+    }
+
+    /// The update or the plugin that the store offers after asking for the catalog.
+    fn offer(&self) -> Value {
+        self.desk.refresh_store().unwrap();
+        match &self.plugin()["update"] {
+            Value::Null => self.find("offers", PLUGIN),
+            update => update.clone(),
+        }
+    }
+
+    fn install(&self, offer: &Value) -> Result<(), String> {
+        let plugin = id(offer["id"].as_str().expect("an offer"));
+        let sha256 = serde_json::from_value(offer["sha256"].clone()).unwrap();
+        self.desk.install_plugin(&plugin, sha256)
+    }
+
+    fn approve(&self) {
+        let shown = serde_json::from_value(self.pending()).unwrap();
+        let approved = self.desk.decide(&id(PLUGIN), |settings, manifest| {
+            settings.approve(manifest, &shown)
+        });
+        approved.unwrap();
+    }
+
+    fn pending(&self) -> Value {
+        self.plugin()["pending"].clone()
+    }
+
+    fn pending_count(&self) -> usize {
+        self.pending().as_array().unwrap().len()
+    }
+
+    fn insert(&self, text: &str) -> RowId {
+        let author = author();
+        let insert = |session: &mut Session| session.insert(&author, None, Kind::Line, text);
+        self.desk.edit(&author, insert).unwrap()
+    }
+
+    /// Makes the plugin write to the row after `row`.
+    fn write(&self, row: RowId) -> Result<(), String> {
+        let slot = "slider".to_owned();
+        let value = SlotValue::Number(0.5);
+        let event = Event::SlotChanged { row, slot, value };
+        self.desk.send(&author(), Ver::MAX, &id(PLUGIN), row, event)
+    }
+
+    /// The Persisted files of the script after everything is written back.
+    fn persisted(&self) -> BTreeMap<PathBuf, String> {
+        self.desk.with(Session::flush).unwrap().unwrap();
+        let files = fs::read_dir(default_script(self.dir.path())).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        let files = files.filter(|path| path.extension().is_some_and(|e| e == "jsonl"));
+        files
+            .map(|path| (path.clone(), fs::read_to_string(&path).unwrap()))
+            .collect()
+    }
+
+    fn packages(&self) -> Vec<PathBuf> {
+        let files = fs::read_dir(self.dir.path().join("plugins/packages")).unwrap();
+        let files = files.map(|file| file.unwrap().path());
+        files.filter(|path| is_wasm(path)).collect()
+    }
+}
+
+#[test]
+fn a_plugin_is_installed_updated_approved_again_and_removed_without_losing_persisted_data() {
+    let host = Host::start();
+    host.desk.refresh_store().unwrap();
+    let state = &host.store()["catalog"]["state"];
+    assert_eq!(state, "failed", "nothing is released yet");
+    let built_in = host.find("plugins", "viiiv.plain-speaker");
+    assert_eq!(built_in["tier"], "built-in");
+    assert_eq!(host.find("offers", "viiiv.voicevox")["tier"], "official");
+
+    host.server.release("verified", "verified", "0.1.0");
+    let offer = host.offer();
+    assert_eq!([&offer["tier"], &offer["version"]], ["verified", "0.1.0"]);
+    assert_eq!(host.store()["catalog"]["state"], "read");
+    host.install(&offer).unwrap();
+    assert_eq!(host.find("offers", PLUGIN), Value::Null);
+    assert_eq!(host.plugin()["approved"], json!([]));
+    assert_eq!(host.pending_count(), 3);
+    host.approve();
+
+    let row = host.insert("a");
+    host.insert("b");
+    host.write(row).unwrap();
+    let written = host.persisted();
+
+    let host = host.restart();
+    assert_eq!(host.pending(), json!([]));
+    host.server.release("verified-v2", "verified", "0.2.0");
+    let update = host.offer();
+    assert_eq!(update["version"], "0.2.0");
+    let version = &host.plugin()["version"];
+    assert_eq!(version, "0.1.0", "nothing is updated by itself");
+    host.install(&update).unwrap();
+    assert_eq!(host.plugin()["version"], "0.2.0");
+    let added = json!([{ "read-ext": "speed" }]);
+    assert_eq!(host.pending(), added, "only the new one is asked");
+    assert_eq!(host.packages().len(), 1);
+    assert_eq!(host.persisted(), written);
+    host.approve();
+
+    host.server.release("verified-v3", "verified", "0.3.0");
+    host.install(&host.offer()).unwrap();
+    let pending = host.pending();
+    assert_eq!(host.pending_count(), 1, "{pending}");
+    let route = &pending[0]["connect-http"]["routes"][0];
+    assert_eq!(route["path"], "/changed");
+    let host = host.restart();
+    assert_eq!(host.pending(), pending);
+    host.write(row).unwrap();
+    let written = host.persisted();
+    let has_ext = |(_, body): &(&PathBuf, &String)| body.contains("[1,2]");
+    let (ext_file, ext) = written.iter().find(has_ext).expect("the plugin wrote");
+
+    host.desk.remove_plugin(&id(PLUGIN)).unwrap();
+    assert!(host.write(row).is_err());
+    assert_eq!(host.plugin(), Value::Null);
+    assert!(host.packages().is_empty());
+    assert_eq!(host.persisted(), written);
+    host.insert("c");
+    let host = host.restart();
+    let kept = host.persisted();
+    assert!(kept.keys().eq(written.keys()));
+    assert_eq!(&kept[ext_file], ext, "nobody needs the plugin to keep it");
+
+    host.install(&host.offer()).unwrap();
+    assert_eq!(host.pending_count(), 3, "a removed plugin is asked anew");
+}
+
+#[test]
+fn a_changed_or_mislabelled_file_is_refused_and_leaves_the_old_version() {
+    let host = Host::start();
+    host.server.release("verified", "verified", "0.1.0");
+    host.install(&host.offer()).unwrap();
+    host.approve();
+    let before = host.plugin();
+
+    let update = wasm("verified-v2");
+    host.server.release("verified-v2", "verified", "0.2.0");
+    let offer = host.offer();
+    let changed = [&update[..], &[0]].concat();
+    host.server.put("/0.2.0.wasm", changed);
+    assert!(host.install(&offer).unwrap_err().contains("SHA-256"));
+    host.server.put("/0.2.0.wasm", vec![0; (16 << 20) + 1]);
+    assert!(host.install(&offer).unwrap_err().contains("too large"));
+
+    let other = "com.example.other";
+    for (id, tier, version, wasm) in [
+        (PLUGIN, "verified", "0.2.0", wasm("verified")),
+        (other, "verified", "0.2.0", update.clone()),
+        (other, "third-party", "0.1.0", wasm("same-namespace")),
+        (PLUGIN, "third-party", "0.2.0", update),
+        ("viiiv.extra", "official", "0.1.0", wasm("none-v2")),
+        ("viiiv.extra", "official", "0.1.0", wasm("claims-built-in")),
+    ] {
+        host.server.publish(&entry(id, tier, version, &wasm));
+        host.server.put(&format!("/{version}.wasm"), wasm);
+        host.desk.refresh_store().unwrap();
+        assert_eq!(host.store()["catalog"]["state"], "read");
+        let update = host.find("plugins", id)["update"].clone();
+        let offers = [host.find("offers", id), update];
+        for offer in offers.iter().filter(|offer| !offer.is_null()) {
+            assert!(host.install(offer).is_err(), "{id} {tier}");
+        }
+    }
+    assert_eq!(host.plugin(), before);
+    assert_eq!(host.packages().len(), 1);
+    assert_eq!(host.restart().plugin()["version"], "0.1.0");
+}
+
+#[test]
+fn an_official_name_needs_an_official_source() {
+    let host = Host::start();
+    for release in ["official-id", "extra", "claims-built-in", "verified"] {
+        let path = host.dir.path().join(release).with_added_extension("wasm");
+        fs::write(&path, wasm(release)).unwrap();
+        let url = format!("/{release}.wasm");
+        host.server.put(&url, wasm(release));
+        let url = format!("{}{url}", host.server.origin);
+        for from in [path.to_str().unwrap(), &url] {
+            assert!(host.desk.sideload_plugin(from).is_err(), "{from}");
+        }
+    }
+    let extra = wasm("extra");
+    for (id, tier) in [
+        ("viiiv.extra", "verified"),
+        ("viiiv.extra", "third-party"),
+        (PLUGIN, "official"),
+    ] {
+        host.server.publish(&entry(id, tier, "0.1.0", &extra));
+        host.desk.refresh_store().unwrap();
+        assert_eq!(host.store()["catalog"]["state"], "failed");
+    }
+    let unknown = entry("viiiv.unknown", "built-in", "0.1.0", &extra);
+    host.server.publish(&unknown);
+    host.desk.refresh_store().unwrap();
+    assert_eq!(host.find("offers", "viiiv.unknown"), Value::Null);
+
+    let official = entry("viiiv.extra", "official", "0.1.0", &extra);
+    host.server.publish(&official);
+    host.server.put("/0.1.0.wasm", extra);
+    host.desk.refresh_store().unwrap();
+    host.install(&host.find("offers", "viiiv.extra")).unwrap();
+    assert_eq!(host.packages().len(), 1);
+    let built_in = id("viiiv.plain-speaker");
+    assert!(host.desk.remove_plugin(&built_in).is_err());
+}
+
+#[test]
+fn a_plugin_from_another_source_inherits_no_approval() {
+    let host = Host::start();
+    let path = host.dir.path().join("plugin.wasm");
+    let sideload = |host: &Host, release: &str| {
+        fs::write(&path, wasm(release)).unwrap();
+        host.desk.sideload_plugin(path.to_str().unwrap())
+    };
+    sideload(&host, "none").unwrap();
+    let plugin = host.plugin();
+    assert_eq!(plugin["tier"], "third-party");
+    assert_eq!(plugin["isSideloaded"], true);
+    host.approve();
+    assert_eq!(host.pending_count(), 0);
+    sideload(&host, "none").unwrap();
+    assert_eq!(host.pending_count(), 3, "it may be of somebody else");
+    host.approve();
+
+    host.server.release("none-v2", "third-party", "0.2.0");
+    host.install(&host.offer()).unwrap();
+    assert_eq!(host.plugin()["isSideloaded"], false);
+    assert_eq!(host.pending_count(), 4);
+    host.approve();
+
+    host.server.release("verified-v3", "verified", "0.3.0");
+    assert_eq!(host.offer(), Value::Null, "another tier is no update");
+    host.desk.remove_plugin(&id(PLUGIN)).unwrap();
+    host.install(&host.offer()).unwrap();
+    assert_eq!(host.plugin()["tier"], "verified");
+    assert_eq!(host.plugin()["approved"], json!([]));
+    for release in ["none", "same-namespace"] {
+        let error = sideload(&host, release).unwrap_err();
+        assert!(error.contains("already used"), "{error}");
+    }
+}
+
+#[test]
+fn only_files_and_addresses_that_are_safe_to_ask_are_sideloaded() {
+    let host = Host::start();
+    let folder = host.dir.path().join("folder.wasm");
+    fs::create_dir(&folder).unwrap();
+    let text = host.dir.path().join("a.txt");
+    fs::write(&text, wasm("none")).unwrap();
+    for from in [
+        "",
+        "plugin.wasm",
+        "../plugin.wasm",
+        "//server/share/plugin.wasm",
+        r"\\server\share\plugin.wasm",
+        "http://192.0.2.1/plugin.wasm",
+        "file:///plugin.wasm",
+        "https://user:password@example.com/plugin.wasm",
+        folder.to_str().unwrap(),
+        text.to_str().unwrap(),
+    ] {
+        assert!(host.desk.sideload_plugin(from).is_err(), "{from}");
+    }
+    assert_eq!(host.store()["plugins"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_file_that_changed_on_the_disk_is_not_run_and_the_others_still_are() {
+    let host = Host::start();
+    host.server.release("verified", "verified", "0.1.0");
+    host.install(&host.offer()).unwrap();
+    fs::write(&host.packages()[0], wasm("verified-v2")).unwrap();
+    let host = host.restart();
+    assert_eq!(host.plugin(), Value::Null);
+    let built_in = host.find("plugins", "viiiv.plain-speaker");
+    assert_eq!(built_in["isEnabled"], true);
+    host.install(&host.offer()).unwrap();
+    assert_eq!(host.plugin()["version"], "0.1.0");
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for Log {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+#[test]
+fn the_log_names_what_happened_but_no_text_of_a_script() {
+    let log = Log::default();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(log.clone());
+    // Jobs have their own threads, so only the subscriber of the whole process hears them.
+    tracing::subscriber::set_global_default(subscriber.finish()).unwrap();
+
+    let host = Host::start();
+    host.server.release("verified", "verified", "0.1.0");
+    host.install(&host.offer()).unwrap();
+    host.approve();
+    let row = host.insert(SECRET);
+    host.insert(SECRET);
+    host.write(row).unwrap();
+    let action = "run".to_owned();
+    let event = Event::Action { row, action };
+    let plugin = id(PLUGIN);
+    host.desk
+        .send(&author(), Ver::MAX, &plugin, row, event)
+        .unwrap();
+    let is_busy = || {
+        let panel = serde_json::to_string(&host.desk.panel(row).unwrap());
+        panel.unwrap().contains(r#""isBusy":true"#)
+    };
+    while is_busy() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    host.desk.remove_plugin(&plugin).unwrap();
+
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    for event in [
+        "script opened",
+        "catalog read",
+        "plugin installed",
+        "plugin decided",
+        "plugin loaded",
+        "job started",
+        "job finished",
+        "plugin removed",
+    ] {
+        assert!(log.contains(event), "{event}");
+    }
+    for line in log.lines() {
+        assert!(serde_json::from_str::<Value>(line).is_ok(), "{line}");
+    }
+    let dir = host.dir.path().to_str().unwrap();
+    for private in [SECRET, "秘密", dir] {
+        assert!(!log.contains(private), "{private}");
+    }
+}

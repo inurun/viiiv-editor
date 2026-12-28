@@ -1,5 +1,6 @@
 use std::borrow::Cow;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use crate::plugin::Plugin;
 use crate::sandbox::{Machine, Sandbox, Usage};
 use crate::settings::Grant;
 
-const MAX_WASM_BYTES: u64 = 16 << 20;
+pub(crate) const MAX_WASM_BYTES: u64 = 16 << 20;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -56,12 +57,23 @@ impl Wasm {
     fn read(&self) -> Result<Cow<'static, [u8]>> {
         match self {
             Self::Embedded(bytes) => Ok(Cow::Borrowed(bytes)),
-            Self::File(path) if fs::metadata(path)?.len() > MAX_WASM_BYTES => {
-                Err(Error::InvalidComponent("too large".to_owned()))
-            }
-            Self::File(path) => Ok(Cow::Owned(fs::read(path)?)),
+            Self::File(path) => Ok(Cow::Owned(read_wasm(path)?)),
         }
     }
+}
+
+pub fn read_wasm(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    // Opening something else, such as a pipe, may wait forever.
+    if !fs::metadata(path)?.is_file() {
+        return Err(Error::InvalidComponent("not a file".to_owned()));
+    }
+    let limited = &mut File::open(path)?.take(MAX_WASM_BYTES + 1);
+    limited.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_WASM_BYTES {
+        return Err(Error::InvalidComponent("too large".to_owned()));
+    }
+    Ok(bytes)
 }
 
 /// A plugin that costs only its manifest until it is loaded.
@@ -75,6 +87,14 @@ pub struct Installed {
 impl Installed {
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    pub fn sha256(&self) -> WasmHash {
+        self.hash
+    }
+
+    pub fn wasm(&self) -> Result<Cow<'static, [u8]>> {
+        self.wasm.read()
     }
 }
 

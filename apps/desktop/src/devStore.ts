@@ -1,0 +1,205 @@
+import type { AppStatus, Capability, Offer, Plugin, Store } from "@viiiv/client";
+
+import { speaker, voicevox, type DevPlugin } from "./devPlugins";
+
+const ASK_MS = 300;
+const ENGINE = "http://127.0.0.1:50021";
+const RELEASE = { version: "0.1.0", notes: "開発用の更新です。" };
+
+type Release = Omit<Offer, "sha256"> & { behavior: DevPlugin };
+type Held = {
+  release: Release;
+  isSideloaded: boolean;
+  isEnabled: boolean;
+  approved: string[];
+  origin: string;
+};
+
+const marker = (capabilities: Capability[]): DevPlugin => ({
+  capabilities,
+  render: () => [
+    { id: "root", parent: null, kind: "stack", direction: "row" },
+    { id: "text", parent: "root", kind: "text", text: "開発用の Plugin" },
+  ],
+  act: () => ({}),
+  setSlot: () => ({}),
+});
+
+const reads = (namespace: string): Capability => ({ "read-ext": namespace });
+
+function release(
+  id: string,
+  tier: Offer["tier"],
+  version: string,
+  name: string,
+  behavior: DevPlugin,
+): Release {
+  return { id, tier, version, name, description: `${name}の説明`, behavior };
+}
+
+const VERIFIED = "com.example.verified";
+const bundled = [
+  release("viiiv.plain-speaker", "built-in", "0.1.0", "プレーン話者", speaker),
+  release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox),
+];
+// The newer release appears once the older one is installed.
+const verified = [
+  release(VERIFIED, "verified", "0.1.0", "確認済みの例", marker([reads("pitch")])),
+  release(VERIFIED, "verified", "0.2.0", "確認済みの例", marker([reads("pitch"), reads("speed")])),
+];
+const thirdParty = release("com.example.third", "third-party", "0.1.0", "第三者の例", marker([]));
+
+const hold = (made: Release, isSideloaded = false): Held => ({
+  release: made,
+  isSideloaded,
+  isEnabled: true,
+  approved: [],
+  origin: ENGINE,
+});
+
+const held = new Map([[bundled[0]!.id, hold(bundled[0]!)]]);
+let catalog: Store["catalog"] = { state: "unread" };
+let app: AppStatus = { version: "0.0.0", state: "unchecked" };
+let storeChanged = () => {};
+
+const hashOf = ({ id, version }: Release) => `${id}@${version}`;
+const offerOf = ({ behavior: _, ...offer }: Release): Offer => ({
+  ...offer,
+  sha256: hashOf({ behavior: _, ...offer }),
+});
+
+function get(id: string) {
+  const plugin = held.get(id);
+  if (!plugin) throw `${id} is not installed`;
+  return plugin;
+}
+
+export const find = (id: string) => get(id).release;
+export const enabled = () => [...held].flatMap(([id, { isEnabled }]) => (isEnabled ? [id] : []));
+
+const isPending =
+  ({ approved }: Held) =>
+  (capability: Capability) =>
+    !approved.includes(JSON.stringify(capability));
+
+export function isApproved(id: string) {
+  const plugin = get(id);
+  return !plugin.release.behavior.capabilities.some(isPending(plugin));
+}
+
+function offered(): Release[] {
+  const first = held.has(VERIFIED) ? verified[1]! : verified[0]!;
+  return [...bundled.slice(1), ...(catalog.state === "read" ? [first, thirdParty] : [])];
+}
+
+function view(plugin: Held): Plugin {
+  const { release: made, isSideloaded, isEnabled, origin } = plugin;
+  const { capabilities } = made.behavior;
+  const update = offered().find(({ id, version }) => id === made.id && version > made.version);
+  return {
+    id: made.id,
+    version: made.version,
+    tier: made.tier,
+    isSideloaded,
+    isEnabled,
+    approved: capabilities.filter((capability) => !isPending(plugin)(capability)),
+    pending: capabilities.filter(isPending(plugin)),
+    endpoints: capabilities.flatMap((capability) =>
+      "connect-http" in capability ? [{ name: "engine", declared: ENGINE, origin }] : [],
+    ),
+    update: update ? offerOf(update) : null,
+  };
+}
+
+const store = (): Store => ({
+  app,
+  catalog,
+  plugins: [...held.values()].map(view),
+  offers: offered()
+    .filter(({ id }) => !held.has(id))
+    .map(offerOf),
+});
+
+type Args = {
+  plugin: string;
+  sha256: string;
+  from: string;
+  isEnabled: boolean;
+  shown: Capability[];
+  origin: string | null;
+  version: string;
+  changed: () => void;
+};
+
+const later = () => new Promise((resolve) => setTimeout(resolve, ASK_MS));
+
+const commands: Record<string, (args: Args) => void | Promise<void>> = {
+  async refresh_store() {
+    await later();
+    catalog = { state: "read" };
+    if (app.state === "unchecked") app = { ...app, state: "available", release: RELEASE };
+  },
+  async install_plugin({ plugin, sha256 }) {
+    await later();
+    const found = offered().find((made) => made.id === plugin && hashOf(made) === sha256);
+    if (!found) throw "the store does not offer this anymore";
+    held.set(plugin, { ...hold(found), ...held.get(plugin), release: found });
+  },
+  async sideload_plugin({ from }) {
+    await later();
+    if (!/^(https:\/\/|\/).+\.wasm$/.test(from)) {
+      throw "not an https URL or the full path of a .wasm file";
+    }
+    const id = "com.example.sideloaded";
+    const made = release(id, "third-party", "0.1.0", "ストア外の例", marker([reads("pitch")]));
+    held.set(id, hold(made, true));
+  },
+  async update_app({ version }) {
+    if (app.state !== "available" || app.release.version !== version) {
+      throw "this update is not available";
+    }
+    app = { ...app, state: "installing" };
+    storeChanged();
+    await later();
+    app = { version, state: "latest" };
+  },
+  remove_plugin({ plugin }) {
+    if (find(plugin).tier === "built-in") throw "a built-in plugin can only be disabled";
+    held.delete(plugin);
+  },
+  enable_plugin({ plugin, isEnabled }) {
+    get(plugin).isEnabled = isEnabled;
+  },
+  approve_plugin({ plugin, shown }) {
+    get(plugin).approved.push(...shown.map((capability) => JSON.stringify(capability)));
+  },
+  revoke_plugin({ plugin }) {
+    get(plugin).approved = [];
+  },
+  set_origin({ plugin, origin }) {
+    const next = origin ?? ENGINE;
+    if (!/^http:\/\/[^/@]+:\d+\/?$/.test(next)) {
+      throw `not of the form http://<host>:<port>: "${next}"`;
+    }
+    get(plugin).origin = next;
+  },
+  reload_plugin() {},
+};
+
+// Looks like the store of the Host, but downloads nothing. `changed` tells the panel.
+export function runStore(command: string, args: Args, changed: () => void) {
+  if (command === "store") return store();
+  if (command === "watch_store") {
+    storeChanged = args.changed;
+    return;
+  }
+  const run = commands[command];
+  if (!run) throw `unknown command: ${command}`;
+  const finish = () => {
+    storeChanged();
+    changed();
+  };
+  const result = run(args);
+  if (result) return result.then(finish);
+  finish();
+}

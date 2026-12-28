@@ -86,6 +86,18 @@ pub enum Tier {
     ThirdParty,
 }
 
+impl Tier {
+    /// Only plugins from the maintainers of the app may have an official id, and they must have one.
+    pub(crate) fn check(self, id: &PluginId) -> Result<()> {
+        let is_official = matches!(self, Self::BuiltIn | Self::Official);
+        if is_official == id.as_str().starts_with(OFFICIAL_PREFIX) {
+            return Ok(());
+        }
+        let reason = format!("id {:?} for a {self:?} plugin", id.as_str());
+        Err(Error::InvalidManifest(reason))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Folder {
@@ -167,6 +179,13 @@ pub struct Manifest {
     pub capabilities: BTreeSet<Capability>,
 }
 
+impl Manifest {
+    /// Whether two plugins would write to the same data.
+    pub fn clashes_with(&self, other: &Self) -> bool {
+        self.id != other.id && self.namespace == other.namespace
+    }
+}
+
 /// The only way to a `Manifest`, so a cached one passes the same checks as a new one.
 #[derive(Deserialize)]
 struct Unchecked {
@@ -188,11 +207,7 @@ impl TryFrom<Unchecked> for Manifest {
             namespace,
             capabilities,
         } = manifest;
-        let is_official = matches!(tier, Tier::BuiltIn | Tier::Official);
-        if is_official != id.as_str().starts_with(OFFICIAL_PREFIX) {
-            let reason = format!("id {:?} for a {tier:?} plugin", id.as_str());
-            return Err(Error::InvalidManifest(reason));
-        }
+        tier.check(&id)?;
         let mut names = HashSet::new();
         for Command { name, program, .. } in capabilities.iter().filter_map(Capability::command) {
             if !is_bare_name(name) || !names.insert(name) {

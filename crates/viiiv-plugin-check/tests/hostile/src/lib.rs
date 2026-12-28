@@ -66,7 +66,7 @@ impl Guest for Hostile {
                 args: Vec::new(),
                 folder: Folder::Artifacts,
             })),
-            _ => {}
+            honest => release(&mut manifest, honest),
         }
         manifest
     }
@@ -211,6 +211,32 @@ impl Guest for Hostile {
             _ => job("crate-name", &["crate-name", "voice.rs"]),
         };
         Ok(vec![write(row, Some("1".into())), bad])
+    }
+}
+
+/// Names such as `verified-v2` are releases of a plugin that follows the contract.
+fn release(manifest: &mut Manifest, name: &str) {
+    if name.starts_with("verified") {
+        manifest.tier = Tier::Verified;
+    }
+    if name.starts_with("extra") {
+        manifest.tier = Tier::Official;
+        manifest.id = "viiiv.extra".into();
+        manifest.namespace = "extra".into();
+    }
+    if name.ends_with("-v2") {
+        manifest.version = "0.2.0".into();
+        manifest
+            .capabilities
+            .push(Capability::ReadExt("speed".into()));
+    }
+    if name.ends_with("-v3") {
+        manifest.version = "0.3.0".into();
+        for capability in &mut manifest.capabilities {
+            if let Capability::ConnectHttp(endpoint) = capability {
+                endpoint.routes[0].path = "/changed".into();
+            }
+        }
     }
 }
 

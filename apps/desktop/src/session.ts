@@ -96,7 +96,6 @@ export function createSession(generation: number, report: (reason: unknown) => v
     // What the person has seen of a row, its panel included.
     seen: (row: number) => Math.max(ver, seen(row)),
     follow: () => void reload().catch(report),
-    reloadPanel: () => loadPanel().catch(report),
     show(start: number, count: number) {
       range.current = { start, count };
       loadRows().catch(report);

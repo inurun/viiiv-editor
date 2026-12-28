@@ -1,4 +1,5 @@
 export { useAudio } from "./audio.ts";
+export { describe } from "./describe.ts";
 export { createEdits } from "./edits.ts";
 export { useIsSelected, useRow, useSelected, useSlot, useValue, useView } from "./hooks.ts";
 export {
@@ -13,4 +14,22 @@ export {
 export { createPlayer } from "./player.ts";
 export { createRows, type Rows, type RowSource, type View } from "./rows.ts";
 export { createSelection, type Selection } from "./selection.ts";
+export {
+  APP_UPDATE_NOTE,
+  byTier,
+  describeApp,
+  describeCatalog,
+  REMOVAL_NOTE,
+  THIRD_PARTY_WARNING,
+  TIERS,
+  tierOf,
+  type AppStatus,
+  type Capability,
+  type Endpoint,
+  type Manager,
+  type Offer,
+  type Plugin,
+  type Store,
+  type Tier,
+} from "./store.ts";
 export { createValue, type Value } from "./value.ts";

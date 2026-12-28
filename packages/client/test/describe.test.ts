@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { describe } from "../src/describe.ts";
+import { byTier, tierOf, type Capability, type Offer, type Tier } from "../src/store.ts";
+
+test("a command is shown with every argument and its folder", () => {
+  const command: Capability = {
+    "run-command": {
+      name: "encode",
+      program: "ffmpeg",
+      args: [{ literal: "-i x" }, "path", { choice: ["wav", "mp3"] }],
+      folder: "artifacts",
+    },
+  };
+  assert.equal(
+    describe(command, []),
+    'Project 内の Plugin 専用フォルダで実行する：ffmpeg "-i x" <フォルダ内のファイル> <"wav" か "mp3">',
+  );
+});
+
+test("a server that a person changed is shown with the declared one", () => {
+  const declared = "http://127.0.0.1:50021";
+  const http: Capability = {
+    "connect-http": { name: "engine", origin: declared, routes: [{ method: "GET", path: "/a" }] },
+  };
+  const endpoint = { name: "engine", declared, origin: declared };
+  assert.equal(describe(http, [endpoint]), `${declared} と通信する（GET /a）`);
+  const origin = "http://192.0.2.1:50021";
+  assert.equal(
+    describe(http, [{ ...endpoint, origin }]),
+    `${origin}（変更前は ${declared}） と通信する（GET /a）`,
+  );
+});
+
+const offer = (tier: Tier): Offer => ({
+  id: tier,
+  name: tier,
+  description: "",
+  version: "1.0.0",
+  tier,
+  sha256: "",
+});
+
+test("offers are grouped from the most to the least trusted", () => {
+  const groups = byTier(["third-party", "official", "third-party"].map((t) => offer(t as Tier)));
+  assert.deepEqual(
+    groups.map(({ tier, offers }) => [tier, offers.length]),
+    [
+      ["official", 1],
+      ["third-party", 2],
+    ],
+  );
+  assert.equal(tierOf({ tier: "third-party", isSideloaded: true }), "第三者・ストア外");
+  assert.equal(tierOf({ tier: "built-in", isSideloaded: false }), "標準");
+});

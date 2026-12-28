@@ -1,4 +1,4 @@
-import type { Capability, Endpoint } from "./ipc";
+import type { Capability, Endpoint } from "./store.ts";
 
 const FOLDERS = {
   artifacts: "Project 内の Plugin 専用フォルダ",

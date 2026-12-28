@@ -18,6 +18,8 @@ viiiv plugin pack <target>/wasm32-unknown-unknown/release/my_plugin.wasm my-plug
 viiiv plugin check my-plugin.wasm
 ```
 
+アプリでは、Plugin ストアの「ストア外から入れる」に `my-plugin.wasm` のフルパスを渡して試す。ストア外から入れるときは、`tier` を `ThirdParty` にしておく。
+
 ## 守ること
 
 - 状態は Ext に置く。取り直せる一覧などは Plugin Data（`write-data`）に置く。Host はいつでもインスタンスを作り直す

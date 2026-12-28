@@ -127,6 +127,7 @@ impl Client {
     fn ready(dir: &Path, engine: &Engine) -> (Self, RowId) {
         let client = Self::start(dir, "");
         let row = client.insert("明日");
+        client.install();
         client.approve();
         client.set_origin(&engine.origin).unwrap();
         (client, row)
@@ -143,10 +144,28 @@ impl Client {
     }
 
     fn view(&self) -> Value {
-        let views = serde_json::to_value(self.desk.plugins().unwrap()).unwrap();
-        let mut views = views.as_array().unwrap().iter();
+        self.find("plugins")
+    }
+
+    fn find(&self, list: &str) -> Value {
+        let store = serde_json::to_value(self.desk.store().unwrap()).unwrap();
+        let mut views = store[list].as_array().unwrap().iter();
         let view = views.find(|view| view["id"] == self.voicevox.as_str());
-        view.unwrap().clone()
+        view.cloned().unwrap_or_default()
+    }
+
+    fn install(&self) {
+        let sha256 = self.find("offers")["sha256"].clone();
+        let sha256 = serde_json::from_value(sha256).unwrap();
+        self.desk.install_plugin(&self.voicevox, sha256).unwrap();
+    }
+
+    fn set_enabled(&self, is_enabled: bool) {
+        self.desk
+            .decide(&self.voicevox, |settings, manifest| {
+                settings.set_enabled(manifest, is_enabled)
+            })
+            .unwrap();
     }
 
     fn approve(&self) {
@@ -319,13 +338,11 @@ fn nothing_is_sent_without_approval_or_to_an_invalid_origin() {
     let engine = Engine::start();
     let client = Client::start(dir.path(), "");
     let row = client.insert("明日");
-    assert_eq!(client.view()["isEnabled"], false);
+    assert_eq!(client.view(), Value::Null);
     assert!(client.press(row, "speakers").is_err());
-
     assert!(client.set_origin(&engine.origin).is_err());
-    assert_eq!(client.view()["isEnabled"], false);
-    let enable = |settings: &mut Settings, manifest: &Manifest| settings.enable(manifest);
-    client.desk.decide(&client.voicevox, enable).unwrap();
+
+    client.install();
     client.set_origin(&engine.origin).unwrap();
     let error = client.press(row, "speakers").unwrap_err();
     assert!(error.contains("not approved"), "{error}");
@@ -405,11 +422,13 @@ fn a_result_never_reaches_another_script_or_a_disabled_plugin() {
 
     let gate = engine.gate.lock().unwrap();
     client.choose_style(row, "3");
-    let disable = |settings: &mut Settings, manifest: &Manifest| settings.disable(manifest);
-    client.desk.decide(&client.voicevox, disable).unwrap();
+    while client.changes.try_recv().is_ok() {}
+    client.set_enabled(false);
+    client.changes.recv_timeout(WAIT).unwrap();
+    assert!(client.press(row, "read").is_err());
     drop(gate);
     client.changes.recv_timeout(WAIT).unwrap();
-    client.approve();
+    client.set_enabled(true);
     assert_eq!(client.node(row, "canvas"), Value::Null);
 }
 

@@ -35,13 +35,15 @@
 | 保存と検索         | Commit は Journal への追記。JSONL へは後でまとめて書き戻す。検索はメモリ内で行う                                    |
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |
 | 自動処理の書き込み     | 直接書く方式と Accept を待つ方式を Plugin が選ぶ。人の値は上書きしない                                            |
-| Plugin の配布     | アプリ内の Plugin ストアからインストールできる。区分は Built-in / Official / Verified / Third-party                 |
-| 更新            | アプリ本体と Plugin は UI からアップデートできる                                        |
+| Plugin の配布     | 区分は Built-in / Official / Verified / Third-party。Plugin ストアは GitHub Releases に置いた Catalog を読み、Wasm の SHA-256・ID・区分・版が Catalog と一致するときだけ入れる。Catalog は署名せず、HTTPS と GitHub を信頼する。取得できなくても、入っている Plugin はそのまま使える |
+| ストア外の Plugin  | URL かファイルから入れる。いつも Third-party として扱い、入れる前に警告する |
+| 更新            | アプリ本体と Plugin は、人が選んだときだけ PC とモバイルの両方から更新する。本体は署名を検証し、公開鍵がないビルドは更新を確認しない。更新しても Project と、PC ごとの設定・承認は変えない |
+| Plugin の無効化と削除 | 無効にしても承認は残す。削除すると承認・設定・Plugin Data を消す。どちらも Persisted には触れない。Built-in Plugin は無効にはできるが、削除はできない |
 | Plugin の実行    | Rust で書く Wasm（Component Model / WIT）。開発テンプレートと Conformance Test を提供する                  |
 | Plugin の隔離   | Plugin は何も import しない。行を受け取り、要求をデータで返し、Host が検査して実行する。失敗した Plugin だけを止める |
 | Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない）。Plugin が渡せるパスは Artifact などを置く Plugin 専用のフォルダの中だけで、Persisted は指せない。外部プログラムには起動に必要な環境変数だけを渡す |
-| HTTP 通信       | 接続先・メソッド・パスを Manifest で宣言し、Host が代理で送る。宣言できる接続先はこの PC の中だけで、ほかの PC へは人だけが変えられる。リダイレクトとプロキシには従わない。`https` は必要になったときに加える |
-| Plugin の承認    | Capability の宣言 1 つごとに承認し、PC ごとに保存する。聞き直すのは、宣言が増えたか変わったときだけ。ID と配布元の区分が一致しない Plugin には引き継がない |
+| HTTP 通信       | 接続先・メソッド・パスを Manifest で宣言し、Host が代理で送る。宣言できる接続先はこの PC の中だけで、ほかの PC へは人だけが変えられる。リダイレクトとプロキシには従わない。`https` は必要になったときに加える。Plugin ストアの取得は Host 自身の通信で、`https` だけを使う |
+| Plugin の承認    | Capability の宣言 1 つごとに承認し、PC ごとに保存する。聞き直すのは、宣言が増えたか変わったときだけ。ID と配布元の区分が一致しない Plugin と、ストア外から入れた Plugin には引き継がない |
 | Plugin の識別    | ID と名前空間は、入っている Plugin の間で重ならない。`viiiv.` で始まる ID は公式の Plugin だけが使える |
 | Plugin の設定と一覧 | 接続先は人の設定として Host が承認と一緒に持つ。話者一覧など取り直せるものは Plugin Data に置く。どちらも Project に含めない |
 | Job の結果      | 始めたときから行が変わっていれば捨てる。同じ行の同じ Job は新しいほうだけを使う。Artifact の名前は入力から決め、同じ名前があれば作り直さない。接続先を変えたら Artifact と Plugin Data を分ける |
@@ -80,4 +82,4 @@
 
 - `Q-P7` Custom UI を端末へ届ける方式。第一候補は抽象 UI ツリー。実機のモバイルで描画して確定する。
 - `Q-M3` Client の実装。第一候補は PC が Tauri と React、モバイルが Expo（React Native）。
-- 試作を始めてから決める：Script と Project に付く Ext の置き場所、Built-in Plugin の顔ぶれ、Undo 履歴を再起動後も残すか、停電時に許す損失、Shared Schema を固定する時期、Plugin の配布基盤と更新、Verified Plugin のチェック基準、Relay の利用条件、アプリを閉じている間の通知、性能の基準機。
+- 試作を始めてから決める：Script と Project に付く Ext の置き場所、Built-in Plugin の顔ぶれ、Undo 履歴を再起動後も残すか、停電時に許す損失、Shared Schema を固定する時期、署名鍵の管理とリリースの自動化、Catalog の署名、Verified Plugin のチェック基準、Relay の利用条件、アプリを閉じている間の通知、性能の基準機。

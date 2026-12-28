@@ -1,11 +1,15 @@
 use std::collections::BTreeSet;
+use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
+use tracing::{info, warn};
 use viiiv_plugin_host::{
-    Capability, Folders, Installed, Limits, Manifest, Origin, Plugin, PluginId, Registry, Result,
-    Runtime, Settings, Tier, Wasm,
+    Address, Capability, Catalog, Entry, Error, Folders, Installed, Limits, Manifest, Origin,
+    Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Source, Tier, Wasm,
+    WasmHash, download, read_wasm, stage,
 };
 
 macro_rules! embedded {
@@ -19,12 +23,37 @@ macro_rules! embedded {
     };
 }
 
-/// The plugins that come with the app, and what the person decided about them.
+/// A plugin that comes with the app. Only a built-in one is installed by itself.
+struct Bundled {
+    entry: Entry,
+    installed: Installed,
+}
+
+/// The plugins of this PC, what the person decided about them, and what the store offers.
 pub(crate) struct Shelf {
     dir: PathBuf,
+    address: Address,
     runtime: Runtime,
+    bundled: Vec<Bundled>,
+    /// Held while a file is on its way into the index.
+    installing: Mutex<()>,
+    state: Mutex<State>,
+}
+
+pub(crate) struct State {
     registry: Registry,
-    settings: Mutex<Settings>,
+    settings: Settings,
+    packages: Packages,
+    catalog: Option<Catalog>,
+    catalog_state: CatalogState,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum CatalogState {
+    Unread,
+    Read,
+    Failed { reason: String },
 }
 
 #[derive(Serialize)]
@@ -33,10 +62,12 @@ pub struct PluginView {
     id: PluginId,
     version: String,
     tier: Tier,
+    is_sideloaded: bool,
     is_enabled: bool,
     approved: BTreeSet<Capability>,
     pending: BTreeSet<Capability>,
     endpoints: Vec<EndpointView>,
+    update: Option<OfferView>,
 }
 
 #[derive(Serialize)]
@@ -46,96 +77,416 @@ struct EndpointView {
     origin: Origin,
 }
 
-impl Shelf {
-    pub(crate) fn open(dir: PathBuf) -> Result<Self> {
-        let runtime = Runtime::open(&dir.join("cache"), Limits::default())?;
-        let mut registry = Registry::default();
-        for (wasm, source) in [
-            (embedded!("plain-speaker"), Tier::BuiltIn),
-            (embedded!("voicevox"), Tier::Official),
-        ] {
-            registry.add(runtime.inspect(wasm, source)?)?;
+#[derive(Serialize)]
+pub struct OfferView {
+    id: PluginId,
+    name: String,
+    description: String,
+    version: String,
+    tier: Tier,
+    /// Names exactly this offer when it is installed.
+    sha256: WasmHash,
+}
+
+impl From<&Entry> for OfferView {
+    fn from(entry: &Entry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            description: entry.description.clone(),
+            version: entry.version.to_string(),
+            tier: entry.tier,
+            sha256: entry.sha256,
         }
-        Ok(Self {
-            settings: Mutex::new(Settings::open(dir.join("settings.json"))?),
-            dir,
-            runtime,
+    }
+}
+
+#[derive(Serialize)]
+pub struct StoreView {
+    pub(crate) plugins: Vec<PluginView>,
+    /// What is not installed.
+    pub(crate) offers: Vec<OfferView>,
+    pub(crate) catalog: CatalogState,
+}
+
+impl Shelf {
+    pub(crate) fn open(dir: PathBuf, address: Address) -> Result<Self> {
+        let runtime = Runtime::open(&dir.join("cache"), Limits::default())?;
+        let bundled = [
+            (
+                embedded!("plain-speaker"),
+                Tier::BuiltIn,
+                "プレーン話者",
+                "行に話者の名前を付ける",
+            ),
+            (
+                embedded!("voicevox"),
+                Tier::Official,
+                "VOICEVOX",
+                "VOICEVOX Engine で読み・抑揚・音声を作る",
+            ),
+        ];
+        let bundled = bundled.map(|(wasm, tier, name, description)| {
+            let installed = runtime.inspect(wasm, tier)?;
+            let Manifest { id, version, .. } = installed.manifest();
+            let entry = Entry {
+                id: id.clone(),
+                version: version.clone(),
+                tier,
+                name: name.to_owned(),
+                description: description.to_owned(),
+                url: String::new(),
+                sha256: installed.sha256(),
+            };
+            Ok(Bundled { entry, installed })
+        });
+        let bundled = bundled.into_iter().collect::<Result<Vec<_>>>()?;
+        let mut registry = Registry::default();
+        for Bundled { entry, installed } in &bundled {
+            if entry.tier == Tier::BuiltIn {
+                registry.add(installed.clone())?;
+            }
+        }
+        let packages = Packages::open(dir.join("packages"))?;
+        for (id, package) in packages.iter() {
+            let added = reopen(&runtime, &packages, id, package).and_then(|installed| {
+                let version = &installed.manifest().version;
+                let bundled = registry.get(id).map(|bundled| &bundled.manifest().version);
+                // An update of the app may bring a newer built-in plugin than the store did.
+                if bundled.is_none_or(|bundled| bundled < version) {
+                    registry.put(installed)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = added {
+                warn!(plugin = id.as_str(), error = error.kind(), "plugin skipped");
+            }
+        }
+        for manifest in registry.iter().map(Installed::manifest) {
+            info!(plugin = manifest.id.as_str(), version = %manifest.version, tier = ?manifest.tier, "plugin found");
+        }
+        let state = State {
             registry,
+            settings: Settings::open(dir.join("settings.json"))?,
+            packages,
+            catalog: None,
+            catalog_state: CatalogState::Unread,
+        };
+        Ok(Self {
+            dir,
+            address,
+            runtime,
+            bundled,
+            installing: Mutex::default(),
+            state: Mutex::new(state),
         })
     }
 
-    pub(crate) fn view(&self) -> Vec<PluginView> {
-        let settings = self.settings();
-        let manifests = self.registry.iter().map(Installed::manifest);
-        manifests
-            .map(|manifest| view(manifest, &settings))
-            .collect()
+    pub(crate) fn view(&self) -> StoreView {
+        let state = self.state();
+        let offers = self.offers(&state);
+        let update_of = |manifest: &Manifest| {
+            let mut offers = offers.iter();
+            offers.find(|offer| is_update(offer, manifest)).copied()
+        };
+        let manifests = state.registry.iter().map(Installed::manifest);
+        let plugins = manifests.map(|manifest| state.view(manifest, update_of(manifest)));
+        let is_new = |offer: &&&Entry| state.registry.get(&offer.id).is_none();
+        StoreView {
+            plugins: plugins.collect(),
+            offers: offers.iter().filter(is_new).map(|o| (*o).into()).collect(),
+            catalog: state.catalog_state.clone(),
+        }
+    }
+
+    /// The newest offer of every plugin. Only this app can bring a new built-in plugin.
+    fn offers<'a>(&'a self, state: &'a State) -> Vec<&'a Entry> {
+        let is_built_in = |entry: &Entry| {
+            let mut bundled = self.bundled.iter().map(|bundled| &bundled.entry);
+            bundled.any(|bundled| bundled.tier == Tier::BuiltIn && bundled.id == entry.id)
+        };
+        let listed = state.catalog.iter().flat_map(Catalog::entries);
+        let listed = listed.filter(|entry| entry.tier != Tier::BuiltIn || is_built_in(entry));
+        let mut offers: Vec<&Entry> = Vec::new();
+        for entry in self.bundled.iter().map(|b| &b.entry).chain(listed) {
+            match offers.iter_mut().find(|offer| offer.id == entry.id) {
+                Some(offer) if entry.version > offer.version => *offer = entry,
+                Some(_) => {}
+                None => offers.push(entry),
+            }
+        }
+        offers
+    }
+
+    /// Asks the source for its catalog. The last one stays if that fails.
+    pub(crate) fn refresh(&self) {
+        let fetched = Catalog::fetch(&self.address);
+        let mut state = self.state();
+        state.catalog_state = match fetched {
+            Ok(catalog) => {
+                info!(plugins = catalog.entries().len(), "catalog read");
+                state.catalog = Some(catalog);
+                CatalogState::Read
+            }
+            Err(error) => {
+                warn!(error = error.kind(), "catalog not read");
+                CatalogState::Failed {
+                    reason: error.to_string(),
+                }
+            }
+        };
+    }
+
+    /// Installs or updates what the person saw as an offer.
+    pub(crate) fn install(
+        &self,
+        id: &PluginId,
+        sha256: WasmHash,
+        unload: impl FnOnce(&PluginId),
+    ) -> Result<()> {
+        let state = self.state();
+        let offers = self.offers(&state).into_iter();
+        let mut offers = offers.filter(|offer| offer.id == *id && offer.sha256 == sha256);
+        let entry = offers.next().cloned();
+        let entry = entry.ok_or_else(|| refused("the store does not offer this anymore"))?;
+        let catalog = state.catalog.clone();
+        drop(state);
+
+        let mut bundled = self.bundled.iter();
+        let wasm = match bundled.find(|bundled| bundled.entry == entry) {
+            Some(bundled) => bundled.installed.wasm()?.into_owned(),
+            None => catalog
+                .ok_or_else(|| refused("no catalog"))?
+                .download(&entry)?,
+        };
+        let check = |manifest: &Manifest| entry.describes(manifest);
+        self.put(&wasm, entry.tier, Source::Catalog, check, unload)
+    }
+
+    /// Installs a plugin that nobody vouches for from a URL or a file on this PC.
+    pub(crate) fn sideload(&self, from: &str, unload: impl FnOnce(&PluginId)) -> Result<()> {
+        let from = from.trim();
+        let wasm = if from.contains("://") {
+            download(&Address::parse(from)?)?
+        } else {
+            read_wasm(&sideload_path(from)?)?
+        };
+        self.put(
+            &wasm,
+            Tier::ThirdParty,
+            Source::Sideload,
+            |_| Ok(()),
+            unload,
+        )
+    }
+
+    fn put(
+        &self,
+        wasm: &[u8],
+        tier: Tier,
+        source: Source,
+        check: impl FnOnce(&Manifest) -> Result<()>,
+        unload: impl FnOnce(&PluginId),
+    ) -> Result<()> {
+        let installing = &self.installing;
+        let _turn = installing.lock().unwrap_or_else(PoisonError::into_inner);
+        let put = || {
+            let (path, sha256) = stage(&self.dir.join("packages"), wasm)?;
+            let installed = self.runtime.inspect(&path, tier)?;
+            let manifest = installed.manifest().clone();
+            check(&manifest)?;
+            let reserved = self.bundled.iter().map(|b| b.installed.manifest());
+            if let Some(owner) = { reserved }.find(|owner| manifest.clashes_with(owner)) {
+                return Err(Error::Taken(owner.namespace.as_str().to_owned()));
+            }
+            let id = manifest.id.clone();
+            let mut state = self.state();
+            let state = &mut *state;
+            state.registry.check(&manifest)?;
+            let old = state.registry.get(&id).map(Installed::manifest);
+            let is_vouched = source == Source::Catalog;
+            if is_vouched && old.is_some_and(|old| old.version >= manifest.version) {
+                return Err(refused("this version or a newer one is installed"));
+            }
+            let is_update = old.is_some() && is_vouched && !state.is_sideloaded(&id);
+            // Comes first, so that an interrupted update has too few approvals rather than too many.
+            if is_update {
+                state.settings.carry_over(&manifest)?;
+            } else {
+                self.forget(&mut state.settings, &id)?;
+            }
+            let package = Package {
+                tier,
+                source,
+                sha256,
+            };
+            state.packages.put(id.clone(), package)?;
+            state.registry.put(installed)?;
+            unload(&id);
+            if !is_update {
+                state.settings.set_enabled(&manifest, true)?;
+            }
+            info!(plugin = id.as_str(), version = %manifest.version, ?tier, ?source, is_update, "plugin installed");
+            Ok(())
+        };
+        let result = put();
+        if let Err(error) = &result {
+            warn!(?tier, ?source, error = error.kind(), "plugin not installed");
+        }
+        let _ = self.state().packages.sweep();
+        result
+    }
+
+    /// Keeps everything in projects, so the plugin finds its data if it is installed again.
+    pub(crate) fn remove(&self, id: &PluginId, unload: impl FnOnce(&PluginId)) -> Result<()> {
+        let installing = &self.installing;
+        let _turn = installing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
+        let state = &mut *state;
+        let tier = state.installed(id)?.manifest().tier;
+        if tier == Tier::BuiltIn {
+            return Err(refused("a built-in plugin can only be disabled"));
+        }
+        self.forget(&mut state.settings, id)?;
+        state.packages.remove(id)?;
+        state.registry.remove(id);
+        unload(id);
+        let _ = state.packages.sweep();
+        info!(plugin = id.as_str(), ?tier, "plugin removed");
+        Ok(())
+    }
+
+    /// Plugin Data goes too, because another plugin may take the same id later.
+    fn forget(&self, settings: &mut Settings, id: &PluginId) -> Result<()> {
+        settings.forget(id)?;
+        match fs::remove_dir_all(self.data_of(id)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn data_of(&self, id: &PluginId) -> PathBuf {
+        self.dir.join("data").join(id.as_str())
     }
 
     pub(crate) fn enabled(&self) -> Vec<PluginId> {
-        let settings = self.settings();
-        let manifests = self.registry.iter().map(Installed::manifest);
+        let state = self.state();
+        let manifests = state.registry.iter().map(Installed::manifest);
         manifests
-            .filter(|manifest| settings.is_enabled(manifest))
+            .filter(|manifest| state.settings.is_enabled(manifest))
             .map(|manifest| manifest.id.clone())
             .collect()
     }
 
-    /// While `settings` is locked no decision can change, so a plugin never runs with a revoked one.
-    pub(crate) fn load(
-        &self,
-        settings: &Settings,
-        id: &PluginId,
-        project: PathBuf,
-    ) -> std::result::Result<Plugin, String> {
-        let installed = self.installed(id)?;
+    /// While `state` is locked no decision can change, so a plugin never runs with a revoked one.
+    pub(crate) fn load(&self, state: &State, id: &PluginId, project: PathBuf) -> Result<Plugin> {
+        let installed = state.installed(id)?;
         let manifest = installed.manifest();
-        if !settings.is_enabled(manifest) {
-            return Err(format!("{} is not enabled", id.as_str()));
+        if !state.settings.is_enabled(manifest) {
+            return Err(refused(&format!("{} is not enabled", id.as_str())));
         }
         let folders = Folders {
             project,
-            plugin_data: self.dir.join("data").join(id.as_str()),
+            plugin_data: self.data_of(id),
         };
-        let plugin = self
-            .runtime
-            .load(installed, settings.grant(manifest), folders);
-        plugin.map_err(|error| error.to_string())
+        let grant = state.settings.grant(manifest);
+        self.runtime.load(installed, grant, folders)
     }
 
-    pub(crate) fn installed(&self, id: &PluginId) -> std::result::Result<&Installed, String> {
-        let missing = || format!("{} is not installed", id.as_str());
-        self.registry.get(id).ok_or_else(missing)
-    }
-
-    pub(crate) fn settings(&self) -> MutexGuard<'_, Settings> {
-        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-fn view(manifest: &Manifest, settings: &Settings) -> PluginView {
-    let grant = settings.grant(manifest);
-    let endpoints = manifest.capabilities.iter().filter_map(|c| match c {
-        Capability::ConnectHttp(endpoint) => Some(endpoint),
-        Capability::ReadExt(_) | Capability::RunCommand(_) => None,
-    });
-    PluginView {
-        id: manifest.id.clone(),
-        version: manifest.version.to_string(),
-        tier: manifest.tier,
-        is_enabled: settings.is_enabled(manifest),
-        pending: settings.pending(manifest),
-        endpoints: endpoints
-            .map(|endpoint| EndpointView {
-                name: endpoint.name.clone(),
-                declared: endpoint.origin.clone(),
-                origin: grant
-                    .origins
-                    .get(&endpoint.name)
-                    .unwrap_or(&endpoint.origin)
-                    .clone(),
-            })
-            .collect(),
-        approved: grant.approved,
+impl State {
+    pub(crate) fn decide(
+        &mut self,
+        id: &PluginId,
+        change: impl FnOnce(&mut Settings, &Manifest) -> Result<()>,
+    ) -> Result<()> {
+        let manifest = self.installed(id)?.manifest().clone();
+        change(&mut self.settings, &manifest)?;
+        let is_enabled = self.settings.is_enabled(&manifest);
+        let approved = self.settings.grant(&manifest).approved.len();
+        let pending = self.settings.pending(&manifest).len();
+        info!(
+            plugin = id.as_str(),
+            is_enabled, approved, pending, "plugin decided"
+        );
+        Ok(())
     }
+
+    fn installed(&self, id: &PluginId) -> Result<&Installed> {
+        let missing = || refused(&format!("{} is not installed", id.as_str()));
+        self.registry.get(id).ok_or_else(missing)
+    }
+
+    fn is_sideloaded(&self, id: &PluginId) -> bool {
+        let package = self.packages.get(id);
+        package.is_some_and(|package| package.source == Source::Sideload)
+    }
+
+    fn view(&self, manifest: &Manifest, update: Option<&Entry>) -> PluginView {
+        let grant = self.settings.grant(manifest);
+        let endpoints = manifest.capabilities.iter().filter_map(|c| match c {
+            Capability::ConnectHttp(endpoint) => Some(endpoint),
+            Capability::ReadExt(_) | Capability::RunCommand(_) => None,
+        });
+        PluginView {
+            id: manifest.id.clone(),
+            version: manifest.version.to_string(),
+            tier: manifest.tier,
+            is_sideloaded: self.is_sideloaded(&manifest.id),
+            is_enabled: self.settings.is_enabled(manifest),
+            pending: self.settings.pending(manifest),
+            endpoints: endpoints
+                .map(|endpoint| EndpointView {
+                    name: endpoint.name.clone(),
+                    declared: endpoint.origin.clone(),
+                    origin: grant
+                        .origins
+                        .get(&endpoint.name)
+                        .unwrap_or(&endpoint.origin)
+                        .clone(),
+                })
+                .collect(),
+            update: update.map(OfferView::from),
+            approved: grant.approved,
+        }
+    }
+}
+
+fn is_update(offer: &Entry, manifest: &Manifest) -> bool {
+    (&offer.id, offer.tier) == (&manifest.id, manifest.tier) && offer.version > manifest.version
+}
+
+/// A file that was changed since it was installed is not run.
+fn reopen(
+    runtime: &Runtime,
+    packages: &Packages,
+    id: &PluginId,
+    package: &Package,
+) -> Result<Installed> {
+    let installed = runtime.inspect(&packages.path(package.sha256), package.tier)?;
+    if installed.sha256() != package.sha256 {
+        return Err(Error::Changed);
+    }
+    if installed.manifest().id != *id {
+        return Err(refused("another plugin"));
+    }
+    Ok(installed)
+}
+
+/// Even looking at a path of another PC would send it the credentials of this user on Windows.
+fn sideload_path(text: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(text);
+    let is_remote = text.starts_with(r"\\") || text.starts_with("//");
+    if path.is_absolute() && !is_remote && path.extension().is_some_and(|e| e == "wasm") {
+        return Ok(path);
+    }
+    Err(refused("not an https URL or the full path of a .wasm file"))
+}
+
+fn refused(reason: &str) -> Error {
+    Error::InvalidRequest(reason.to_owned())
 }

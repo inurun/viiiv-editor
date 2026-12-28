@@ -1,14 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::sync::{Arc, LazyLock};
 
+use tauri::async_runtime::spawn_blocking;
 use tauri::ipc::{Channel, Response};
 use tauri::{Manager, State};
 use viiiv_core::{ClientId, Kind, RowId, Ver};
-use viiiv_host::{Desk, Match, Panel, PluginView, Reported, Window};
-use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue};
+use viiiv_host::{App, Desk, Match, Panel, Reported, Store, Window};
+use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, WasmHash};
 use viiiv_remote::{Remote, RemoteView};
 
 type Managed<'a> = State<'a, Arc<Desk>>;
@@ -106,18 +109,56 @@ fn artifact(desk: Managed, plugin: PluginId, path: String) -> Reported<Response>
 }
 
 #[tauri::command(async)]
-fn plugins(desk: Managed) -> Reported<Vec<PluginView>> {
-    desk.plugins()
+fn store(desk: Managed) -> Reported<Store> {
+    desk.store()
+}
+
+#[tauri::command(async)]
+fn watch_store(desk: Managed, changed: Channel<()>) {
+    desk.watch_store("window", move || {
+        let _ = changed.send(());
+    });
+}
+
+/// Downloads must not take the threads that answer the other commands.
+async fn run(
+    desk: Managed<'_>,
+    run: impl FnOnce(&Desk) -> Reported<()> + Send + 'static,
+) -> Reported<()> {
+    let desk = desk.inner().clone();
+    let done = spawn_blocking(move || run(&desk)).await;
+    done.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn refresh_store(desk: Managed<'_>) -> Reported<()> {
+    run(desk, Desk::refresh_store).await
+}
+
+#[tauri::command]
+async fn install_plugin(desk: Managed<'_>, plugin: PluginId, sha256: WasmHash) -> Reported<()> {
+    run(desk, move |desk| desk.install_plugin(&plugin, sha256)).await
+}
+
+#[tauri::command]
+async fn sideload_plugin(desk: Managed<'_>, from: String) -> Reported<()> {
+    run(desk, move |desk| desk.sideload_plugin(&from)).await
+}
+
+#[tauri::command]
+async fn update_app(desk: Managed<'_>, version: String) -> Reported<()> {
+    run(desk, move |desk| desk.update_app(&version)).await
+}
+
+#[tauri::command(async)]
+fn remove_plugin(desk: Managed, plugin: PluginId) -> Reported<()> {
+    desk.remove_plugin(&plugin)
 }
 
 #[tauri::command(async)]
 fn enable_plugin(desk: Managed, plugin: PluginId, is_enabled: bool) -> Reported<()> {
     desk.decide(&plugin, |settings, manifest| {
-        if is_enabled {
-            settings.enable(manifest)
-        } else {
-            settings.disable(manifest)
-        }
+        settings.set_enabled(manifest, is_enabled)
     })
 }
 
@@ -195,9 +236,19 @@ fn revoke_device(remote: Connected, id: String) -> Reported<()> {
 
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            let version = app.package_info().version.to_string();
             let dir = app.path().app_data_dir()?;
-            let desk = Arc::new(Desk::new(dir.clone()));
+            let updates = update::updates(app.handle());
+            let mut desk = Desk::new(dir.clone()).with_app(App::new(&version, updates));
+            // A release must not follow it, because a catalog can make any plugin look official.
+            if cfg!(debug_assertions)
+                && let Ok(catalog) = std::env::var("VIIIV_CATALOG_URL")
+            {
+                desk = desk.with_catalog(catalog);
+            }
+            let desk = Arc::new(desk);
             app.manage(Remote::start(desk.clone(), &dir)?);
             app.manage(desk);
             Ok(())
@@ -216,7 +267,13 @@ fn main() -> tauri::Result<()> {
             plugin_action,
             plugin_slot,
             artifact,
-            plugins,
+            store,
+            watch_store,
+            refresh_store,
+            install_plugin,
+            sideload_plugin,
+            remove_plugin,
+            update_app,
             enable_plugin,
             approve_plugin,
             revoke_plugin,

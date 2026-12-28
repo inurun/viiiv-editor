@@ -38,6 +38,19 @@ pnpm --filter @viiiv/relay dev
 
 `cargo run -p viiiv-remote --example host -- ws://127.0.0.1:8787 <data-dir> 50000` is a Host without a window. `pnpm --filter @viiiv/relay test:e2e` tests the Host, the Relay and the mobile client together.
 
+## Releases
+
+The app reads two assets of the latest release on GitHub. Without them, everything except the store and the updates works.
+
+| Asset | Contents |
+| --- | --- |
+| `plugins.json` | Catalog: `{ "format": 1, "plugins": [{ "id", "version", "tier", "name", "description", "url", "sha256" }] }`. `url` is the packed `.wasm`, absolute or relative to the catalog |
+| `latest.json` | [Manifest of the Tauri updater](https://v2.tauri.app/plugin/updater/#static-json-file) |
+
+App updates stay off until `plugins.updater.pubkey` in [`tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) is set. The private key never goes into this repository.
+
+Debug builds of the desktop client read `VIIIV_CATALOG_URL`, `VIIIV_UPDATE_URL` and `VIIIV_UPDATE_PUBKEY` to try other sources, such as `http://127.0.0.1:8000/plugins.json`.
+
 ## License
 
 Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT) at your option.

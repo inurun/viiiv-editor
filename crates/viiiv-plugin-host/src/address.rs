@@ -1,0 +1,196 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ureq::tls::TlsConfig;
+use url::{Host, Url};
+
+use crate::error::{Error, Result};
+
+const MAX_REDIRECTS: usize = 5;
+
+/// Where a catalog or a plugin may be downloaded from: `https`, or `http` on this PC for development.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Address(Url);
+
+impl Address {
+    pub fn parse(text: &str) -> Result<Self> {
+        let url = Url::parse(text.trim()).map_err(|_| refused("not a URL"))?;
+        Self::check(url)
+    }
+
+    /// Where `reference` leads from here. It never leaves `https`, so no server can point the Host at this PC.
+    pub(crate) fn follow(&self, reference: &str) -> Result<Self> {
+        let url = self.0.join(reference).map_err(|_| refused("not a URL"))?;
+        if self.0.scheme() == "https" && url.scheme() != "https" {
+            return Err(refused("leads away from https"));
+        }
+        Self::check(url)
+    }
+
+    fn check(url: Url) -> Result<Self> {
+        let is_loopback = match url.host() {
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(Host::Domain(_)) | None => false,
+        };
+        if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback) {
+            return Err(refused("not https"));
+        }
+        if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+            return Err(refused("contains a user name, a password or a fragment"));
+        }
+        Ok(Self(url))
+    }
+
+    pub(crate) fn names_wasm(&self) -> bool {
+        self.0.path().ends_with(".wasm")
+    }
+
+    /// Checks every redirect like the address itself.
+    pub(crate) fn fetch(&self, max_bytes: u64, limit: Duration) -> Result<Vec<u8>> {
+        let failed = |error: ureq::Error| match error {
+            ureq::Error::BodyExceedsLimit(_) => refused("too large"),
+            error => Error::Download(error.to_string()),
+        };
+        #[allow(
+            deprecated,
+            reason = "the relay connection uses ring as well, and the other provider needs a C toolchain"
+        )]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let tls = TlsConfig::builder().unversioned_rustls_crypto_provider(provider);
+        let config = ureq::Agent::config_builder()
+            .tls_config(tls.build())
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(limit))
+            .user_agent("viiiv")
+            .build();
+        let agent = ureq::Agent::new_with_config(config);
+        let mut address = self.clone();
+        for _ in 0..=MAX_REDIRECTS {
+            let mut response = agent.get(address.0.as_str()).call().map_err(failed)?;
+            let status = response.status();
+            if status.is_redirection() {
+                let location = response.headers().get("location");
+                let location = location.and_then(|location| location.to_str().ok());
+                address = address.follow(location.ok_or_else(|| refused("no location"))?)?;
+                continue;
+            }
+            if status.as_u16() == 404 {
+                return Err(Error::Download("not published".to_owned()));
+            }
+            if !status.is_success() {
+                return Err(Error::Download(status.to_string()));
+            }
+            let body = response.body_mut().with_config().limit(max_bytes);
+            return body.read_to_vec().map_err(failed);
+        }
+        Err(refused("too many redirects"))
+    }
+}
+
+fn refused(reason: &str) -> Error {
+    Error::Download(format!("refused: {reason}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    /// Answers one request per response.
+    fn serve(responses: Vec<String>) -> Address {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/a", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        Address::parse(&address).unwrap()
+    }
+
+    fn redirect(location: &str) -> String {
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    fn ok(body: &str) -> String {
+        let length = body.len();
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}")
+    }
+
+    #[test]
+    fn only_https_and_this_pc_are_accepted() {
+        for address in [
+            "https://example.com/a.wasm",
+            "http://127.0.0.1:1/a",
+            "http://[::1]:1/a",
+        ] {
+            assert!(Address::parse(address).is_ok(), "{address}");
+        }
+        for address in [
+            "",
+            "a.wasm",
+            "http://example.com/a.wasm",
+            "http://localhost:1/a",
+            "http://192.168.0.2/a",
+            "http://127.0.0.1.example.com/a",
+            "file:///etc/passwd",
+            "ftp://example.com/a",
+            "data:,a",
+            "https://user:pass@example.com/a",
+            "https://user@example.com/a",
+            "https://example.com/a#b",
+        ] {
+            assert!(Address::parse(address).is_err(), "{address}");
+        }
+    }
+
+    #[test]
+    fn https_never_leads_to_this_pc() {
+        let https = Address::parse("https://example.com/a/plugins.json").unwrap();
+        let next = https.follow("b.wasm").unwrap();
+        assert_eq!(next.0.as_str(), "https://example.com/a/b.wasm");
+        assert!(https.follow("https://other.example/b").is_ok());
+        for reference in ["http://127.0.0.1:1/b", "http://example.com/b", "file:///b"] {
+            assert!(https.follow(reference).is_err(), "{reference}");
+        }
+    }
+
+    #[test]
+    fn every_redirect_is_checked() {
+        let address = serve(vec![redirect("/b"), ok("body")]);
+        assert_eq!(address.fetch(4, LIMIT).unwrap(), b"body");
+        for location in ["http://192.0.2.1/b", "file:///etc/passwd", "ftp://a/b"] {
+            let error = serve(vec![redirect(location)]).fetch(4, LIMIT);
+            assert!(error.unwrap_err().to_string().contains("refused"));
+        }
+        let endless = serve(vec![redirect("/a"); MAX_REDIRECTS + 1]);
+        let error = endless.fetch(4, LIMIT).unwrap_err();
+        assert!(error.to_string().contains("too many"), "{error}");
+    }
+
+    #[test]
+    fn a_body_that_is_too_large_or_cut_or_missing_is_an_error() {
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\n12345\r\n0\r\n\r\n";
+        for response in [
+            ok("12345"),
+            chunked.to_owned(),
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n12".to_owned(),
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned(),
+            "HTTP/1.1 500 Oops\r\nContent-Length: 0\r\n\r\n".to_owned(),
+        ] {
+            let error = serve(vec![response.clone()]).fetch(4, LIMIT);
+            assert!(matches!(error, Err(Error::Download(_))), "{response}");
+        }
+    }
+}

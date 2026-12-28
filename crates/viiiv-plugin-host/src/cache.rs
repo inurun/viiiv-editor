@@ -1,25 +1,60 @@
 use std::collections::hash_map::DefaultHasher;
+use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasmtime::Engine;
 use wasmtime::component::Component;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::folder::replace;
 use crate::manifest::Manifest;
 
 const DIGEST_BYTES: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WasmHash([u8; DIGEST_BYTES]);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct WasmHash([u8; DIGEST_BYTES]);
 
 impl WasmHash {
-    pub(crate) fn of(wasm: &[u8]) -> Self {
+    pub fn of(wasm: &[u8]) -> Self {
         Self(Sha256::digest(wasm).into())
+    }
+}
+
+impl fmt::Display for WasmHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl From<WasmHash> for String {
+    fn from(hash: WasmHash) -> Self {
+        hash.to_string()
+    }
+}
+
+impl TryFrom<String> for WasmHash {
+    type Error = Error;
+
+    fn try_from(text: String) -> Result<Self> {
+        let digit = |byte: &u8| match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        };
+        let pairs = text.as_bytes().chunks_exact(2);
+        let bytes: Option<Vec<_>> = pairs
+            .map(|p| Some(digit(&p[0])? << 4 | digit(&p[1])?))
+            .collect();
+        let hash = bytes.filter(|_| text.len() == DIGEST_BYTES * 2);
+        let hash = hash.and_then(|bytes| bytes.try_into().ok());
+        hash.map(Self)
+            .ok_or_else(|| Error::InvalidCatalog("not a SHA-256 in lowercase hex".to_owned()))
     }
 }
 
@@ -75,8 +110,7 @@ impl Cache {
         Ok(replace(&self.path(hash, "cwasm"), &[&digest, &code])?)
     }
 
-    fn path(&self, WasmHash(hash): WasmHash, extension: &str) -> PathBuf {
-        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    fn path(&self, hash: WasmHash, extension: &str) -> PathBuf {
         let compatibility = self.compatibility;
         self.dir
             .join(format!("{hash}-{compatibility:016x}.{extension}"))

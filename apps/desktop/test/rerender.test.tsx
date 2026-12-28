@@ -84,7 +84,10 @@ vi.mock("@tauri-apps/api/core", () => {
         const rows = Array.from({ length: args.count }, (_, at) => hostRow(args.start + at + 1));
         return { ver: 1, start: args.start, total: TOTAL, rows };
       }
-      if (command === "plugins") return [];
+      if (command === "store") {
+        const app = { version: "0.0.0", state: "unconfigured" };
+        return { app, plugins: [], offers: [], catalog: { state: "unread" } };
+      }
       if (command === "remote") {
         return { relay: null, link: { state: "off" }, devices: [], offer: null };
       }

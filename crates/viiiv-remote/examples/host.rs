@@ -23,7 +23,10 @@ relay [url]           change the relay, or turn the link off
 open [dir]            open another script
 rows <start> <count>  show rows
 text <row> <text>     change a row as the desktop does
-voicevox [origin]     enable and approve the VOICEVOX plugin";
+store                 show the plugins and the offers
+voicevox [origin]     install and approve the VOICEVOX plugin
+
+VIIIV_CATALOG_URL names another catalog than the one of the last release.";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -39,7 +42,11 @@ fn main() -> Result<()> {
         _ => return Err("usage: host <relay> <data-dir> [rows]".into()),
     };
     fill(&default_script(dir), rows)?;
-    let desk = Arc::new(Desk::new(dir.to_owned()));
+    let mut desk = Desk::new(dir.to_owned());
+    if let Ok(catalog) = std::env::var("VIIIV_CATALOG_URL") {
+        desk = desk.with_catalog(catalog);
+    }
+    let desk = Arc::new(desk);
     desk.open(&desktop(), "")?;
     let remote = Remote::start(desk.clone(), dir)?;
     remote.set_relay(Some(relay.clone()))?;
@@ -93,8 +100,14 @@ fn run(desk: &Desk, remote: &Remote, line: &str) -> Result<Value> {
                 session.set_text(&desktop(), row, text, Ver::MAX)
             })?;
         }
+        "store" => return Ok(serde_json::to_value(desk.store()?)?),
         "voicevox" => {
             let id = PluginId::try_from("viiiv.voicevox".to_owned())?;
+            let store = serde_json::to_value(desk.store()?)?;
+            let mut offers = store["offers"].as_array().into_iter().flatten();
+            if let Some(offer) = offers.find(|offer| offer["id"] == id.as_str()) {
+                desk.install_plugin(&id, serde_json::from_value(offer["sha256"].clone())?)?;
+            }
             desk.decide(&id, |settings, manifest| {
                 settings.approve(manifest, &manifest.capabilities)
             })?;

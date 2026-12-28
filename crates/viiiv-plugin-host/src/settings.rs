@@ -47,8 +47,14 @@ impl Grant {
 struct Choice {
     /// A plugin from another source inherits nothing.
     tier: Tier,
+    #[serde(default = "enabled")]
+    is_enabled: bool,
     approved: BTreeSet<Capability>,
     origins: BTreeMap<String, Origin>,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 /// What a person decided about plugins on this PC. The file must be out of reach of plugins and jobs.
@@ -69,17 +75,30 @@ impl Settings {
     }
 
     pub fn is_enabled(&self, manifest: &Manifest) -> bool {
-        manifest.tier == Tier::BuiltIn || self.choice(manifest).is_some()
+        let choice = self.choice(manifest);
+        choice.map_or(manifest.tier == Tier::BuiltIn, |choice| choice.is_enabled)
     }
 
-    pub fn enable(&mut self, manifest: &Manifest) -> Result<()> {
+    /// The other decisions stay, so that a plugin can be stopped for a while.
+    pub fn set_enabled(&mut self, manifest: &Manifest, is_enabled: bool) -> Result<()> {
+        self.change(manifest, |choice| choice.is_enabled = is_enabled)
+    }
+
+    /// Takes the decisions over to another version. What it declares anew has to be approved.
+    pub fn carry_over(&mut self, manifest: &Manifest) -> Result<()> {
+        if self.choice(manifest).is_none() {
+            return Ok(());
+        }
         self.change(manifest, |_| {})
     }
 
     /// Forgets every decision about the plugin.
-    pub fn disable(&mut self, manifest: &Manifest) -> Result<()> {
+    pub fn forget(&mut self, id: &PluginId) -> Result<()> {
+        if !self.choices.contains_key(id) {
+            return Ok(());
+        }
         let mut choices = self.choices.clone();
-        choices.remove(&manifest.id);
+        choices.remove(id);
         self.save(choices)
     }
 
@@ -142,6 +161,7 @@ impl Settings {
     fn change(&mut self, manifest: &Manifest, change: impl FnOnce(&mut Choice)) -> Result<()> {
         let mut choice = self.choice(manifest).cloned().unwrap_or_else(|| Choice {
             tier: manifest.tier,
+            is_enabled: true,
             approved: BTreeSet::new(),
             origins: BTreeMap::new(),
         });
@@ -203,6 +223,15 @@ mod tests {
         let pending = settings.pending(&new);
         let pending: Vec<_> = pending.iter().map(ToString::to_string).collect();
         assert_eq!(pending, ["read-ext speed"]);
+
+        let mut settings = settings;
+        settings.carry_over(&new).unwrap();
+        settings
+            .carry_over(&manifest("official", "viiiv.test", &[]))
+            .unwrap();
+        let pending = settings.pending(&old);
+        let pending: Vec<_> = pending.iter().map(ToString::to_string).collect();
+        assert_eq!(pending, ["read-ext pitch"], "an older version asks again");
     }
 
     #[test]
@@ -227,7 +256,7 @@ mod tests {
             assert!(settings.set_origin(&manifest, "engine", origin).is_err());
         }
         assert!(!settings.is_enabled(&manifest));
-        settings.enable(&manifest).unwrap();
+        settings.set_enabled(&manifest, true).unwrap();
         settings
             .set_origin(&manifest, "engine", Some(origin))
             .unwrap();
@@ -273,8 +302,13 @@ mod tests {
         settings.revoke(&manifest).unwrap();
         assert!(settings.is_enabled(&manifest));
         assert_eq!(settings.pending(&manifest).len(), 1);
-        settings.disable(&manifest).unwrap();
+        settings.approve(&manifest, &manifest.capabilities).unwrap();
+        settings.set_enabled(&manifest, false).unwrap();
         assert!(!settings.is_enabled(&manifest));
+        assert!(settings.pending(&manifest).is_empty());
+        settings.forget(&manifest.id).unwrap();
+        assert!(!settings.is_enabled(&manifest));
+        assert_eq!(settings.pending(&manifest).len(), 1);
 
         settings.approve(&manifest, &manifest.capabilities).unwrap();
         fs::write(&path, "{").unwrap();

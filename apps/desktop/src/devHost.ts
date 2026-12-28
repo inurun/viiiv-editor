@@ -1,6 +1,7 @@
 import type { Kind, Row } from "@viiiv/client";
 
-import { panel, run as runPlugin, send, type DevRow } from "./devPlugins";
+import { panel, run as runPlugin, send } from "./devPanel";
+import type { DevRow } from "./devPlugins";
 import { runRemote } from "./devRemote";
 
 const MAX_WINDOW = 1_000;
@@ -12,6 +13,21 @@ const SAMPLE: [Kind, string][] = [
   ["line", "今日はいい天気ですね"],
   ["line", "それでは始めましょう"],
 ];
+
+const SCRIPT_COMMANDS = new Set([
+  "window",
+  "panel",
+  "plugin_action",
+  "plugin_slot",
+  "search",
+  "insert_row",
+  "delete_row",
+  "set_text",
+  "undo",
+  "redo",
+  "flush",
+  "artifact",
+]);
 
 type Step = () => Step;
 
@@ -106,10 +122,8 @@ function run(command: string, args: Args): unknown {
   }
   const script = opened;
   if (!script) {
-    if (command === "plugins" || command.endsWith("_plugin") || command === "set_origin") {
-      return runPlugin(command, args as never);
-    }
-    throw "no script is open";
+    if (SCRIPT_COMMANDS.has(command)) throw "no script is open";
+    return runPlugin(command, args as never);
   }
   const { rows } = script;
   switch (command) {

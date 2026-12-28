@@ -2,18 +2,23 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tracing::{info, warn};
 use viiiv_core::{ClientId, RowId, Ver};
 use viiiv_plugin_host::{
-    Answer, Capability, Error, Event, Failure, Job, Manifest, Plugin, PluginId, Reply, RowRange,
-    Seen, Settings, UiTree,
+    Address, Answer, Capability, Error, Event, Failure, Job, Manifest, Plugin, PluginId, Reply,
+    RowRange, Seen, Settings, UiTree, WasmHash,
 };
 
+use crate::app::{App, AppView};
 use crate::session::{RowView, Session};
-use crate::shelf::{PluginView, Shelf};
+use crate::shelf::{Shelf, StoreView};
 
+/// The catalog of the last release. Whoever can publish one there decides about the tiers of plugins.
+const CATALOG: &str =
+    "https://github.com/viiiv-app/viiiv-editor/releases/latest/download/plugins.json";
 const JOB_LIMIT: Duration = Duration::from_mins(5);
 const MAX_RUNNING_JOBS: usize = 16;
 /// Jobs that follow each other without a person in between.
@@ -92,6 +97,14 @@ struct PluginPanel {
     is_busy: bool,
 }
 
+/// Everything that can be installed or updated.
+#[derive(Serialize)]
+pub struct Store {
+    app: AppView,
+    #[serde(flatten)]
+    plugins: StoreView,
+}
+
 /// The open script and its plugins. No plugin call and no job runs while the script is locked.
 pub struct Desk {
     dir: PathBuf,
@@ -99,9 +112,13 @@ pub struct Desk {
     numbers: AtomicU64,
     shelf: OnceLock<Reported<Shelf>>,
     watchers: Mutex<HashMap<&'static str, Watcher>>,
+    catalog: String,
+    app: App,
+    store_watchers: Mutex<HashMap<&'static str, StoreWatcher>>,
 }
 
 type Watcher = Box<dyn Fn(Option<&ClientId>) + Send>;
+type StoreWatcher = Box<dyn Fn() + Send>;
 
 impl Desk {
     /// `dir` is the folder for data of this app on this PC.
@@ -112,7 +129,21 @@ impl Desk {
             numbers: AtomicU64::default(),
             shelf: OnceLock::new(),
             watchers: Mutex::default(),
+            catalog: CATALOG.to_owned(),
+            app: App::default(),
+            store_watchers: Mutex::default(),
         }
+    }
+
+    /// Reads another catalog, for development and tests. It can make any plugin look official.
+    #[must_use]
+    pub fn with_catalog(self, catalog: String) -> Self {
+        Self { catalog, ..self }
+    }
+
+    #[must_use]
+    pub fn with_app(self, app: App) -> Self {
+        Self { app, ..self }
     }
 
     /// `changed` runs whenever something that clients show may have changed, with the client that did it.
@@ -144,8 +175,11 @@ impl Desk {
             *current = None;
         }
         let session = Session::open(&dir).map_err(|error| error.to_string())?;
+        let number = self.next_number();
+        let rows = session.window(0, 0).total;
+        info!(opening = number, rows, "script opened");
         *current = Some(Open {
-            number: self.next_number(),
+            number,
             session,
             plugins: HashMap::new(),
             running: Vec::new(),
@@ -171,8 +205,63 @@ impl Desk {
         Ok(changed)
     }
 
-    pub fn plugins(&self) -> Reported<Vec<PluginView>> {
-        Ok(self.shelf()?.view())
+    /// `changed` runs whenever the store may have changed. It must not wait for the desk.
+    /// A later watcher of the same name replaces this one.
+    pub fn watch_store(&self, name: &'static str, changed: impl Fn() + Send + 'static) {
+        let mut watchers = self.store_watchers();
+        watchers.insert(name, Box::new(changed));
+    }
+
+    fn store_changed(&self) {
+        self.store_watchers().values().for_each(|changed| changed());
+    }
+
+    fn store_watchers(&self) -> MutexGuard<'_, HashMap<&'static str, StoreWatcher>> {
+        let watchers = self.store_watchers.lock();
+        watchers.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What is known without asking any server.
+    pub fn store(&self) -> Reported<Store> {
+        Ok(Store {
+            app: self.app.view(),
+            plugins: self.shelf()?.view(),
+        })
+    }
+
+    /// Asks for new plugins and a new version of the app. The store shows what comes of it.
+    pub fn refresh_store(&self) -> Reported<()> {
+        let shelf = self.shelf()?;
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.app.check(|| self.store_changed()));
+            shelf.refresh();
+            self.store_changed();
+        });
+        Ok(())
+    }
+
+    /// Installs or updates a plugin that the store offers with this hash. Takes as long as the download.
+    pub fn install_plugin(&self, id: &PluginId, sha256: WasmHash) -> Reported<()> {
+        let shelf = self.shelf()?;
+        self.after_change(shelf.install(id, sha256, |id| self.unload(id)))
+    }
+
+    /// Installs a plugin that nobody checked from a URL or a file on this PC.
+    pub fn sideload_plugin(&self, from: &str) -> Reported<()> {
+        let shelf = self.shelf()?;
+        self.after_change(shelf.sideload(from, |id| self.unload(id)))
+    }
+
+    pub fn remove_plugin(&self, id: &PluginId) -> Reported<()> {
+        let shelf = self.shelf()?;
+        self.after_change(shelf.remove(id, |id| self.unload(id)))
+    }
+
+    /// The app starts again if this works.
+    pub fn update_app(&self, version: &str) -> Reported<()> {
+        // Not needed to keep edits, which are in the journal already.
+        let _ = self.with(Session::flush);
+        self.app.install(version, || self.store_changed())
     }
 
     /// Changes a decision. The plugin is loaded again with it on its next use.
@@ -182,15 +271,26 @@ impl Desk {
         change: impl FnOnce(&mut Settings, &Manifest) -> viiiv_plugin_host::Result<()>,
     ) -> Reported<()> {
         let shelf = self.shelf()?;
-        let manifest = shelf.installed(id)?.manifest();
-        let mut settings = shelf.settings();
-        change(&mut settings, manifest).map_err(|error| error.to_string())?;
+        let mut state = shelf.state();
+        let decided = state.decide(id, change);
+        if decided.is_ok() {
+            self.unload(id);
+        }
+        drop(state);
+        self.after_change(decided)
+    }
+
+    fn unload(&self, id: &PluginId) {
         if let Some(open) = self.lock().as_mut() {
             open.plugins.remove(id);
             open.running.retain(|running| running.key.plugin != *id);
             open.failures.retain(|(plugin, _), _| plugin != id);
         }
-        drop(settings);
+    }
+
+    fn after_change(&self, changed: viiiv_plugin_host::Result<()>) -> Reported<()> {
+        changed.map_err(|error| error.to_string())?;
+        self.store_changed();
         self.changed(None);
         Ok(())
     }
@@ -349,6 +449,14 @@ impl Desk {
 
     fn start(self: &Arc<Self>, target: Target, started: Started, cause: Cause) {
         let desk = self.clone();
+        let Started { ticket, key, .. } = &started;
+        let row = key.row.map(|row| row.0);
+        info!(
+            plugin = key.plugin.as_str(),
+            job = ticket,
+            row,
+            "job started"
+        );
         std::thread::spawn(move || {
             let Started {
                 ticket,
@@ -356,8 +464,11 @@ impl Desk {
                 job,
                 seen,
             } = started;
+            let start = Instant::now();
             let output = job.run(JOB_LIMIT);
             let is_latest = desk.is_latest(&target, ticket, &key);
+            let (is_ok, ms) = (output.is_ok(), start.elapsed().as_millis());
+            info!(job = ticket, is_ok, is_latest, ms, "job finished");
             let result = match (is_latest, cause.chain.checked_sub(1)) {
                 (false, _) => Ok(()),
                 (true, None) => Err("too many jobs in a row".to_owned()),
@@ -409,13 +520,25 @@ impl Desk {
             return Ok(target);
         }
         let shelf = self.shelf()?;
-        let settings = shelf.settings();
+        let state = shelf.state();
         if let Some(target) = self.with_open(find)? {
             return Ok(target);
         }
         let (opening, project) =
             self.with_open(|open| (open.number, project_of(open.session.dir())))?;
-        let plugin = Arc::new(shelf.load(&settings, id, project)?);
+        let start = Instant::now();
+        let plugin = shelf.load(&state, id, project).map_err(|error| {
+            warn!(
+                plugin = id.as_str(),
+                error = error.kind(),
+                "plugin not loaded"
+            );
+            error.to_string()
+        })?;
+        let plugin = Arc::new(plugin);
+        let version = &plugin.manifest().version;
+        let ms = start.elapsed().as_millis();
+        info!(plugin = id.as_str(), %version, ms, "plugin loaded");
         self.with_opening(opening, |open| {
             let manifest = plugin.manifest();
             let read = plugin.approved().iter().filter_map(|capability| {
@@ -435,7 +558,11 @@ impl Desk {
     }
 
     fn shelf(&self) -> Reported<&Shelf> {
-        let open = || Shelf::open(self.dir.join("plugins")).map_err(|error| error.to_string());
+        let open = || {
+            let address = Address::parse(&self.catalog);
+            let shelf = address.and_then(|address| Shelf::open(self.dir.join("plugins"), address));
+            shelf.map_err(|error| error.to_string())
+        };
         self.shelf.get_or_init(open).as_ref().map_err(Clone::clone)
     }
 

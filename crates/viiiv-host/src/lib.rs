@@ -1,7 +1,9 @@
+mod app;
 mod desk;
 mod session;
 mod shelf;
 
-pub use desk::{Desk, Panel, Reported, default_script};
+pub use app::{App, AppState, AppView, Release, Updates};
+pub use desk::{Desk, Panel, Reported, Store, default_script};
 pub use session::{Match, RowView, Session, Window};
-pub use shelf::PluginView;
+pub use shelf::{CatalogState, OfferView, PluginView, StoreView};

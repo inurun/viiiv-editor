@@ -1,9 +1,6 @@
-import type { Panel, Row } from "@viiiv/client";
+import type { Capability, Row } from "@viiiv/client";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
-import type { Capability, Plugin } from "./ipc";
-
-const JOB_MS = 300;
 const SAMPLE_RATE = 8_000;
 const MORA_SECONDS = 0.15;
 const ENGINE = "http://127.0.0.1:50021";
@@ -20,14 +17,14 @@ type Voice = { style: string; text?: string; pitch?: number[] };
 
 type Reply = { ext?: unknown; job?: () => { ext?: unknown } };
 
-type DevPlugin = {
+export type DevPlugin = {
   capabilities: Capability[];
   render: (row: DevRow) => UiNode[];
   act: (row: DevRow, action: string) => Reply;
   setSlot: (row: DevRow, slot: string, value: SlotValue) => Reply;
 };
 
-const artifacts = new Map<string, ArrayBuffer>();
+export const artifacts = new Map<string, ArrayBuffer>();
 let hasSpeakers = false;
 
 const stack = (id: string, parent: string | null, direction: "row" | "column"): UiNode => ({
@@ -44,7 +41,7 @@ const button = (action: string, parent: string, label: string): UiNode => ({
   action,
 });
 
-const speaker: DevPlugin = {
+export const speaker: DevPlugin = {
   capabilities: [],
   render({ kind, ext }) {
     const root = stack("root", null, "row");
@@ -97,7 +94,7 @@ function synthesize(pitches: readonly number[]) {
   return wav.buffer;
 }
 
-const voicevox: DevPlugin = {
+export const voicevox: DevPlugin = {
   capabilities: [
     {
       "connect-http": {
@@ -188,134 +185,3 @@ const voicevox: DevPlugin = {
     return { ext: { style }, job: () => ({ ext: { style, text: row.text } }) };
   },
 };
-
-const plugins = new Map([
-  ["viiiv.plain-speaker", { behavior: speaker, tier: "built-in" }],
-  ["viiiv.voicevox", { behavior: voicevox, tier: "official" }],
-] as const);
-
-const enabled = new Set<string>(["viiiv.plain-speaker"]);
-const approved = new Set<string>();
-const origins = new Map<string, string>();
-const busy = new Map<string, number>();
-let changed = () => {};
-
-function find(id: string) {
-  const plugin = plugins.get(id as "viiiv.voicevox");
-  if (!plugin) throw `${id} is not installed`;
-  return plugin;
-}
-
-function view(id: string): Plugin {
-  const { behavior, tier } = find(id);
-  const { capabilities } = behavior;
-  const isApproved = approved.has(id);
-  return {
-    id,
-    version: "0.1.0",
-    tier,
-    isEnabled: enabled.has(id),
-    approved: isApproved ? capabilities : [],
-    pending: isApproved ? [] : capabilities,
-    endpoints: capabilities.flatMap((capability) =>
-      "connect-http" in capability
-        ? [{ name: "engine", declared: ENGINE, origin: origins.get(id) ?? ENGINE }]
-        : [],
-    ),
-  };
-}
-
-export function panel({ ext, ...row }: DevRow, ver: number): Panel {
-  return {
-    ver,
-    row,
-    plugins: [...enabled].map((plugin) => ({
-      plugin,
-      tree: find(plugin).behavior.render({ ...row, ext }),
-      error: null,
-      isStopped: false,
-      isBusy: busy.has(`${plugin} ${row.id}`),
-    })),
-  };
-}
-
-type Args = {
-  plugin: string;
-  action: string;
-  slot: string;
-  value: SlotValue;
-  path: string;
-  isEnabled: boolean;
-  origin: string | null;
-  changed: () => void;
-};
-
-type Store = {
-  get: () => DevRow | undefined;
-  set: (plugin: string, value: unknown) => void;
-};
-
-// Changes the row through `store`, which may no longer have it when a job ends.
-export function send(command: "plugin_action" | "plugin_slot", args: Args, store: Store) {
-  const { plugin, action, slot, value } = args;
-  const { behavior } = find(plugin);
-  const row = store.get();
-  if (!row) throw "the row does not exist";
-  const reply =
-    command === "plugin_action" ? behavior.act(row, action) : behavior.setSlot(row, slot, value);
-  const { job } = reply;
-  if (job && behavior.capabilities.length > 0 && !approved.has(plugin)) {
-    throw "capability not approved";
-  }
-  if ("ext" in reply) store.set(plugin, reply.ext);
-  if (!job) return;
-
-  const started = store.get();
-  const key = `${plugin} ${row.id}`;
-  const ticket = (busy.get(key) ?? 0) + 1;
-  busy.set(key, ticket);
-  setTimeout(() => {
-    if (busy.get(key) !== ticket) return;
-    busy.delete(key);
-    if (store.get() === started) {
-      const result = job();
-      if ("ext" in result) store.set(plugin, result.ext);
-    }
-    changed();
-  }, JOB_MS);
-}
-
-export function run(command: string, args: Args): unknown {
-  const plugin = args?.plugin;
-  switch (command) {
-    case "watch":
-      changed = args.changed;
-      return;
-    case "plugins":
-      return [...plugins.keys()].map(view);
-    case "artifact": {
-      const sound = artifacts.get(args.path);
-      if (!sound) throw `${args.path} does not exist`;
-      return sound;
-    }
-    case "enable_plugin":
-      if (args.isEnabled) enabled.add(plugin);
-      else [enabled, approved, origins].forEach((decisions) => decisions.delete(plugin));
-      return;
-    case "approve_plugin":
-      approved.add(plugin);
-      return;
-    case "revoke_plugin":
-      approved.delete(plugin);
-      return;
-    case "set_origin":
-      if (args.origin === null) origins.delete(plugin);
-      else if (/^http:\/\/[^/@]+:\d+\/?$/.test(args.origin)) origins.set(plugin, args.origin);
-      else throw `not of the form http://<host>:<port>: "${args.origin}"`;
-      return;
-    case "reload_plugin":
-      return;
-    default:
-      throw `unknown command: ${command}`;
-  }
-}
