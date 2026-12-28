@@ -486,3 +486,53 @@ fn signing_out_forgets_everything_even_offline() {
         fixture.account.view()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_renewed_session_that_cannot_be_saved_is_kept_and_saved_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::signed_in();
+    let allow = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(fixture.dir.path(), mode).unwrap();
+    };
+    let first = fixture.account.token().unwrap();
+    fixture.account.renew(&first).unwrap();
+    let saved = fixture.saved();
+
+    allow(0o500);
+    let second = fixture.account.token().unwrap();
+    let third = fixture.account.renew(&second).unwrap();
+    let fourth = fixture.account.renew(&third).unwrap();
+    allow(0o700);
+    assert!(third.expose() == "access-3" && fourth.expose() == "access-4");
+    assert!(fixture.account.token().unwrap() == fourth);
+    assert!(fixture.saved() == saved);
+    assert_eq!(fixture.view()["plan"], "free");
+    assert_eq!(fixture.view()["problem"], NOT_SAVED);
+
+    let fifth = fixture.account.renew(&fourth).unwrap();
+    assert!(fifth.expose() == "access-5");
+    assert_eq!(fixture.view(), shown("free"));
+    let opened = open(&fixture.dir, &fixture.url);
+    assert!(opened.token().unwrap() == fifth);
+
+    allow(0o500);
+    fixture.account.renew(&fifth).unwrap();
+    allow(0o700);
+    fixture.account.sign_out().unwrap();
+    assert!(
+        fixture.server().live.is_empty(),
+        "the kept session lives on"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_starts_signed_out_and_says_so() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.dir.path().join("account.json")).unwrap();
+    let opened = open(&fixture.dir, &fixture.url);
+    let view = serde_json::to_value(opened.view()).unwrap();
+    assert_eq!(view, signed_out(Some(NOT_READABLE)));
+    assert!(opened.token().err() == Some(NoToken::SignedOut));
+}

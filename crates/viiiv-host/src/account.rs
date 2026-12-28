@@ -19,7 +19,7 @@ use viiiv_plugin_host::Address;
 use crate::desk::Reported;
 use callback::{Callback, Returned};
 use cloud::{Call, Cloud, Failure};
-use vault::{Issued, Plan, Session, User, Vault};
+use vault::{Issued, Plan, Session, Unlocked, User, Vault};
 
 pub use vault::Token;
 
@@ -38,6 +38,7 @@ const GOOGLE_DENIED: &str = "google_denied";
 const GOOGLE_TIMEOUT: &str = "google_timeout";
 const INVALID_CODE: &str = "invalid_code";
 const NO_BROWSER: &str = "browser_not_opened";
+const NOT_READABLE: &str = "not_readable";
 const NOT_SAVED: &str = "not_saved";
 const SESSION_ENDED: &str = "session_ended";
 const SIGNED_OUT: &str = "signed_out";
@@ -96,6 +97,8 @@ struct State {
     sign_in: Option<SignIn>,
     /// Tells the current sign-in from the ones that were given up.
     attempt: u64,
+    /// The token that is still in the vault, because the session after it could not be saved.
+    unsaved_over: Option<Token>,
     problem: Option<String>,
 }
 
@@ -121,10 +124,17 @@ pub struct Account {
 
 impl Account {
     /// `dir` is the folder for data of this app on this PC. `cloud` may be `http` only on this PC.
+    /// Starts signed out if the session cannot be read.
     pub fn open(dir: &Path, cloud: &str, browser: Browser) -> Reported<Arc<Self>> {
         let address = Address::parse_for_development(cloud).map_err(|error| error.to_string())?;
         let vault = Vault::new(dir.join("account.json"));
-        let session = vault.read().map_err(|error| error.to_string())?;
+        let (session, problem) = match vault.read() {
+            Ok(session) => (session, None),
+            Err(error) => {
+                warn!(kind = ?error.kind(), "the session cannot be read");
+                (None, Some(NOT_READABLE.to_owned()))
+            }
+        };
         Ok(Arc::new(Self {
             cloud: Cloud::new(address),
             vault,
@@ -132,6 +142,7 @@ impl Account {
             turn: Mutex::default(),
             state: Mutex::new(State {
                 session,
+                problem,
                 ..State::default()
             }),
             watchers: Mutex::default(),
@@ -282,7 +293,7 @@ impl Account {
         let turn = self.take_turn();
         let vault = self.vault.unlock().map_err(not_saved)?;
         // Another viiiv on this PC may have renewed the session.
-        let saved = vault.read().ok().flatten();
+        let saved = self.latest(&vault).ok().flatten();
         let cleared = vault.clear().map_err(not_saved);
         drop(vault);
         let mut state = self.state();
@@ -316,11 +327,14 @@ impl Account {
         let _turn = self.take_turn();
         let vault = self.vault.unlock().map_err(unavailable)?;
         // Another viiiv on this PC may have renewed or ended the session.
-        let Some(saved) = vault.read().map_err(unavailable)? else {
+        let Some(saved) = self.latest(&vault).map_err(unavailable)? else {
             self.set_session(None);
             return Err(NoToken::SignedOut);
         };
         if saved.access_token != *old && saved.is_fresh() {
+            if self.state().unsaved_over.is_some() {
+                return Ok(self.store(&vault, saved));
+            }
             let token = saved.access_token.clone();
             self.set_session(Some(saved));
             return Ok(token);
@@ -330,13 +344,7 @@ impl Account {
             .cloud
             .send::<Issued>(Call::Post("/v1/auth/refresh", &body), None)
         {
-            Ok(issued) => {
-                let session = Session::from(issued);
-                vault.save(&session).map_err(unavailable)?;
-                let token = session.access_token.clone();
-                self.set_session(Some(session));
-                Ok(token)
-            }
+            Ok(issued) => Ok(self.store(&vault, Session::from(issued))),
             Err(failure) if failure.is_unauthorized() => {
                 warn!("the cloud ended the session");
                 let _ = vault.clear();
@@ -370,11 +378,10 @@ impl Account {
         let Ok(vault) = self.vault.unlock() else {
             return;
         };
-        let saved = vault.read().ok().flatten();
+        let saved = self.latest(&vault).ok().flatten();
         if let Some(mut session) = saved.filter(|session| session.access_token == *token) {
             session.user.plan = Plan::Free;
-            let _ = vault.save(&session);
-            self.set_session(Some(session));
+            self.store(&vault, session);
         }
     }
 
@@ -449,8 +456,39 @@ impl Account {
         }
     }
 
+    /// What the vault holds, or what should have replaced it.
+    fn latest(&self, vault: &Unlocked) -> io::Result<Option<Session>> {
+        let saved = vault.read()?;
+        let state = self.state();
+        let kept = saved.as_ref().map(|saved| &saved.access_token);
+        let is_old = kept.is_some() && kept == state.unsaved_over.as_ref();
+        Ok(if is_old { state.session.clone() } else { saved })
+    }
+
+    /// Keeps the session even if it cannot be saved, because the one in the vault does not work anymore.
+    fn store(&self, vault: &Unlocked, session: Session) -> Token {
+        let token = session.access_token.clone();
+        let saved = vault.save(&session);
+        let mut state = self.state();
+        if let Err(error) = saved {
+            warn!(kind = ?error.kind(), "the session is not saved");
+            let old = vault.read().ok().flatten();
+            state.unsaved_over = old.map(|old| old.access_token);
+            state.problem = Some(NOT_SAVED.to_owned());
+        } else if state.unsaved_over.take().is_some() {
+            state.problem = None;
+        }
+        state.session = Some(session);
+        drop(state);
+        self.changed();
+        token
+    }
+
     fn set_session(&self, session: Option<Session>) {
-        self.state().session = session;
+        let mut state = self.state();
+        state.session = session;
+        state.unsaved_over = None;
+        drop(state);
         self.changed();
     }
 

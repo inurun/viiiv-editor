@@ -47,6 +47,8 @@ const PROBLEMS: Record<string, string> = {
   invalid_email: "メールアドレスの形が正しくありません",
   invalid_state: "ログインの期限が切れています。もう一度やり直してください",
   not_saved: "ログインの状態をこの PC に保存できません",
+  not_readable:
+    "この PC に保存したログインの状態を読めません。ファイルの権限を確かめて viiiv を起動し直すか、もう一度ログインしてください",
   offline: "サーバーに接続できません",
   rate_limited: "回数の上限に達しました。時間をおいてやり直してください",
   session_ended: "ログインの期限が切れました。もう一度ログインしてください",
