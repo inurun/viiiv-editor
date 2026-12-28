@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod log;
 mod update;
 
 use std::collections::BTreeSet;
@@ -238,7 +239,12 @@ fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            let logging = log::start(&app.path().app_log_dir()?);
+            if let Err(error) = logging {
+                eprintln!("no log: {error}");
+            }
             let version = app.package_info().version.to_string();
+            tracing::info!(version, "app started");
             let dir = app.path().app_data_dir()?;
             let updates = update::updates(app.handle());
             let mut desk = Desk::new(dir.clone()).with_app(App::new(&version, updates));
