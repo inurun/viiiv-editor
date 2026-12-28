@@ -1,6 +1,7 @@
 import type { Slots } from "@viiiv/ui-tree";
 import { useCallback, useSyncExternalStore } from "react";
 
+import type { People } from "./people.ts";
 import type { Rows, RowSource } from "./rows.ts";
 import type { Selection } from "./selection.ts";
 import type { Value } from "./value.ts";
@@ -23,6 +24,10 @@ export function useRow<R>(rows: RowSource<R>, id: number | null) {
 
 export function useView<R extends { id: number }>(rows: Rows<R>) {
   return useSyncExternalStore(rows.subscribeView, rows.view);
+}
+
+export function usePeople(people: People) {
+  return useSyncExternalStore(people.subscribeAll, people.all);
 }
 
 export function useValue<T>(value: Value<T>) {

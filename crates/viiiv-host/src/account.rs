@@ -152,7 +152,7 @@ pub struct Account {
     /// Held while the session changes, because a refresh token works only once.
     turn: Mutex<()>,
     state: Mutex<State>,
-    watchers: Mutex<HashMap<&'static str, Watcher>>,
+    watchers: Mutex<HashMap<String, Watcher>>,
 }
 
 impl Account {
@@ -184,8 +184,8 @@ impl Account {
 
     /// `changed` runs whenever the view may have changed. It must not wait for the account.
     /// A later watcher of the same name replaces this one.
-    pub fn watch(&self, name: &'static str, changed: impl Fn() + Send + 'static) {
-        self.watchers().insert(name, Box::new(changed));
+    pub fn watch(&self, name: &str, changed: impl Fn() + Send + 'static) {
+        self.watchers().insert(name.to_owned(), Box::new(changed));
     }
 
     pub fn view(&self) -> AccountView {
@@ -579,7 +579,7 @@ impl Account {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn watchers(&self) -> MutexGuard<'_, HashMap<&'static str, Watcher>> {
+    fn watchers(&self) -> MutexGuard<'_, HashMap<String, Watcher>> {
         self.watchers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

@@ -1,11 +1,12 @@
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use viiiv_core::{ClientId, Kind, RowId};
-use viiiv_host::Desk;
+use viiiv_host::{Desk, NO_SCRIPT, ProjectId, Role, ScriptKey, Seat};
 
 use super::*;
 use crate::channel::tests::{Greeter, greet};
 use crate::channel::{Content, fragments};
+use crate::grant::{Grant, Scope};
 use crate::store::KeyPair;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -28,11 +29,13 @@ fn sign_in(dir: &TempDir) {
 struct Host {
     dir: TempDir,
     desk: Arc<Desk>,
+    seat: Seat,
     account: Arc<Account>,
     remote: Arc<Remote>,
     session: Session,
     queue: mpsc::Sender<Message>,
     waiting: mpsc::Receiver<Message>,
+    unread: Vec<Vec<u8>>,
     connections: u32,
 }
 
@@ -65,10 +68,10 @@ impl Host {
 
     fn open_in(dir: TempDir, rows: usize, official: &str, cloud: &str) -> Self {
         let desk = Arc::new(Desk::new(dir.path().to_owned()));
-        desk.open(&desktop(), "").unwrap();
+        let seat = desk.seat(&ScriptKey::default()).unwrap();
         for at in 0..rows {
             let text = text_of(at);
-            desk.edit(&desktop(), |session| {
+            seat.edit(&desktop(), |session| {
                 session.insert(&desktop(), None, Kind::Line, &text)
             })
             .unwrap();
@@ -83,10 +86,12 @@ impl Host {
             },
             dir,
             desk,
+            seat,
             account,
             remote,
             queue,
             waiting,
+            unread: Vec::new(),
             connections: 0,
         }
     }
@@ -95,11 +100,12 @@ impl Host {
         let Self {
             dir,
             desk,
+            seat,
             remote,
             session,
             ..
         } = self;
-        drop((session, remote, desk));
+        drop((session, remote, seat, desk));
         // Guests finish what they have accepted before they let go of the script.
         let deadline = std::time::Instant::now() + WAIT;
         while viiiv_core::Script::open(
@@ -115,11 +121,22 @@ impl Host {
     }
 
     fn code(&self) -> Secret {
+        self.invite(&Grant::everything())
+    }
+
+    /// A phone that has just been paired with this grant.
+    fn pair(&mut self, grant: &Grant) -> Phone {
+        let code = self.invite(grant);
+        self.connect(&KeyPair::random().unwrap(), Some(&code))
+            .unwrap()
+    }
+
+    fn invite(&self, grant: &Grant) -> Secret {
         // Nothing connects, because nothing listens there.
         self.remote
             .set_relay(Some("ws://127.0.0.1:2".to_owned()))
             .unwrap();
-        self.remote.offer().unwrap();
+        self.remote.offer(grant.clone()).unwrap();
         self.remote.offered().unwrap()
     }
 
@@ -180,14 +197,17 @@ impl Host {
         let mut bytes = 0;
         let deadline = std::time::Instant::now() + WAIT;
         loop {
-            let Ok(Message::Binary(frame)) = self.waiting.try_recv() else {
+            while let Ok(Message::Binary(frame)) = self.waiting.try_recv() {
+                self.unread.push(frame.to_vec());
+            }
+            let is_for_phone =
+                |frame: &Vec<u8>| frame[1..HEADER_BYTES] == phone.connection.to_be_bytes();
+            let Some(at) = self.unread.iter().position(is_for_phone) else {
                 assert!(std::time::Instant::now() < deadline, "no message");
                 std::thread::sleep(Duration::from_millis(1));
                 continue;
             };
-            if frame[1..HEADER_BYTES] != phone.connection.to_be_bytes() {
-                continue;
-            }
+            let frame = self.unread.remove(at);
             bytes += frame.len();
             assert!(!String::from_utf8_lossy(&frame).contains("secret line"));
             let fragment = phone.channel.open(&frame[HEADER_BYTES..]).unwrap();
@@ -207,13 +227,12 @@ impl Host {
     }
 
     fn show(&mut self, phone: &Phone, row: Option<u64>) -> Value {
-        let show = json!({ "type": "show", "start": 0, "count": 100, "row": row });
-        self.tell(phone, &show);
+        self.tell(phone, &show(&ScriptKey::default(), row));
         self.hear_a(phone, "rows")
     }
 
     fn text(&self, row: u64) -> String {
-        let row = self.desk.with(|session| session.row(RowId(row)));
+        let row = self.seat.with(|session| session.row(RowId(row)));
         row.unwrap().unwrap().text.into()
     }
 
@@ -234,10 +253,14 @@ impl Host {
     }
 }
 
+fn show(at: &ScriptKey, row: Option<u64>) -> Value {
+    json!({ "type": "show", "at": at, "start": 0, "count": 100, "row": row })
+}
+
 fn request(rows: &Value, seq: u64, action: &Value) -> Value {
     json!({
         "type": "request",
-        "script": rows["script"],
+        "at": rows["at"],
         "client": "client",
         "seq": seq,
         "settled": 0,
@@ -306,7 +329,7 @@ fn a_code_pairs_one_device_which_stays_paired_until_it_is_revoked() {
     let id = host.remote.view().devices[0].id.clone();
     host.remote.revoke(&id).unwrap();
     assert_eq!(host.device_count(), 0);
-    let rows = json!({ "script": "", "ver": 9 });
+    let rows = json!({ "at": ScriptKey::default(), "ver": 9 });
     host.tell(&phone, &set_text(&rows, 1, 1, "revoked"));
     assert!(host.connect(&device, None).is_none());
     assert!(host.connect(&device, Some(&code)).is_none());
@@ -321,9 +344,9 @@ fn what_a_revoked_device_has_sent_is_thrown_away() {
     let phone = host.connect(&device, Some(&code)).unwrap();
     let rows = host.show(&phone, None);
     let id = host.remote.view().devices[0].id.clone();
-    let desk = host.desk.clone();
+    let seat = host.seat.clone();
     // Nothing can be edited meanwhile, so all of it waits, even after the connection is gone.
-    desk.with(|_| {
+    seat.with(|_| {
         for seq in 1..=9 {
             host.tell(&phone, &set_text(&rows, seq, 1, "revoked"));
         }
@@ -331,7 +354,7 @@ fn what_a_revoked_device_has_sent_is_thrown_away() {
         host.remote.revoke(&id).unwrap();
     })
     .unwrap();
-    drop(desk);
+    drop(seat);
     let host = host.restart();
     assert_eq!(host.text(1), text_of(0));
 }
@@ -343,8 +366,8 @@ fn a_device_that_sends_more_than_may_wait_is_cut_off_and_can_come_back() {
     let code = host.code();
     let phone = host.connect(&device, Some(&code)).unwrap();
     let rows = host.show(&phone, None);
-    let desk = host.desk.clone();
-    let accepted = desk.with(|_| {
+    let seat = host.seat.clone();
+    let accepted = seat.with(|_| {
         (1..1_000_u64)
             .take_while(|seq| {
                 let text = seq.to_string();
@@ -415,7 +438,7 @@ fn requests_sent_again_after_a_reconnection_or_restart_apply_once() {
             host = host.restart();
         }
         let phone = host.connect(&device, None).unwrap();
-        assert_eq!(host.show(&phone, Some(1))["script"], rows["script"]);
+        assert_eq!(host.show(&phone, Some(1))["at"], rows["at"]);
         for request in &requests {
             host.tell(&phone, request);
         }
@@ -431,7 +454,7 @@ fn requests_sent_again_after_a_reconnection_or_restart_apply_once() {
     assert_eq!(errors[0], errors[1]);
     assert_eq!(errors[2][0], Value::Null);
     assert_eq!(errors[2][2], Value::Null);
-    let window = host.desk.with(|session| session.window(0, 10)).unwrap();
+    let window = host.seat.with(|session| session.window(0, 10)).unwrap();
     let texts: Vec<_> = window.rows.iter().map(|row| &*row.text).collect();
     assert_eq!(texts, ["after", "new"]);
 }
@@ -446,7 +469,7 @@ fn an_edit_that_would_hide_a_newer_one_is_refused() {
     let edit = |session: &mut viiiv_host::Session| {
         session.set_text(&desktop(), RowId(1), "desktop", u64::MAX)
     };
-    host.desk.edit(&desktop(), edit).unwrap();
+    host.seat.edit(&desktop(), edit).unwrap();
     let update = host.hear_a(&phone, "rows");
     assert_eq!(update["ids"], Value::Null);
     assert_eq!(update["rows"].as_array().unwrap().len(), 1);
@@ -459,29 +482,13 @@ fn an_edit_that_would_hide_a_newer_one_is_refused() {
     let stale = |session: &mut viiiv_host::Session| {
         session.set_text(&author, RowId(1), "stale", rows["ver"].as_u64().unwrap())
     };
-    assert!(host.desk.edit(&author, stale).is_err());
+    assert!(host.seat.edit(&author, stale).is_err());
 
     let undo = json!({ "type": "undo" });
     host.tell(&phone, &request(&rows, 3, &undo));
     assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
     assert_eq!(host.text(1), "desktop");
     host.tell(&phone, &request(&rows, 4, &undo));
-    assert!(host.hear_a(&phone, "reply")["error"].is_string());
-}
-
-#[test]
-fn a_request_for_another_script_is_refused() {
-    let mut host = Host::start(1);
-    let device = KeyPair::random().unwrap();
-    let code = host.code();
-    let phone = host.connect(&device, Some(&code)).unwrap();
-    let rows = host.show(&phone, None);
-    let other = host.dir.path().join("other");
-    host.desk.open(&desktop(), other.to_str().unwrap()).unwrap();
-    let opened = host.hear_a(&phone, "rows");
-    assert_ne!(opened["script"], rows["script"]);
-    assert_eq!(opened["ids"], json!([]));
-    host.tell(&phone, &set_text(&rows, 1, 1, "wrong script"));
     assert!(host.hear_a(&phone, "reply")["error"].is_string());
 }
 
@@ -495,9 +502,12 @@ fn the_traffic_of_an_edit_does_not_grow_with_the_script() {
         let shown = host.show(&phone, None);
         assert_eq!(shown["total"], rows);
         host.tell(&phone, &set_text(&shown, 1, 1, "edited"));
-        let (message, bytes) = host.hear(&phone);
-        assert_eq!(message["type"], "rows");
-        bytes
+        loop {
+            let (message, bytes) = host.hear(&phone);
+            if message["type"] == "rows" {
+                return bytes;
+            }
+        }
     };
     assert_eq!(traffic(200), traffic(900));
 }
@@ -505,7 +515,7 @@ fn the_traffic_of_an_edit_does_not_grow_with_the_script() {
 #[test]
 fn the_keys_are_outside_the_project_of_the_default_script() {
     let host = Host::start(1);
-    let script = host.desk.with(|session| session.dir().to_owned()).unwrap();
+    let script = host.seat.with(|session| session.dir().to_owned()).unwrap();
     let project = script.ancestors().nth(2).unwrap();
     let keys = host.dir.path().join("remote.json").canonicalize().unwrap();
     assert!(!keys.starts_with(project), "{keys:?} is in {project:?}");
@@ -718,6 +728,7 @@ fn a_device_sees_the_account_but_no_token() {
     let code = host.code();
     let phone = host.connect(&device, Some(&code)).unwrap();
     host.tell(&phone, &json!({ "type": "watchStore" }));
+    assert_eq!(host.hear(&phone).0["type"], "access");
     let (first, _) = host.hear(&phone);
     let account = json!({
         "plan": "pro",
@@ -734,4 +745,437 @@ fn a_device_sees_the_account_but_no_token() {
     let start = json!({ "type": "startEmail", "email": "person@example.com" });
     host.tell(&phone, &manage(2, &start));
     assert_eq!(host.hear_a(&phone, "managed")["error"], "offline");
+}
+
+const PLAIN: &str = "viiiv.plain-speaker";
+
+fn guest(scope: Scope) -> Grant {
+    Grant {
+        role: Role::Guest,
+        scope,
+    }
+}
+
+/// `project` with the default script and one that is called `other`, both with one row.
+struct Shelves {
+    project: ProjectId,
+    default: ScriptKey,
+    other: ScriptKey,
+}
+
+impl Shelves {
+    fn fill(host: &Host) -> Self {
+        let project = host.desk.create_project("shared").unwrap();
+        let name = "other".to_owned().try_into().unwrap();
+        let other = host.desk.create_script(project.clone(), name).unwrap();
+        let default = ScriptKey {
+            project: project.clone(),
+            ..ScriptKey::default()
+        };
+        for key in [&default, &other] {
+            let insert = |session: &mut viiiv_host::Session| {
+                session.insert(&desktop(), None, Kind::Line, "secret line")
+            };
+            let seat = host.desk.seat(key).unwrap();
+            seat.edit(&desktop(), insert).unwrap();
+        }
+        Self {
+            project,
+            default,
+            other,
+        }
+    }
+}
+
+fn text_in(host: &Host, key: &ScriptKey) -> String {
+    let seat = host.desk.seat(key).unwrap();
+    let row = seat.with(|session| session.row(RowId(1))).unwrap();
+    row.unwrap().text.into()
+}
+
+fn at(key: &ScriptKey) -> Value {
+    json!({ "at": key, "ver": 9 })
+}
+
+impl Host {
+    /// Tries everything that needs the script, and returns why each was refused.
+    fn refusals(&mut self, phone: &Phone, key: &ScriptKey) -> Vec<String> {
+        self.tell(phone, &show(key, Some(1)));
+        let closed = self.hear_a(phone, "closed");
+        assert_eq!(closed["at"], json!(key));
+        self.tell(phone, &set_text(&at(key), 1, 1, "not allowed"));
+        let edited = self.hear_a(phone, "reply");
+        self.tell(phone, &assign(&at(key), 1, 1));
+        let acted = self.hear_a(phone, "reply");
+        let artifact = json!({
+            "type": "artifact", "id": 1, "at": key, "plugin": PLAIN, "path": "a.wav", "offset": 0,
+        });
+        self.tell(phone, &artifact);
+        let failed = self.hear_a(phone, "artifactFailed");
+        let reasons = [
+            &closed["reason"],
+            &edited["error"],
+            &acted["error"],
+            &failed["error"],
+        ];
+        let reasons = reasons.map(|reason| reason.as_str().expect("refused").to_owned());
+        reasons.into()
+    }
+
+    fn create_script(&mut self, phone: &Phone, project: &Value, script: &str) -> Value {
+        let create = json!({
+            "type": "createScript", "id": 7, "project": project, "script": script,
+        });
+        self.tell(phone, &create);
+        self.hear_a(phone, "created")
+    }
+
+    fn create_project(&mut self, phone: &Phone) -> Value {
+        let create = json!({ "type": "createProject", "id": 8, "name": "new" });
+        self.tell(phone, &create);
+        self.hear_a(phone, "created")
+    }
+
+    fn id_of(&self, at: usize) -> String {
+        self.remote.view().devices[at].id.clone()
+    }
+}
+
+#[test]
+fn a_guest_manages_nothing_and_never_sees_the_store_or_the_account() {
+    let dir = tempfile::tempdir().unwrap();
+    sign_in(&dir);
+    let mut host = Host::open(dir, 1);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let access = host.hear_a(&phone, "access");
+    assert_eq!(access["role"], "guest");
+    assert_eq!(access["canCreateProjects"], false);
+    host.tell(&phone, &json!({ "type": "watchStore" }));
+    let actions = [
+        json!({ "type": "refresh" }),
+        json!({ "type": "enable", "plugin": PLAIN, "isEnabled": false }),
+        json!({ "type": "remove", "plugin": PLAIN }),
+        json!({ "type": "approve", "plugin": PLAIN, "shown": [] }),
+        json!({ "type": "reload", "plugin": PLAIN }),
+        json!({ "type": "sideload", "from": "/etc/passwd" }),
+        json!({ "type": "updateApp", "version": "1.0.0" }),
+        json!({ "type": "startEmail", "email": "person@example.com" }),
+        json!({ "type": "signOut" }),
+    ];
+    for (id, action) in (1..).zip(&actions) {
+        host.tell(&phone, &manage(id, action));
+        // Nothing else comes before it, such as the store.
+        let refused = json!({ "type": "managed", "id": id, "error": "this device is not allowed to do that" });
+        assert_eq!(host.hear(&phone).0, refused, "{action}");
+    }
+    let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
+    assert_eq!(store["plugins"][0]["isEnabled"], true);
+    assert_eq!(
+        serde_json::to_value(host.account.view()).unwrap()["plan"],
+        "pro"
+    );
+
+    let created = host.create_project(&phone);
+    assert!(created["error"].is_string());
+    assert_eq!(created["at"], Value::Null);
+    assert_eq!(host.desk.projects().unwrap().len(), 1);
+}
+
+#[test]
+fn a_device_reaches_only_the_projects_or_scripts_that_are_shared_with_it() {
+    let mut host = Host::start(1);
+    let Shelves {
+        project,
+        default,
+        other,
+    } = Shelves::fill(&host);
+    let missing = ScriptKey {
+        script: "missing".to_owned().try_into().unwrap(),
+        ..default.clone()
+    };
+
+    let phone = host.pair(&guest(Scope::Scripts([other.clone()].into())));
+    let shared = json!([{
+        "id": project, "name": "shared", "canCreateScripts": false, "scripts": ["other"],
+    }]);
+    assert_eq!(host.hear_a(&phone, "access")["projects"], shared);
+    host.tell(&phone, &show(&other, None));
+    assert_eq!(host.hear_a(&phone, "rows")["total"], 1);
+    let unknown = host.refusals(&phone, &missing);
+    for key in [&default, &ScriptKey::default()] {
+        let refused = host.refusals(&phone, key);
+        assert_eq!(refused, unknown, "it must not tell what exists");
+        assert_eq!(refused[0], NO_SCRIPT);
+    }
+    assert!(host.create_script(&phone, &json!(project), "new")["error"].is_string());
+    host.tell(&phone, &show(&other, None));
+    let rows = host.hear_a(&phone, "rows");
+    host.tell(&phone, &set_text(&rows, 1, 1, "allowed"));
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+
+    let phone = host.pair(&guest(Scope::Projects([project.clone()].into())));
+    let access = host.hear_a(&phone, "access");
+    assert_eq!(
+        access["projects"][0]["scripts"],
+        json!(["default", "other"])
+    );
+    assert_eq!(access["projects"].as_array().unwrap().len(), 1);
+    host.refusals(&phone, &ScriptKey::default());
+    let created = host.create_script(&phone, &json!(project), "第3話");
+    assert_eq!(
+        created["at"],
+        json!({ "projectId": project, "scriptId": "第3話" })
+    );
+    assert!(host.create_script(&phone, &json!(project), "第3話")["error"].is_string());
+    assert!(host.create_script(&phone, &json!("default"), "new")["error"].is_string());
+    host.tell(
+        &phone,
+        &json!({ "type": "show", "at": created["at"], "start": 0, "count": 9, "row": null }),
+    );
+    assert_eq!(host.hear_a(&phone, "rows")["total"], 0);
+
+    assert_eq!(text_in(&host, &other), "allowed");
+    assert_eq!(text_in(&host, &default), "secret line");
+    assert_eq!(host.text(1), text_of(0));
+    let scripts = host.desk.projects().unwrap();
+    assert_eq!(scripts[0].scripts.len() + scripts[1].scripts.len(), 4);
+}
+
+#[test]
+fn a_path_instead_of_an_id_ends_the_connection() {
+    let mut host = Host::start(1);
+    let outside = host.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let bad = [
+        "../../../outside",
+        "..",
+        "",
+        "a/b",
+        "a\\b",
+        outside.to_str().unwrap(),
+        "C:\\a",
+        "a\u{0}",
+    ];
+    for bad in bad {
+        for message in [
+            json!({ "type": "createScript", "id": 1, "project": "default", "script": bad }),
+            json!({ "type": "createScript", "id": 1, "project": bad, "script": "new" }),
+            json!({
+                "type": "show", "at": { "projectId": "default", "scriptId": bad },
+                "start": 0, "count": 1, "row": null,
+            }),
+            json!({
+                "type": "show", "at": { "projectId": bad, "scriptId": "default" },
+                "start": 0, "count": 1, "row": null,
+            }),
+            set_text(
+                &json!({ "at": { "projectId": "default", "scriptId": bad }, "ver": 1 }),
+                1,
+                1,
+                "x",
+            ),
+        ] {
+            let phone = host.pair(&Grant::everything());
+            let answer = host.tell(&phone, &message);
+            assert_eq!(answer[0][0], CLOSED, "{message}");
+        }
+    }
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    assert_eq!(host.desk.projects().unwrap()[0].scripts.len(), 1);
+}
+
+#[test]
+fn a_device_gets_only_artifacts_that_its_panels_have_named() {
+    let mut host = Host::start(1);
+    let folder = host
+        .dir
+        .path()
+        .join("projects/default/artifacts")
+        .join(PLAIN);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.wav"), "of another script").unwrap();
+    let phone = host.pair(&guest(Scope::AllProjects));
+    host.show(&phone, Some(1));
+    host.hear_a(&phone, "panel");
+    let artifact = json!({
+        "type": "artifact", "id": 1, "at": ScriptKey::default(),
+        "plugin": PLAIN, "path": "a.wav", "offset": 0,
+    });
+    let plugin = PLAIN.to_owned().try_into().unwrap();
+    assert!(host.seat.artifact(&plugin, "a.wav").is_ok());
+    host.tell(&phone, &artifact);
+    assert!(host.hear_a(&phone, "artifactFailed")["error"].is_string());
+}
+
+#[test]
+fn a_device_that_loses_its_grant_is_cut_off_from_the_script_at_once() {
+    let mut host = Host::start(1);
+    let Shelves { project, other, .. } = Shelves::fill(&host);
+    let device = KeyPair::random().unwrap();
+    let all = guest(Scope::Projects([project, ProjectId::default()].into()));
+    let code = host.invite(&all);
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let rows = host.show(&phone, Some(1));
+
+    let (id, remote, seat) = (host.id_of(0), host.remote.clone(), host.seat.clone());
+    let less = guest(Scope::Scripts([other.clone()].into()));
+    seat.with(|_| {
+        // These wait for the script, and the grant is gone before they get it.
+        for seq in 1..=5 {
+            host.tell(&phone, &set_text(&rows, seq, 1, "too late"));
+        }
+        remote.set_grant(&id, &less).unwrap();
+    })
+    .unwrap();
+    let (mut closed, mut replies) = (0, 0);
+    while (closed, replies) != (1, 5) {
+        let (message, _) = host.hear(&phone);
+        match message["type"].as_str().unwrap() {
+            "closed" => closed += 1,
+            "reply" => {
+                assert!(message["error"].is_string());
+                replies += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(host.text(1), text_of(0));
+
+    // Nothing of the script comes anymore, though the connection is still there.
+    let change = |session: &mut viiiv_host::Session| {
+        session.set_text(&desktop(), RowId(1), "news", u64::MAX)
+    };
+    host.seat.edit(&desktop(), change).unwrap();
+    host.tell(&phone, &show(&other, None));
+    let (next, _) = host.hear(&phone);
+    assert_eq!(
+        (&next["type"], &next["at"]),
+        (&json!("rows"), &json!(other))
+    );
+
+    // The code still works for this device, but does not bring the old grant back.
+    let again = host.connect(&device, Some(&code)).unwrap();
+    let access = host.hear_a(&again, "access");
+    assert_eq!(access["projects"].as_array().unwrap().len(), 1);
+    host.refusals(&again, &ScriptKey::default());
+
+    remote
+        .set_grant(&id, &guest(Scope::Projects([].into())))
+        .unwrap();
+    assert_eq!(host.hear_a(&again, "access")["projects"], json!([]));
+    assert!(
+        remote.offer(guest(Scope::Scripts([].into()))).is_err(),
+        "nothing to share"
+    );
+}
+
+#[test]
+fn an_owner_that_becomes_a_guest_loses_the_store_and_cannot_manage() {
+    let mut host = Host::start(1);
+    let phone = host.pair(&Grant::everything());
+    host.tell(&phone, &json!({ "type": "watchStore" }));
+    host.hear_a(&phone, "store");
+    let id = host.id_of(0);
+    let less = guest(Scope::AllProjects);
+    host.remote.set_grant(&id, &less).unwrap();
+    assert_eq!(host.hear_a(&phone, "access")["role"], "guest");
+    let enable = json!({ "type": "enable", "plugin": PLAIN, "isEnabled": false });
+    host.tell(&phone, &manage(1, &enable));
+    assert!(host.hear_a(&phone, "managed")["error"].is_string());
+    let id = PLAIN.to_owned().try_into().unwrap();
+    let decided = host.desk.decide(&id, |settings, manifest| {
+        settings.set_enabled(manifest, false)
+    });
+    decided.unwrap();
+    host.tell(&phone, &manage(2, &enable));
+    loop {
+        let (message, _) = host.hear(&phone);
+        assert!(!["store", "account"].contains(&message["type"].as_str().unwrap()));
+        if message["type"] == "managed" {
+            break;
+        }
+    }
+}
+
+#[test]
+fn an_owner_gets_into_the_projects_that_it_makes_and_sees_no_path() {
+    let mut host = Host::start(1);
+    let outside = tempfile::tempdir().unwrap();
+    let registered = host.desk.register_project(outside.path().to_str().unwrap());
+    let mut projects = [registered.unwrap(), ProjectId::default()];
+    projects.sort();
+    let phone = host.pair(&Grant {
+        role: Role::Owner,
+        scope: Scope::Projects(projects.into()),
+    });
+    let access = host.hear_a(&phone, "access");
+    assert_eq!(access["canCreateProjects"], true);
+    let parent = outside.path().parent().unwrap().to_str().unwrap();
+    assert!(!access.to_string().contains(parent), "{access}");
+    let created = host.create_project(&phone);
+    let key: ScriptKey = serde_json::from_value(created["at"].clone()).unwrap();
+    host.tell(&phone, &show(&key, None));
+    assert_eq!(host.hear_a(&phone, "rows")["total"], 0);
+    let Scope::Projects(scope) = host.remote.view().devices[0].grant.scope.clone() else {
+        panic!("another kind of scope");
+    };
+    assert!(scope.contains(&key.project));
+
+    let single = host.pair(&Grant {
+        role: Role::Owner,
+        scope: Scope::Scripts([key].into()),
+    });
+    assert!(host.create_project(&single)["error"].is_string());
+}
+
+#[test]
+fn devices_at_different_scripts_work_apart_and_at_the_same_one_see_each_other() {
+    let mut host = Host::start(1);
+    let Shelves { other, .. } = Shelves::fill(&host);
+    let first = host.pair(&Grant::everything());
+    let second = host.pair(&guest(Scope::AllProjects));
+    let rows = host.show(&first, Some(1));
+    assert_eq!(host.hear_a(&first, "people")["people"], json!([]));
+    host.tell(&second, &show(&other, None));
+    let elsewhere = host.hear_a(&second, "rows");
+    host.tell(&first, &set_text(&rows, 1, 1, "first"));
+    host.tell(&second, &set_text(&elsewhere, 1, 1, "second"));
+    for phone in [&first, &second] {
+        assert_eq!(host.hear_a(phone, "reply")["error"], Value::Null);
+    }
+    assert_eq!(
+        (host.text(1), text_in(&host, &other)),
+        ("first".into(), "second".into())
+    );
+
+    // An edit that comes after the device went on still reaches the script that it was made for.
+    let rows = host.show(&second, Some(1));
+    assert_eq!(rows["at"], json!(ScriptKey::default()));
+    host.tell(&second, &set_text(&elsewhere, 2, 1, "late"));
+    assert_eq!(host.hear_a(&second, "reply")["error"], Value::Null);
+    assert_eq!(
+        (host.text(1), text_in(&host, &other)),
+        ("first".into(), "late".into())
+    );
+
+    let seen = loop {
+        let people = host.hear_a(&first, "people");
+        if people["people"][0]["row"] == 1 {
+            break people["people"].clone();
+        }
+    };
+    assert_eq!(seen.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&seen[0]["name"], &seen[0]["role"]),
+        (&json!("phone"), &json!("guest"))
+    );
+    host.tell(&second, &set_text(&rows, 1, 1, "together"));
+    loop {
+        let news = host.hear_a(&first, "rows");
+        if news["rows"][0]["text"] == "together" {
+            break;
+        }
+    }
+    host.send(second.connection, CLOSED, &[]);
+    while host.hear_a(&first, "people")["people"] != json!([]) {}
 }

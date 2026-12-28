@@ -5,8 +5,8 @@ import {
   useValue,
   type PluginPanel,
   type Store,
+  type Workspace,
 } from "@viiiv/client";
-import type { Workspace } from "@viiiv/remote";
 import { buildTree } from "@viiiv/ui-tree";
 import { useMemo, useState } from "react";
 import { Button, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -74,7 +74,7 @@ function OnePlugin({
         {isStopped && "（停止中）"}
       </Text>
       {host && installed && <Approval manager={host.manager} plugin={installed} />}
-      {host && isStopped && (
+      {host && store && isStopped && (
         <Button
           onPress={() => void host.manager.reload(plugin).catch(() => {})}
           title="Plugin を読み込み直す"

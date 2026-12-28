@@ -1,10 +1,14 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { describeProblem, PLANS, SIGN_OUT_NOTE, type SignIn } from "@viiiv/client";
-import { useEffect } from "react";
+import { useMutation } from "@tanstack/react-query";
+import {
+  describeProblem,
+  PLANS,
+  SIGN_OUT_NOTE,
+  useValue,
+  type AccountManager,
+  type SignIn,
+} from "@viiiv/client";
 
-import { accountManager, ipc } from "./ipc";
-
-const ACCOUNT = ["account"];
+import { useHost } from "./host";
 
 const useAction = () => useMutation({ mutationFn: (run: () => Promise<void>) => run() });
 
@@ -13,13 +17,10 @@ type Action = ReturnType<typeof useAction>;
 const inputOf = (form: HTMLFormElement, name: string) => String(new FormData(form).get(name));
 
 export function AccountSettings() {
-  const queries = useQueryClient();
-  const { data: account } = useQuery({ queryKey: ACCOUNT, queryFn: ipc.account });
+  const host = useHost();
+  const account = useValue(host.account);
+  const { accountManager } = host;
   const action = useAction();
-
-  useEffect(() => {
-    void ipc.watchAccount(() => void queries.invalidateQueries({ queryKey: ACCOUNT }));
-  }, [queries]);
 
   if (!account) return null;
   const { signIn, problem } = account;
@@ -49,16 +50,18 @@ export function AccountSettings() {
           </button>
         </>
       ) : signIn ? (
-        <Waiting action={action} signIn={signIn} />
+        <Waiting accountManager={accountManager} action={action} signIn={signIn} />
       ) : (
-        <Start action={action} />
+        <Start accountManager={accountManager} action={action} />
       )}
       {shown !== null && <p role="alert">{describeProblem(shown)}</p>}
     </details>
   );
 }
 
-function Start({ action }: { action: Action }) {
+type FormProps = { action: Action; accountManager: AccountManager };
+
+function Start({ action, accountManager }: FormProps) {
   return (
     <>
       <form
@@ -87,7 +90,7 @@ function Start({ action }: { action: Action }) {
   );
 }
 
-function Waiting({ signIn, action }: { signIn: SignIn; action: Action }) {
+function Waiting({ signIn, action, accountManager }: FormProps & { signIn: SignIn }) {
   return (
     <>
       {signIn.type === "google" ? (

@@ -1,13 +1,16 @@
-import type { Kind, Row } from "@viiiv/client";
+import type { Kind, Person, Row } from "@viiiv/client";
 
 import { runAccount } from "./devAccount";
+import { runJoined } from "./devJoined";
 import { panel, run as runPlugin, send } from "./devPanel";
 import type { DevRow } from "./devPlugins";
+import { projectOf, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
+import type { News } from "./ipc";
 
 const MAX_WINDOW = 1_000;
 const MAX_MATCHES = 100;
-const DEMO = /^demo:(\d+)$/;
+const DEMO = /^demo-(\d+)$/;
 const SAMPLE: [Kind, string][] = [
   ["section", "はじめに"],
   ["line", "こんにちは"],
@@ -15,27 +18,13 @@ const SAMPLE: [Kind, string][] = [
   ["line", "それでは始めましょう"],
 ];
 
-const SCRIPT_COMMANDS = new Set([
-  "window",
-  "panel",
-  "plugin_action",
-  "plugin_slot",
-  "search",
-  "insert_row",
-  "delete_row",
-  "set_text",
-  "undo",
-  "redo",
-  "flush",
-  "artifact",
-]);
-
 type Step = () => Step;
 
 type Script = { ver: number; rows: DevRow[]; nextId: number; undo: Step[]; redo: Step[] };
 
 type Args = {
-  dir: string;
+  script: string;
+  changed: (news: News) => void;
   start: number;
   count: number;
   id: number;
@@ -47,7 +36,8 @@ type Args = {
 };
 
 const scripts = new Map<string, Script>();
-let opened: Script | undefined;
+// Somebody else is always at the second row of the first Script.
+const COLLEAGUE: Person = { id: "1", name: "開発用の端末 1", role: "guest", row: 2 };
 
 const newRow = (id: number, kind: Kind, text: string): DevRow => ({
   id,
@@ -56,11 +46,11 @@ const newRow = (id: number, kind: Kind, text: string): DevRow => ({
   ext: {},
 });
 
-function create(dir: string): Script {
-  const demo = DEMO.exec(dir);
+function create(name: string, isSample: boolean): Script {
+  const demo = DEMO.exec(name);
   const seeds: [Kind, string][] = demo
     ? Array.from({ length: Number(demo[1]) }, (_, at) => ["line", `台詞 ${at + 1}`])
-    : dir === ""
+    : isSample
       ? SAMPLE
       : [];
   const rows = seeds.map(([kind, text], at) => newRow(at + 1, kind, text));
@@ -114,20 +104,21 @@ function replay(script: Script, from: Step[], to: Step[]) {
 }
 
 function run(command: string, args: Args): unknown {
-  if (command === "open_script") {
-    opened = scripts.get(args.dir) ?? create(args.dir);
-    opened.undo = [];
-    opened.redo = [];
-    scripts.set(args.dir, opened);
-    return;
-  }
-  const script = opened;
-  if (!script) {
-    if (SCRIPT_COMMANDS.has(command)) throw "no script is open";
-    return runPlugin(command, args as never);
-  }
+  if (args?.script === undefined) return runPlugin(command, args as never);
+  const { id: project, isDefault, scripts: names } = projectOf();
+  if (!names.includes(args.script)) throw "the Script does not exist";
+  const isSample = isDefault && args.script === "default";
+  const key = `${project}/${args.script}`;
+  const script = scripts.get(key) ?? create(args.script, isSample);
+  scripts.set(key, script);
   const { rows } = script;
   switch (command) {
+    case "open_script":
+      return runPlugin("watch", { changed: () => args.changed("content") } as never);
+    case "people":
+      return isSample ? [COLLEAGUE] : [];
+    case "select_row":
+      return;
     case "window": {
       const start = Math.min(args.start, rows.length);
       const end = start + Math.min(args.count, MAX_WINDOW);
@@ -175,5 +166,11 @@ function run(command: string, args: Args): unknown {
 }
 
 export async function invoke(command: string, args?: Record<string, unknown>) {
-  return runAccount(command, args) ?? runRemote(command, args) ?? run(command, args as Args);
+  return (
+    runAccount(command, args) ??
+    runProjects(command, args) ??
+    runJoined(command, args) ??
+    runRemote(command, args) ??
+    run(command, args as Args)
+  );
 }

@@ -95,7 +95,9 @@ fn refuse_link(folder: &Path) -> io::Result<()> {
     if folder.symlink_metadata()?.is_dir() {
         return Ok(());
     }
-    let reason = format!("{} is not a folder", folder.display());
+    // Devices see this too, so it names no path of the PC.
+    let name = folder.file_name().unwrap_or_default();
+    let reason = format!("{} is not a folder", name.display());
     Err(io::Error::new(io::ErrorKind::NotADirectory, reason))
 }
 
@@ -104,7 +106,7 @@ pub(crate) fn is_inner_path(path: &str) -> bool {
 }
 
 /// Whether every platform takes `name` as one ordinary file name.
-pub(crate) fn is_portable_name(name: &str) -> bool {
+pub fn is_portable_name(name: &str) -> bool {
     let is_forbidden = |c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c);
     let stem = name.split('.').next().unwrap_or_default().trim_end();
     let stem = stem.to_ascii_lowercase();

@@ -1,12 +1,21 @@
-import type { Kind, Panel, Row, Rows, Selection, Value } from "@viiiv/client";
 import type { Slots } from "@viiiv/ui-tree";
+
+import type { Kind, Panel, Row } from "./panel.ts";
+import type { People } from "./people.ts";
+import type { Rows } from "./rows.ts";
+import type { Selection } from "./selection.ts";
+import type { Value } from "./value.ts";
+
+// The name of a Script. A Host tells no device where its files are.
+export type ScriptKey = { projectId: string; scriptId: string };
 
 // Everything that the screen of one open Script needs.
 export type Workspace = {
-  id: string;
+  at: ScriptKey;
   rows: Rows<Row>;
   selection: Selection;
   panel: Value<Panel | null>;
+  people: People;
   slots: Slots;
   // The number of actions that the Host has not answered yet.
   waiting: Value<number>;

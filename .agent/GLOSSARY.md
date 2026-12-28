@@ -62,6 +62,10 @@
 | **トークン**             | アカウントの代わりに使える秘密の文字列。Host の外には、公式のクラウドと公式 Relay 以外に渡さない |
 | **Pairing**          | QR コードなどによる端末の暗号鍵交換・登録                                                                                             |
 | **Pairing コード**      | Pairing に使う使い捨ての文字列。QR コードと貼り付けのどちらでも渡せる                                                                       |
+| **Role**             | Pairing した端末の役割。Owner（所有者）か Guest（ゲスト） |
+| **Scope**            | 端末に共有する範囲。すべての Project、選んだ Project、選んだ Script のどれか |
+| **Presence**         | 同じ Script を開いている人の名前・Role・選択中の行 |
+| **参加**               | ほかの PC の Host に、PC から Pairing して接続すること |
 | **Declarative UI**   | 両環境（PC・モバイル）での可用性を `Core` が担保する標準部品 UI                                                                             |
 | **Custom UI**        | 両環境での可用性を Plugin 側が担保する独自 UI                                                                                       |
 | **UI ツリー**           | Plugin が返し、Client が描画する抽象的な画面の構造                                                                                   |

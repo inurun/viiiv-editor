@@ -81,7 +81,10 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
     let relay = "ws://127.0.0.1:1";
     let remote = Remote::start(desk, account.clone(), relay, dir.path()).unwrap();
     remote.set_relay(Some("official".to_owned())).unwrap();
-    remote.offer().unwrap();
+    let grant = json!({ "role": "owner", "scope": { "type": "allProjects" } });
+    remote
+        .offer(serde_json::from_value(grant).unwrap())
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !log.text().contains(r#""state":"failed""#) {
         assert!(Instant::now() < deadline, "{}", log.text());

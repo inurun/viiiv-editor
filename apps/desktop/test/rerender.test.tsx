@@ -34,6 +34,8 @@ const hostRow = (id: number) => ({
 const host = vi.hoisted(() => ({
   speed: 0.5,
   sent: [] as unknown[],
+  people: [] as unknown[],
+  tell: (() => {}) as (news: string) => void,
   panelGate: Promise.resolve() as Promise<unknown>,
 }));
 
@@ -68,7 +70,9 @@ vi.hoisted(() => vi.stubGlobal("__TAURI_INTERNALS__", {}));
 
 vi.mock("@tauri-apps/api/core", () => {
   return {
-    Channel: vi.fn(),
+    Channel: class {
+      constructor(readonly listener: (message: unknown) => void) {}
+    },
     async invoke(
       command: string,
       args: {
@@ -78,8 +82,16 @@ vi.mock("@tauri-apps/api/core", () => {
         text: string;
         row: number;
         value: number;
+        changed: { listener: (message: unknown) => void };
       },
     ) {
+      if (command === "subject") return { type: "project", id: "default" };
+      if (command === "projects") {
+        return [{ id: "default", name: "", path: null, scripts: ["default"] }];
+      }
+      if (command === "open_script") host.tell = args.changed.listener;
+      if (command === "people") return host.people;
+      if (command === "joined_hosts") return [];
       if (command === "window") {
         const rows = Array.from({ length: args.count }, (_, at) => hostRow(args.start + at + 1));
         return { ver: 1, start: args.start, total: TOTAL, rows };
@@ -131,7 +143,7 @@ beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   HTMLCanvasElement.prototype.getContext = () => null;
   await act(async () => createRoot(container).render(<App />));
-  await settle(() => container.querySelector("form")!.requestSubmit());
+  await act(() => vi.waitFor(() => expect(field(1)).not.toBeNull()));
 });
 
 beforeEach(() => {
@@ -173,6 +185,20 @@ test("a row changed by the Host re-renders no other row", async () => {
   expect(field(7).value).toBe("from the Host");
 });
 
+test("somebody who moves re-renders only the rows that they leave and reach", async () => {
+  for (const [row, changed] of [
+    [11, [11]],
+    [12, [11, 12]],
+  ] as const) {
+    renders.length = 0;
+    host.people = [{ id: "1", name: "phone", role: "guest", row }];
+    await settle(() => host.tell("people"));
+    expect(renders.toSorted((a, b) => a - b)).toEqual(changed);
+    expect(field(row).parentElement!.textContent).toContain("phone");
+  }
+  expect(field(11).parentElement!.textContent).not.toContain("phone");
+});
+
 test("moving a slider of a plugin re-renders no row and reaches the Host once", async () => {
   await settle(() => field(9).focus());
   renders.length = 0;
@@ -187,7 +213,14 @@ test("moving a slider of a plugin re-renders no row and reaches the Host once", 
   }
   expect(host.sent).toEqual([]);
   await settle(() => slider.dispatchEvent(new Event("pointerup", { bubbles: true })));
-  const change = { row: 9, plugin: "test.plugin", slot: "speed", value: 0.7, base: 2 };
+  const change = {
+    script: "default",
+    row: 9,
+    plugin: "test.plugin",
+    slot: "speed",
+    value: 0.7,
+    base: 2,
+  };
   expect(host.sent).toEqual([change]);
   expect(slider.value).toBe("0.7");
   expect(renders).toEqual([]);
@@ -195,7 +228,7 @@ test("moving a slider of a plugin re-renders no row and reaches the Host once", 
 
 test("the panel stays while a row outside the window is loaded", async () => {
   await settle(() => field(9).focus());
-  const search = [...container.querySelectorAll("form")].at(1)!;
+  const search = container.querySelector<HTMLFormElement>("form[role=search]")!;
   await settle(() => search.requestSubmit());
   const gate = Promise.withResolvers<void>();
   host.panelGate = gate.promise;

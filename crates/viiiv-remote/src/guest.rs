@@ -1,20 +1,24 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, Weak};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use viiiv_core::{Body, ClientId, Field, Handled, Outcome, RowId, Ver};
-use viiiv_host::{Account, Desk, Reported, RowView, Session, Window};
+use viiiv_host::{
+    Account, Change, Desk, NO_SCRIPT, Place, ProjectId, Reported, RowView, ScriptId, ScriptKey,
+    Seat, describe,
+};
 use viiiv_plugin_host::{Event, Origin, PluginId};
 
 use crate::channel::{Channel, Content, Refused, fragments};
+use crate::grant::Grant;
 use crate::link::Frames;
-use crate::store::{Secret, encode};
-use crate::wire::{FromDevice, Manage, Request, ToDevice, Work, artifact_header};
+use crate::remote::Remote;
+use crate::store::DeviceKey;
+use crate::wire::{FromDevice, Manage, Request, Shared, ToDevice, Work, artifact_header};
 
 const ARTIFACT_PART_BYTES: u64 = 48 << 10;
 const MAX_CLIENT_CHARS: usize = 64;
@@ -22,11 +26,13 @@ const MAX_CLIENT_CHARS: usize = 64;
 const MAX_WAITING_INPUTS: usize = 256;
 const MAX_WAITING_TASKS: usize = 64;
 const MAX_WAITING_ERRANDS: usize = 32;
+/// A device has a new client for every script that it opens, and few of them wait for something.
+const MAX_LEDGERS: usize = 16;
 
 const CONFLICT: &str = "another device changed this first";
 const NOTHING_TO_REPLAY: &str = "nothing to undo or redo";
-const OTHER_SCRIPT: &str = "another script was opened";
-const REVOKED: &str = "the device is not paired anymore";
+const NOT_ALLOWED: &str = "this device is not allowed to do that";
+const NOT_SHARED: &str = "this Script is not shared with this device anymore";
 const UNKNOWN_OUTCOME: &str = "the Host restarted before it could tell the outcome";
 
 /// Sends messages to one device. `turn` keeps frames in the order in which they are sealed.
@@ -59,41 +65,59 @@ type Finished = Arc<OnceLock<Reported<()>>>;
 
 /// What plugins made of the requests of one client that are not settled yet.
 /// The journal only knows that they were started.
-#[derive(Default)]
-pub(crate) struct Ledger {
+struct Ledger {
     client: String,
     finished: BTreeMap<u64, Finished>,
-}
-
-impl Ledger {
-    fn settle(&mut self, client: &str, settled: u64) {
-        if self.client != client {
-            client.clone_into(&mut self.client);
-            self.finished.clear();
-        }
-        self.finished.retain(|seq, _| *seq > settled);
-    }
 }
 
 /// What all connections of one paired device share, also those that are gone but still finish something.
 #[derive(Default)]
 pub(crate) struct Standing {
-    ledger: Mutex<Ledger>,
-    is_revoked: AtomicBool,
+    ledgers: Mutex<VecDeque<Ledger>>,
+    /// Nothing once the device is revoked.
+    grant: RwLock<Option<Grant>>,
 }
 
 impl Standing {
-    /// Everything that the device has sent and that has not begun is thrown away.
-    pub(crate) fn revoke(&self) {
-        self.is_revoked.store(true, Ordering::Release);
+    /// Waits for commits that were allowed before. Whatever has not begun is thrown away if `grant` forbids it.
+    pub(crate) fn set_grant(&self, grant: Option<Grant>) {
+        *self.grant.write().unwrap_or_else(PoisonError::into_inner) = grant;
+    }
+
+    /// The grant cannot change while this is held, so hold it only after the script is locked.
+    fn grant(&self) -> RwLockReadGuard<'_, Option<Grant>> {
+        self.grant.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is(&self, allowed: impl FnOnce(&Grant) -> bool) -> bool {
+        self.grant().as_ref().is_some_and(allowed)
     }
 
     fn is_revoked(&self) -> bool {
-        self.is_revoked.load(Ordering::Acquire)
+        self.grant().is_none()
     }
 
-    fn ledger(&self) -> MutexGuard<'_, Ledger> {
-        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    fn settle(&self, client: &str, settled: u64) {
+        self.with_ledger(client, |finished| finished.retain(|seq, _| *seq > settled));
+    }
+
+    fn with_ledger<T>(
+        &self,
+        client: &str,
+        run: impl FnOnce(&mut BTreeMap<u64, Finished>) -> T,
+    ) -> T {
+        let mut ledgers = self.ledgers.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = ledgers.iter().position(|ledger| ledger.client == client);
+        let mut ledger = known.and_then(|at| ledgers.remove(at)).unwrap_or(Ledger {
+            client: client.to_owned(),
+            finished: BTreeMap::new(),
+        });
+        let result = run(&mut ledger.finished);
+        ledgers.push_back(ledger);
+        if ledgers.len() > MAX_LEDGERS {
+            ledgers.pop_front();
+        }
+        result
     }
 }
 
@@ -108,13 +132,20 @@ impl Drop for Promise {
 
 enum Input {
     Show {
+        at: ScriptKey,
         start: usize,
         count: usize,
         row: Option<RowId>,
     },
     Request(Request),
+    Create(u32, Create),
     Task(Task),
     Wake,
+}
+
+enum Create {
+    Script(ProjectId, ScriptId),
+    Project(String),
 }
 
 enum Errand {
@@ -123,20 +154,25 @@ enum Errand {
     Manage(u32, Manage),
 }
 
+/// What a worker has to look at again.
+const CONTENT: u8 = 1;
+const PEOPLE: u8 = 2;
+const ACCESS: u8 = 4;
+
 /// Tells a worker that something changed. However often that happens, only one message waits in its queue.
-/// The worker looks at the flag after every message, so nothing is lost if the queue is full.
+/// The worker looks at the flags after every message, so nothing is lost if the queue is full.
 #[derive(Clone, Default)]
 struct Stale(Arc<Flags>);
 
 #[derive(Default)]
 struct Flags {
-    is_stale: AtomicBool,
+    stale: AtomicU8,
     is_waking: AtomicBool,
 }
 
 impl Stale {
-    fn mark<T>(&self, queue: &SyncSender<T>, wake: T) {
-        self.0.is_stale.store(true, Ordering::Release);
+    fn mark<T>(&self, what: u8, queue: &SyncSender<T>, wake: T) {
+        self.0.stale.fetch_or(what, Ordering::Release);
         if !self.0.is_waking.swap(true, Ordering::AcqRel) && queue.try_send(wake).is_err() {
             self.0.is_waking.store(false, Ordering::Release);
         }
@@ -146,15 +182,27 @@ impl Stale {
         self.0.is_waking.swap(false, Ordering::AcqRel);
     }
 
-    fn take(&self) -> bool {
-        self.0.is_stale.swap(false, Ordering::AcqRel)
+    fn take(&self) -> u8 {
+        self.0.stale.swap(0, Ordering::AcqRel)
     }
+}
+
+/// A paired device that has just connected.
+pub(crate) struct Visit {
+    pub(crate) remote: Weak<Remote>,
+    pub(crate) desk: Arc<Desk>,
+    pub(crate) account: Arc<Account>,
+    pub(crate) outlet: Outlet,
+    pub(crate) device: DeviceKey,
+    pub(crate) name: String,
+    pub(crate) standing: Arc<Standing>,
 }
 
 /// One connection of a paired device. It ends when this is dropped, but finishes what it has accepted,
 /// unless the device is revoked.
 pub(crate) struct Guest {
-    inputs: SyncSender<Input>,
+    /// The only strong reference, so that the worker ends with the guest.
+    inputs: Arc<SyncSender<Input>>,
     has_stale_rows: Stale,
     errands: SyncSender<Errand>,
     has_stale_store: Stale,
@@ -163,16 +211,9 @@ pub(crate) struct Guest {
 }
 
 impl Guest {
-    /// `device` tells the clients of one device from those of all others. `salt` hides the folder of the script.
-    pub(crate) fn start(
-        desk: Arc<Desk>,
-        account: Arc<Account>,
-        outlet: Outlet,
-        device: String,
-        standing: Arc<Standing>,
-        salt: Secret,
-    ) -> Self {
+    pub(crate) fn start(visit: Visit) -> Self {
         let (inputs, received) = mpsc::sync_channel(MAX_WAITING_INPUTS);
+        let inputs = Arc::new(inputs);
         let (tasks, queue) = mpsc::sync_channel(MAX_WAITING_TASKS);
         let presence = Arc::new(());
         let (errands, chores) = mpsc::sync_channel(MAX_WAITING_ERRANDS);
@@ -180,18 +221,15 @@ impl Guest {
         let has_stale_store = Stale::default();
         let has_stale_panel = Stale::default();
         let stage = Stage {
-            desk,
-            account,
-            outlet,
-            salt,
-            standing,
-            row: Mutex::default(),
+            visit,
+            showing: Mutex::default(),
         };
         let stage = Arc::new(stage);
         let plugins = Plugins {
             stage: stage.clone(),
             is_stale: has_stale_panel.clone(),
             shown: None,
+            named: None,
         };
         let keeper = Keeper {
             stage: stage.clone(),
@@ -201,14 +239,17 @@ impl Guest {
         };
         let rows = Rows {
             stage,
+            inputs: Arc::downgrade(&inputs),
             tasks,
-            device,
             is_stale: has_stale_rows.clone(),
             has_stale_panel,
             range: (0, 0),
             shows: 0,
-            script: None,
+            openings: 0,
+            place: None,
             shown: Shown::default(),
+            people: Vec::new(),
+            access: Vec::new(),
         };
         // A slow plugin must not hold up typing, so plugins have their own thread.
         std::thread::spawn(move || plugins.run(&queue));
@@ -226,15 +267,33 @@ impl Guest {
 
     pub(crate) fn receive(&self, message: FromDevice) -> Result<(), Refused> {
         let input = match message {
-            FromDevice::Show { start, count, row } => Input::Show { start, count, row },
+            FromDevice::Show {
+                at,
+                start,
+                count,
+                row,
+            } => Input::Show {
+                at,
+                start,
+                count,
+                row,
+            },
+            FromDevice::CreateScript {
+                id,
+                project,
+                script,
+            } => Input::Create(id, Create::Script(project, script)),
+            FromDevice::CreateProject { id, name } => Input::Create(id, Create::Project(name)),
             FromDevice::Request(request) => Input::Request(request),
             FromDevice::Artifact {
                 id,
+                at,
                 plugin,
                 path,
                 offset,
             } => Input::Task(Task::Artifact {
                 id,
+                at,
                 plugin,
                 path,
                 offset,
@@ -252,30 +311,43 @@ impl Guest {
     }
 
     pub(crate) fn store_changed(&self) {
-        self.has_stale_store.mark(&self.errands, Errand::Wake);
+        (self.has_stale_store).mark(CONTENT, &self.errands, Errand::Wake);
     }
 
-    pub(crate) fn changed(&self) {
-        self.has_stale_rows.mark(&self.inputs, Input::Wake);
+    /// The grant, the projects or their scripts are not the same anymore.
+    pub(crate) fn access_changed(&self) {
+        self.has_stale_rows.mark(ACCESS, &self.inputs, Input::Wake);
+        // It stops at once if the device may not see the store anymore.
+        self.store_changed();
     }
 }
 
 struct Stage {
-    desk: Arc<Desk>,
-    account: Arc<Account>,
-    outlet: Outlet,
-    salt: Secret,
-    standing: Arc<Standing>,
-    /// The row that the device has selected.
-    row: Mutex<Option<RowId>>,
+    visit: Visit,
+    showing: Mutex<Option<Showing>>,
+}
+
+/// The script that the device shows and the row that it has selected there.
+#[derive(Clone)]
+struct Showing {
+    seat: Seat,
+    row: Option<RowId>,
+    /// A device that comes back to a script has forgotten what it had of it.
+    opening: u64,
 }
 
 impl Stage {
-    fn script_of(&self, session: &Session) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(self.salt.as_bytes());
-        hasher.update(session.dir().as_os_str().as_encoded_bytes());
-        encode(&hasher.finalize()[..16])
+    /// The only way from what a device names to a script.
+    fn seat(&self, at: &ScriptKey) -> Reported<Seat> {
+        // Tells a device nothing about scripts that it may not know.
+        if !self.may_show(at) {
+            return Err(NO_SCRIPT.to_owned());
+        }
+        self.visit.desk.seat(at)
+    }
+
+    fn may_show(&self, at: &ScriptKey) -> bool {
+        self.visit.standing.is(|grant| grant.allows(at))
     }
 
     /// Sends nothing if the device has the same already.
@@ -283,18 +355,23 @@ impl Stage {
         if let Ok(json) = serde_json::to_vec(message)
             && json != *shown
         {
-            self.outlet.send_all(Content::Json, &json);
+            self.visit.outlet.send_all(Content::Json, &json);
             *shown = json;
         }
     }
 
-    fn row(&self) -> Option<RowId> {
-        *self.row.lock().unwrap_or_else(PoisonError::into_inner)
+    fn send(&self, message: &ToDevice) {
+        self.visit.outlet.send(message);
+    }
+
+    fn showing(&self) -> MutexGuard<'_, Option<Showing>> {
+        self.showing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[derive(Default)]
 struct Shown {
+    at: Option<ScriptKey>,
     start: usize,
     total: usize,
     ids: Vec<RowId>,
@@ -304,71 +381,251 @@ struct Shown {
 /// Commits what the person does and keeps the rows of the device up to date.
 struct Rows {
     stage: Arc<Stage>,
+    inputs: Weak<SyncSender<Input>>,
     tasks: SyncSender<Task>,
-    device: String,
     is_stale: Stale,
     has_stale_panel: Stale,
     range: (usize, usize),
     shows: u64,
-    script: Option<String>,
+    openings: u64,
+    /// At the script that the device shows.
+    place: Option<Place>,
     shown: Shown,
+    people: Vec<u8>,
+    access: Vec<u8>,
 }
 
 impl Rows {
     fn run(mut self, inputs: &Receiver<Input>) {
+        self.update_access();
         while let Ok(input) = inputs.recv() {
-            if self.stage.standing.is_revoked() {
-                return;
+            if self.stage.visit.standing.is_revoked() {
+                break;
             }
             match input {
                 Input::Wake => self.is_stale.woke(),
-                Input::Show { start, count, row } => {
-                    self.range = (start, count);
-                    self.shows += 1;
-                    let mut selected =
-                        (self.stage.row.lock()).unwrap_or_else(PoisonError::into_inner);
-                    let is_new_row = std::mem::replace(&mut *selected, row) != row;
-                    drop(selected);
-                    self.update(true);
-                    if is_new_row {
-                        self.has_stale_panel.mark(&self.tasks, Task::Wake);
-                    }
-                }
+                Input::Show {
+                    at,
+                    start,
+                    count,
+                    row,
+                } => self.show(&at, (start, count), row),
                 Input::Request(request) => self.handle(request),
+                Input::Create(id, what) => self.create(id, what),
                 Input::Task(task) => {
                     let _ = self.tasks.send(task);
                 }
             }
-            if self.is_stale.take() {
+            let stale = self.is_stale.take();
+            if stale & ACCESS != 0 {
+                self.update_access();
+            }
+            if stale & CONTENT != 0 {
                 self.update(false);
-                self.has_stale_panel.mark(&self.tasks, Task::Wake);
+                self.render();
+            }
+            if stale & PEOPLE != 0 {
+                self.update_people();
+            }
+        }
+        self.leave();
+    }
+
+    fn render(&self) {
+        self.has_stale_panel.mark(CONTENT, &self.tasks, Task::Wake);
+    }
+
+    fn show(&mut self, at: &ScriptKey, range: (usize, usize), row: Option<RowId>) {
+        self.range = range;
+        self.shows += 1;
+        let place = self.place.take_if(|place| place.seat().key() == at);
+        let is_new = place.is_none();
+        let place = match place.map_or_else(|| self.enter(at), Ok) {
+            Ok(place) => place,
+            Err(reason) => {
+                self.close(at, reason);
+                return;
+            }
+        };
+        place.select(row);
+        self.openings += u64::from(is_new);
+        let showing = Showing {
+            seat: place.seat().clone(),
+            row,
+            opening: self.openings,
+        };
+        let before = self.stage.showing().replace(showing);
+        self.place = Some(place);
+        self.update(true);
+        if is_new || before.is_none_or(|before| before.row != row) {
+            self.render();
+        }
+        if is_new {
+            self.people.clear();
+            self.update_people();
+        }
+    }
+
+    fn enter(&mut self, at: &ScriptKey) -> Reported<Place> {
+        self.leave();
+        let Visit {
+            device,
+            name,
+            standing,
+            ..
+        } = &self.stage.visit;
+        let seat = self.stage.seat(at)?;
+        let role = standing.grant().as_ref().ok_or(NO_SCRIPT)?.role;
+        let (is_stale, inputs) = (self.is_stale.clone(), self.inputs.clone());
+        Ok(seat.join(&device.id(), name, role, move |change| {
+            let what = match change {
+                Change::Content { .. } => CONTENT,
+                Change::People => PEOPLE,
+            };
+            if let Some(inputs) = inputs.upgrade() {
+                is_stale.mark(what, &inputs, Input::Wake);
+            }
+        }))
+    }
+
+    fn leave(&mut self) {
+        self.place = None;
+        self.shown = Shown::default();
+        *self.stage.showing() = None;
+    }
+
+    fn close(&mut self, at: &ScriptKey, reason: String) {
+        self.leave();
+        self.stage.send(&ToDevice::Closed {
+            at,
+            shows: self.shows,
+            reason,
+        });
+    }
+
+    /// Tells what the device may see and do, and closes its script if that is no longer part of it.
+    fn update_access(&mut self) {
+        let Visit { desk, standing, .. } = &self.stage.visit;
+        // Reading the folders takes longer than a commit may wait for the grant.
+        let Some(grant) = standing.grant().clone() else {
+            return;
+        };
+        let projects = desk.projects().unwrap_or_default().into_iter();
+        let projects = projects.filter(|project| grant.sees(&project.id));
+        let projects = projects.map(|project| {
+            let mut scripts = project.scripts;
+            scripts.retain(|script| {
+                grant.allows(&ScriptKey {
+                    project: project.id.clone(),
+                    script: script.clone(),
+                })
+            });
+            Shared {
+                can_create_scripts: grant.may_create_script(&project.id),
+                id: project.id,
+                name: project.name,
+                scripts,
+            }
+        });
+        let access = ToDevice::Access {
+            role: grant.role,
+            can_create_projects: grant.may_create_project(),
+            projects: projects.collect(),
+        };
+        self.stage.send_new(&mut self.access, &access);
+        if let Some(place) = &self.place {
+            place.set_role(grant.role);
+            let at = place.seat().key().clone();
+            if !grant.allows(&at) {
+                self.close(&at, NOT_SHARED.to_owned());
             }
         }
     }
 
+    fn update_people(&mut self) {
+        if let Some(place) = &self.place
+            && self.stage.may_show(place.seat().key())
+        {
+            let people = ToDevice::People {
+                at: place.seat().key(),
+                people: &place.others(),
+            };
+            self.stage.send_new(&mut self.people, &people);
+        }
+    }
+
+    fn create(&mut self, id: u32, what: Create) {
+        let Visit {
+            remote,
+            desk,
+            device,
+            standing,
+            ..
+        } = &self.stage.visit;
+        let create = || match what {
+            Create::Script(project, script) => {
+                if !standing.is(|grant| grant.may_create_script(&project)) {
+                    return Err(NOT_ALLOWED.to_owned());
+                }
+                desk.create_script(project, script)
+            }
+            Create::Project(name) => {
+                if !standing.is(Grant::may_create_project) {
+                    return Err(NOT_ALLOWED.to_owned());
+                }
+                let project = desk.create_project(&name)?;
+                if let Some(remote) = remote.upgrade() {
+                    remote.share_created(device, &project)?;
+                }
+                Ok(ScriptKey {
+                    project,
+                    ..ScriptKey::default()
+                })
+            }
+        };
+        let (at, error) = match create() {
+            Ok(at) => (Some(at), None),
+            Err(error) => (None, Some(error)),
+        };
+        // The device knows the script before it hears that it was made.
+        self.update_access();
+        self.stage.send(&ToDevice::Created { id, at, error });
+    }
+
     /// Sends what differs from the rows that the device has. The cost does not depend on the length of the script.
     fn update(&mut self, is_asked: bool) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        let seat = place.seat().clone();
+        let at = seat.key();
+        if !self.stage.may_show(at) {
+            self.close(at, NOT_SHARED.to_owned());
+            return;
+        }
         let (start, count) = self.range;
-        let selected = self.stage.row();
-        let view = self.stage.desk.with(|session| {
+        let selected = self.stage.showing().as_ref().and_then(|now| now.row);
+        let view = seat.with(|session| {
             let window = session.window(start, count);
             let selected = selected.and_then(|id| session.row(id));
-            (self.stage.script_of(session), window, selected)
+            (window, selected)
         });
-        let (script, window, selected) = match view {
-            Ok((script, window, selected)) => (Some(script), window, selected),
-            Err(_) => (None, Window::default(), None),
+        let (window, selected) = match view {
+            Ok(view) => view,
+            Err(reason) => {
+                self.close(at, reason);
+                return;
+            }
         };
-        let is_other_script = script != self.script;
-        if is_other_script {
-            self.script = script;
+        let is_new_place = self.shown.at.as_ref() != Some(at);
+        if is_new_place {
             self.shown = Shown::default();
         }
         let ids: Vec<_> = window.rows.iter().map(|row| row.id).collect();
         let rows: HashMap<_, _> = (window.rows.into_iter().chain(selected))
             .map(|row| (row.id, row))
             .collect();
-        let has_other_ids = is_other_script || ids != self.shown.ids;
+        let has_other_ids = is_new_place || ids != self.shown.ids;
         let is_new = |row: &&RowView| self.shown.rows.get(&row.id) != Some(*row);
         let new: Vec<_> = rows.values().filter(is_new).collect();
         let is_same = !has_other_ids
@@ -377,8 +634,8 @@ impl Rows {
         if is_same && !is_asked {
             return;
         }
-        self.stage.outlet.send(&ToDevice::Rows {
-            script: self.script.as_deref(),
+        self.stage.send(&ToDevice::Rows {
+            at,
             shows: self.shows,
             ver: window.ver,
             start: window.start,
@@ -387,6 +644,7 @@ impl Rows {
             rows: new,
         });
         self.shown = Shown {
+            at: Some(at.clone()),
             start: window.start,
             total: window.total,
             ids,
@@ -396,7 +654,7 @@ impl Rows {
 
     fn handle(&mut self, request: Request) {
         let Request {
-            script,
+            at,
             client,
             seq,
             settled,
@@ -406,9 +664,11 @@ impl Rows {
         if client.len() > MAX_CLIENT_CHARS {
             return;
         }
-        let author = ClientId::from(format!("{}/{client}", self.device));
-        let standing = self.stage.standing.clone();
-        standing.ledger().settle(&client, settled);
+        let Visit {
+            device, standing, ..
+        } = &self.stage.visit;
+        let author = ClientId::from(format!("{}/{client}", device.id()));
+        standing.settle(&client, settled);
 
         let (body, plugin) = match action.into() {
             Work::Commit(body) => (body, None),
@@ -427,22 +687,30 @@ impl Rows {
             base,
             body,
         };
-        let handled = self.stage.desk.edit(&author, |session| {
-            // Other edits may have kept this one waiting.
-            if standing.is_revoked() {
-                return Err(REVOKED.to_owned());
-            }
-            if self.stage.script_of(session) != script {
-                return Err(OTHER_SCRIPT.to_owned());
-            }
-            let handled = session.receive(&author, request);
-            handled.map_err(|error| error.to_string())
+        // The device may have gone on to another script while this was on its way.
+        let shown = self.place.as_ref().map(Place::seat);
+        let seat = match shown.filter(|seat| *seat.key() == at) {
+            Some(seat) => Ok(seat.clone()),
+            None => self.stage.seat(&at),
+        };
+        let handled = seat.and_then(|seat| {
+            let handled = seat.edit(&author, |session| {
+                // Other edits may have kept this one waiting. A new grant waits for this one.
+                let grant = standing.grant();
+                if !grant.as_ref().is_some_and(|grant| grant.allows(&at)) {
+                    return Err(NOT_SHARED.to_owned());
+                }
+                let handled = session.receive(&author, request);
+                handled.map_err(|error| describe(&error))
+            });
+            handled.map(|handled| (handled, seat))
         });
         let result = match (handled, plugin) {
-            (Ok(Handled::RunEffect), Some((plugin, row, event))) => {
+            (Ok((Handled::RunEffect, seat)), Some((plugin, row, event))) => {
                 let finished = Finished::default();
-                standing.ledger().finished.insert(seq, finished.clone());
+                standing.with_ledger(&client, |all| all.insert(seq, finished.clone()));
                 let task = Task::Event {
+                    seat,
                     promise: Promise(finished),
                     client,
                     seq,
@@ -455,8 +723,8 @@ impl Rows {
                 let _ = self.tasks.send(task);
                 return;
             }
-            (Ok(Handled::Answered(Outcome::Accepted)), Some(_)) => {
-                let finished = standing.ledger().finished.get(&seq).cloned();
+            (Ok((Handled::Answered(Outcome::Accepted), _)), Some(_)) => {
+                let finished = standing.with_ledger(&client, |all| all.get(&seq).cloned());
                 if let Some(finished) = finished {
                     let _ = self.tasks.send(Task::Repeat {
                         finished,
@@ -467,13 +735,13 @@ impl Rows {
                 }
                 Err(UNKNOWN_OUTCOME.to_owned())
             }
-            (Ok(Handled::Ignored), _) => return,
-            (Ok(Handled::Answered(Outcome::Rejected)), _) => Err(refusal.to_owned()),
+            (Ok((Handled::Ignored, _)), _) => return,
+            (Ok((Handled::Answered(Outcome::Rejected), _)), _) => Err(refusal.to_owned()),
             (Ok(_), _) => Ok(()),
             (Err(error), _) => Err(error),
         };
         self.update(false);
-        self.stage.outlet.send(&ToDevice::Reply {
+        self.stage.send(&ToDevice::Reply {
             client: &client,
             seq,
             error: result.err(),
@@ -483,6 +751,7 @@ impl Rows {
 
 enum Task {
     Event {
+        seat: Seat,
         promise: Promise,
         client: String,
         seq: u64,
@@ -501,6 +770,7 @@ enum Task {
     Wake,
     Artifact {
         id: u32,
+        at: ScriptKey,
         plugin: PluginId,
         path: String,
         offset: u64,
@@ -511,17 +781,20 @@ enum Task {
 struct Plugins {
     stage: Arc<Stage>,
     is_stale: Stale,
-    shown: Option<(RowId, Vec<u8>)>,
+    /// What the device has of one opening.
+    shown: Option<(u64, Vec<u8>)>,
+    /// The artifacts that the panels of one script have named. The device gets no others.
+    named: Option<(ScriptKey, HashSet<(PluginId, String)>)>,
 }
 
 impl Plugins {
     fn run(mut self, tasks: &Receiver<Task>) {
         while let Ok(task) = tasks.recv() {
-            if self.stage.standing.is_revoked() {
+            if self.stage.visit.standing.is_revoked() {
                 return;
             }
             self.perform(task);
-            if self.is_stale.take() {
+            if self.is_stale.take() != 0 {
                 self.render();
             }
         }
@@ -530,6 +803,7 @@ impl Plugins {
     fn perform(&mut self, task: Task) {
         match task {
             Task::Event {
+                seat,
                 promise,
                 client,
                 seq,
@@ -539,7 +813,11 @@ impl Plugins {
                 row,
                 event,
             } => {
-                let sent = self.stage.desk.send(&author, base, &plugin, row, event);
+                let sent = if self.stage.may_show(seat.key()) {
+                    seat.send(&author, base, &plugin, row, event)
+                } else {
+                    Err(NOT_SHARED.to_owned())
+                };
                 let _ = promise.0.set(sent.clone());
                 self.answer(&client, seq, sent);
             }
@@ -554,18 +832,17 @@ impl Plugins {
             Task::Wake => self.is_stale.woke(),
             Task::Artifact {
                 id,
+                at,
                 plugin,
                 path,
                 offset,
-            } => match self.artifact(&plugin, &path, offset) {
+            } => match self.artifact(&at, plugin, path, offset) {
                 Ok((total, part)) => {
                     let message = [artifact_header(id, total).as_slice(), &part].concat();
-                    self.stage.outlet.send_all(Content::Bytes, &message);
+                    let outlet = &self.stage.visit.outlet;
+                    outlet.send_all(Content::Bytes, &message);
                 }
-                Err(error) => self
-                    .stage
-                    .outlet
-                    .send(&ToDevice::ArtifactFailed { id, error }),
+                Err(error) => self.stage.send(&ToDevice::ArtifactFailed { id, error }),
             },
         }
     }
@@ -573,7 +850,7 @@ impl Plugins {
     /// The new panel goes first, so that the value of the person never jumps back.
     fn answer(&mut self, client: &str, seq: u64, result: Reported<()>) {
         self.render();
-        self.stage.outlet.send(&ToDevice::Reply {
+        self.stage.send(&ToDevice::Reply {
             client,
             seq,
             error: result.err(),
@@ -582,40 +859,61 @@ impl Plugins {
 
     fn render(&mut self) {
         self.is_stale.take();
-        let Some(row) = self.stage.row() else {
+        let showing = self.stage.showing().clone();
+        let Some(Showing {
+            seat,
+            row: Some(row),
+            opening,
+        }) = showing
+        else {
             self.shown = None;
             return;
         };
-        let script = || {
-            let script = |session: &mut Session| self.stage.script_of(session);
-            self.stage.desk.with(script).ok()
-        };
-        // Another script may be opened meanwhile. That renders again.
-        let before = script();
-        let panel = self.stage.desk.panel(row);
-        let (Some(script), Ok(panel)) = (
-            before.filter(|before| script().as_ref() == Some(before)),
-            panel,
-        ) else {
+        let at = seat.key();
+        let Ok(panel) = seat.panel(row) else {
             return;
         };
-        let message = ToDevice::Panel {
-            script: &script,
-            row,
-            panel,
-        };
+        if !self.stage.may_show(at) {
+            return;
+        }
+        if self.named.as_ref().is_none_or(|(named, _)| named != at) {
+            self.named = Some((at.clone(), HashSet::new()));
+        }
+        if let (Some((_, named)), Some(panel)) = (&mut self.named, &panel) {
+            let artifacts = panel.artifacts();
+            named.extend(artifacts.map(|(plugin, path)| (plugin.clone(), path.to_owned())));
+        }
+        let message = ToDevice::Panel { at, row, panel };
         let Ok(json) = serde_json::to_vec(&message) else {
             return;
         };
-        if self.shown.as_ref() != Some(&(row, json.clone())) {
-            self.stage.outlet.send_all(Content::Json, &json);
-            self.shown = Some((row, json));
+        if self.shown.as_ref() != Some(&(opening, json.clone())) {
+            let outlet = &self.stage.visit.outlet;
+            outlet.send_all(Content::Json, &json);
+            self.shown = Some((opening, json));
         }
     }
 
     /// One part of the artifact, and the size of the whole.
-    fn artifact(&self, plugin: &PluginId, path: &str, offset: u64) -> Reported<(u32, Vec<u8>)> {
-        let path = self.stage.desk.artifact(plugin, path)?;
+    fn artifact(
+        &self,
+        at: &ScriptKey,
+        plugin: PluginId,
+        path: String,
+        offset: u64,
+    ) -> Reported<(u32, Vec<u8>)> {
+        let showing = self.stage.showing().clone();
+        let seat = showing.map(|now| now.seat);
+        let seat = seat.filter(|seat| seat.key() == at && self.stage.may_show(at));
+        let seat = seat.ok_or(NO_SCRIPT)?;
+        // Scripts of one project share a folder, and the device may not know all of them.
+        let named = (self.named.as_ref()).filter(|(named, _)| named == at);
+        let artifact = (plugin, path);
+        if !named.is_some_and(|(_, named)| named.contains(&artifact)) {
+            return Err(format!("{} does not exist", artifact.1));
+        }
+        let (plugin, path) = artifact;
+        let path = seat.artifact(&plugin, &path)?;
         let read = || -> io::Result<_> {
             let mut file = File::open(path)?;
             let total = u32::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
@@ -656,12 +954,16 @@ impl Keeper {
                 }
                 Errand::Wake => self.is_stale.woke(),
                 Errand::Manage(id, action) => {
-                    let error = self.manage(action).err();
+                    let error = if self.is_allowed() {
+                        self.manage(action).err()
+                    } else {
+                        Some(NOT_ALLOWED.to_owned())
+                    };
                     self.update();
-                    self.stage.outlet.send(&ToDevice::Managed { id, error });
+                    self.stage.send(&ToDevice::Managed { id, error });
                 }
             }
-            if self.is_stale.take() {
+            if self.is_stale.take() != 0 {
                 self.update();
             }
         }
@@ -671,22 +973,30 @@ impl Keeper {
         self.guest.strong_count() > 0
     }
 
+    fn is_allowed(&self) -> bool {
+        self.stage.visit.standing.is(Grant::may_manage)
+    }
+
     fn update(&mut self) {
+        // The device asks again if it is allowed to later.
+        if !self.is_allowed() {
+            self.shown = None;
+        }
         let Some(shown) = &mut self.shown else {
             return;
         };
-        let account = self.stage.account.view();
+        let account = self.stage.visit.account.view();
         let account = ToDevice::Account { account };
         self.stage.send_new(&mut shown.account, &account);
-        if let Ok(store) = self.stage.desk.store() {
+        if let Ok(store) = self.stage.visit.desk.store() {
             let store = ToDevice::Store { store };
             self.stage.send_new(&mut shown.store, &store);
         }
     }
 
     fn manage(&self, action: Manage) -> Reported<()> {
-        let desk = &self.stage.desk;
-        let account = &self.stage.account;
+        let desk = &self.stage.visit.desk;
+        let account = &self.stage.visit.account;
         match action {
             Manage::StartEmail { email } => account.start_email(&email),
             Manage::VerifyEmail { code } => account.verify_email(&code),
@@ -699,9 +1009,11 @@ impl Keeper {
             Manage::SignOut => account.sign_out(),
             Manage::Refresh => desk.refresh_store(),
             Manage::Install { plugin, sha256 } => {
-                desk.install_plugin(&plugin, sha256, || self.is_wanted())
+                desk.install_plugin(&plugin, sha256, || self.is_wanted() && self.is_allowed())
             }
-            Manage::Sideload { from } => desk.sideload_plugin(&from, || self.is_wanted()),
+            Manage::Sideload { from } => {
+                desk.sideload_plugin(&from, || self.is_wanted() && self.is_allowed())
+            }
             Manage::Remove { plugin } => desk.remove_plugin(&plugin),
             Manage::Enable { plugin, is_enabled } => desk.decide(&plugin, |settings, manifest| {
                 settings.set_enabled(manifest, is_enabled)

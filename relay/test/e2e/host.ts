@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
+import type { Role, ScriptKey } from "@viiiv/client";
+
 const ROOT = join(import.meta.dirname, "../../..");
 const EXE = process.platform === "win32" ? ".exe" : "";
 const HOST = join(ROOT, `target/debug/examples/host${EXE}`);
@@ -15,8 +17,15 @@ const PLUGIN = join(ROOT, "target/wasm32-unknown-unknown/plugin/hostile_plugin.w
 
 type View = {
   link: { state: string; reason?: string };
-  devices: { id: string; name: string; isConnected: boolean }[];
+  devices: { id: string; name: string; isConnected: boolean; role: string }[];
   offer: { code: string; seconds: number } | null;
+};
+export type Grant = {
+  role: Role;
+  scope:
+    | { type: "allProjects" }
+    | { type: "projects"; ids: string[] }
+    | { type: "scripts"; ids: ScriptKey[] };
 };
 type Window = { total: number; rows: { id: number; text: string }[] };
 
@@ -67,8 +76,9 @@ export async function startHost(relay: string, rows: number, env: NodeJS.Process
     run: <T = View>(command: string) => host.run<T>(command),
     view: () => host.view(),
     rows: async (start: number, count: number) => host.run<Window>(`rows ${start} ${count}`),
-    async offer() {
-      const { offer } = await host.run<View>("offer");
+    // Everything is shared unless `grant` says less.
+    async offer(grant?: Grant) {
+      const { offer } = await host.run<View>(`offer ${grant ? JSON.stringify(grant) : ""}`);
       return offer!.code;
     },
     async restart() {

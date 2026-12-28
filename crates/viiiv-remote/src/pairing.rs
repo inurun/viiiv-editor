@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::grant::Grant;
 use crate::store::{DeviceKey, Secret, Settings, encode};
 
 const PREFIX: &str = "viiiv1:";
@@ -17,13 +18,15 @@ pub(crate) fn room(settings: &Settings) -> [u8; 32] {
 pub(crate) struct Offer {
     pub(crate) secret: Secret,
     pub(crate) code: String,
+    /// What the device gets. The code itself does not say it, so nobody can change it.
+    pub(crate) grant: Grant,
     until: Instant,
     /// The device that used the code. It may try again, in case it missed that it was paired.
     pub(crate) device: Option<DeviceKey>,
 }
 
 impl Offer {
-    pub(crate) fn new(settings: &Settings, relay: &str) -> io::Result<Self> {
+    pub(crate) fn new(settings: &Settings, relay: &str, grant: Grant) -> io::Result<Self> {
         let secret = Secret::random()?;
         let parts = [
             settings.keys.public.as_bytes(),
@@ -34,6 +37,7 @@ impl Offer {
         Ok(Self {
             code: format!("{PREFIX}{}", encode(&parts.concat())),
             secret,
+            grant,
             until: Instant::now() + LIFETIME,
             device: None,
         })

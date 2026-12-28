@@ -26,6 +26,9 @@ importers:
       '@viiiv/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@viiiv/remote':
+        specifier: workspace:*
+        version: link:../../packages/remote
       '@viiiv/ui-tree':
         specifier: workspace:*
         version: link:../../packages/ui-tree
@@ -201,6 +204,9 @@ importers:
       '@types/node':
         specifier: ~26.6.0
         version: 26.6.12
+      '@viiiv/client':
+        specifier: workspace:*
+        version: link:../packages/client
       '@viiiv/remote':
         specifier: workspace:*
         version: link:../packages/remote

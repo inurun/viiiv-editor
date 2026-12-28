@@ -1,29 +1,32 @@
 import {
+  ROLES,
   textSlot,
   useIsSelected,
   useRow,
   useSlot,
   useView,
   type Row,
+  type People,
   type Rows,
   type Selection,
+  type Workspace,
 } from "@viiiv/client";
 import { rangeAround, visibleRange, type Slots } from "@viiiv/ui-tree";
 import { memo, useEffect, useRef, type RefObject } from "react";
-
-import type { Session } from "./session";
 
 export const ROW_HEIGHT = 32;
 const LOADED = { buffer: 50, margin: 10 };
 
 export function RowList({
-  session,
+  workspace,
+  isOnline,
   ref,
 }: {
-  session: Session;
+  workspace: Workspace;
+  isOnline: boolean;
   ref: RefObject<HTMLDivElement | null>;
 }) {
-  const { rows, slots, selection, range, select, show } = session;
+  const { rows, slots, selection, people, select } = workspace;
   const view = useView(rows);
   const element = useRef<HTMLDivElement | null>(null);
 
@@ -31,8 +34,8 @@ export function RowList({
     const list = element.current;
     if (!list) return;
     const visible = visibleRange(list.scrollTop, list.clientHeight, ROW_HEIGHT, view.total);
-    const next = rangeAround(visible, range.current, view.total, LOADED);
-    if (next) show(next.start, next.count);
+    const next = rangeAround(visible, workspace.range(), view.total, LOADED);
+    if (next) workspace.show(next.start, next.count);
   }
 
   return (
@@ -49,7 +52,9 @@ export function RowList({
           {view.ids.map((id) => (
             <Line
               id={id}
+              isOnline={isOnline}
               key={id}
+              people={people}
               rows={rows}
               select={select}
               selection={selection}
@@ -67,16 +72,21 @@ const Line = memo(function Line({
   rows,
   slots,
   selection,
+  people,
+  isOnline,
   select,
 }: {
   id: number;
   rows: Rows<Row>;
   slots: Slots;
   selection: Selection;
+  people: People;
+  isOnline: boolean;
   select: (id: number) => void;
 }) {
   const key = textSlot(id);
   const row = useRow(rows, id);
+  const others = useRow(people, id);
   const slot = useSlot(slots, key);
   const isSelected = useIsSelected(selection, id);
 
@@ -96,8 +106,14 @@ const Line = memo(function Line({
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter") void slots.commit(key);
         }}
+        readOnly={!isOnline}
         value={(slot?.value as string | undefined) ?? row.text}
       />
+      {others?.map((person) => (
+        <span className="person" key={person.id} title={ROLES[person.role]}>
+          {person.name}
+        </span>
+      ))}
       {slot?.state === "rejected" && (
         <button onClick={() => slots.discard(key)} title={slot.reason} type="button">
           {slot.reason}（破棄）

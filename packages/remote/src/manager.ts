@@ -1,5 +1,7 @@
 import type { AccountManager, Capability, Manager } from "@viiiv/client";
 
+import { createWaiting } from "./waiting.ts";
+
 type Action =
   | { type: "refresh" }
   | { type: "install"; plugin: string; sha256: string }
@@ -13,23 +15,11 @@ type Action =
   | { type: "verifyEmail"; code: string }
   | { type: "startGoogle" | "cancelSignIn" | "refreshAccount" | "signOut" };
 
-type Waiting = { resolve: () => void; reject: (reason: string) => void };
-
-// Actions are never sent again by themselves. After a lost connection the store shows what came of them.
+// After a lost connection the store shows what came of the actions.
 export function createManager(send: (message: unknown) => void, isOnline: () => boolean) {
-  const waiting = new Map<number, Waiting>();
-  let lastId = 0;
+  const waiting = createWaiting<void>(isOnline);
 
-  const run = (action: Action) =>
-    new Promise<void>((resolve, reject) => {
-      if (!isOnline()) {
-        reject("PC に接続していません");
-        return;
-      }
-      const id = ++lastId;
-      waiting.set(id, { resolve, reject });
-      send({ type: "manage", id, action });
-    });
+  const run = (action: Action) => waiting.ask((id) => send({ type: "manage", id, action }));
 
   const manager: Manager = {
     refresh: () => run({ type: "refresh" }),
@@ -56,15 +46,7 @@ export function createManager(send: (message: unknown) => void, isOnline: () => 
   return {
     manager,
     accountManager,
-    receive(id: number, error: string | null) {
-      const found = waiting.get(id);
-      waiting.delete(id);
-      if (error === null) found?.resolve();
-      else found?.reject(error);
-    },
-    failAll(reason: string) {
-      for (const { reject } of waiting.values()) reject(reason);
-      waiting.clear();
-    },
+    receive: (id: number, error: string | null) => waiting.settle(id, undefined, error),
+    failAll: waiting.failAll,
   };
 }

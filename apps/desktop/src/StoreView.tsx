@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import {
   APP_UPDATE_NOTE,
   byTier,
@@ -12,17 +12,14 @@ import {
   THIRD_PARTY_WARNING,
   TIERS,
   tierOf,
+  useValue,
   type AppStatus,
   type Offer,
   type Plugin,
 } from "@viiiv/client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import { ipc, manager } from "./ipc";
-
-const STORE = ["store"];
-
-export const useStore = () => useQuery({ queryKey: STORE, queryFn: ipc.store }).data;
+import { useHost } from "./host";
 
 const useAction = () => useMutation({ mutationFn: (run: () => Promise<void>) => run() });
 
@@ -32,13 +29,10 @@ const Failure = ({ action }: { action: Action }) =>
   action.error && <p role="alert">{String(action.error)}</p>;
 
 export function StoreView() {
-  const queries = useQueryClient();
-  const store = useStore();
+  const host = useHost();
+  const store = useValue(host.store);
+  const { manager } = host;
   const refresh = useAction();
-
-  useEffect(() => {
-    void ipc.watchStore(() => void queries.invalidateQueries({ queryKey: STORE }));
-  }, [queries]);
 
   if (!store) return null;
   const { app, plugins, offers, catalog } = store;
@@ -84,6 +78,7 @@ export function StoreView() {
 }
 
 function AppSection({ app }: { app: AppStatus }) {
+  const { manager } = useHost();
   const update = useAction();
   return (
     <section aria-label="viiiv 本体">
@@ -145,6 +140,7 @@ function Confirm({
 }
 
 function InstallButton({ offer, label }: { offer: Offer; label: string }) {
+  const { manager } = useHost();
   const install = useAction();
   const run = () => install.mutate(() => manager.install(offer));
   return (
@@ -179,6 +175,7 @@ function OfferView({ offer }: { offer: Offer }) {
 }
 
 function Sideload() {
+  const { manager } = useHost();
   const [from, setFrom] = useState("");
   const install = useAction();
   return (
@@ -204,6 +201,7 @@ function Sideload() {
 }
 
 export function Approval({ plugin }: { plugin: Plugin }) {
+  const { manager } = useHost();
   const approve = useAction();
   if (plugin.pending.length === 0) return null;
   return (
@@ -227,6 +225,7 @@ export function Approval({ plugin }: { plugin: Plugin }) {
 }
 
 function Installed({ plugin }: { plugin: Plugin }) {
+  const { manager } = useHost();
   const change = useAction();
   const { id, tier, version, isEnabled, approved, endpoints, update, movedTo } = plugin;
   return (

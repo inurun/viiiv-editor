@@ -9,7 +9,15 @@ export {
 export { useAudio } from "./audio.ts";
 export { COMMAND_WARNING, describe, runsCommand } from "./describe.ts";
 export { createEdits } from "./edits.ts";
-export { useIsSelected, useRow, useSelected, useSlot, useValue, useView } from "./hooks.ts";
+export {
+  useIsSelected,
+  usePeople,
+  useRow,
+  useSelected,
+  useSlot,
+  useValue,
+  useView,
+} from "./hooks.ts";
 export {
   scoped,
   slotTarget,
@@ -19,6 +27,7 @@ export {
   type PluginPanel,
   type Row,
 } from "./panel.ts";
+export { createPeople, ROLES, type People, type Person, type Role } from "./people.ts";
 export { createPlayer } from "./player.ts";
 export { createRows, type Rows, type RowSource, type View } from "./rows.ts";
 export { createSelection, type Selection } from "./selection.ts";
@@ -42,3 +51,4 @@ export {
   type Tier,
 } from "./store.ts";
 export { createValue, type Value } from "./value.ts";
+export type { ScriptKey, Workspace } from "./workspace.ts";

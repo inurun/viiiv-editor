@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 
+import type { ScriptKey } from "@viiiv/client";
 import { connectHost, readPairingCode, type Pairing } from "@viiiv/remote";
 
 import { until } from "./host.ts";
@@ -67,11 +68,11 @@ export function createWire(delayMs = 0) {
 export type Wire = ReturnType<typeof createWire>;
 
 // The part of the phone app below its screen.
-export function startPhone(given: string | Pairing, wire = createWire()) {
+export function startPhone(given: string | Pairing, wire = createWire(), name = "e2e phone") {
   let pairing = typeof given === "string" ? readPairingCode(given, random) : given;
   const host = connectHost({
     pairing,
-    name: "e2e phone",
+    name,
     random,
     open: wire.open,
     onPaired(paired) {
@@ -83,11 +84,18 @@ export function startPhone(given: string | Pairing, wire = createWire()) {
     if (!current) throw new Error("no Script is open");
     return current;
   };
+  // A Script is open before its first rows are there.
+  const isShown = () => (host.workspace.get()?.rows.view().total ?? 0) > 0;
   return {
     host,
     wire,
     workspace,
     pairing: () => pairing,
+    // Goes to another Script and waits for its rows.
+    async go(at: ScriptKey) {
+      host.open(at);
+      await until(() => host.workspace.get()?.at === at && workspace().rows.view().total > 0);
+    },
     text: (id: number) => workspace().rows.get(id)?.text,
     node(plugin: string, kind: string) {
       const shown = workspace()
@@ -95,7 +103,7 @@ export function startPhone(given: string | Pairing, wire = createWire()) {
         ?.plugins.find((other) => other.plugin === plugin);
       return shown?.tree?.find((node) => node.kind === kind);
     },
-    ready: () => until(() => host.state.get() === "online" && host.workspace.get() !== null),
+    ready: () => until(() => host.state.get() === "online" && isShown()),
     async edit(id: number, text: string) {
       const { slots } = workspace();
       slots.input(`text:${id}`, text);

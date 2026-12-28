@@ -30,7 +30,7 @@ const HIDDEN: [(char, char); 26] = [
 ];
 
 /// Whether a person who decides about the text sees all of it, as it is.
-pub(crate) fn is_shown(text: &str, max_chars: usize) -> bool {
+pub fn is_shown(text: &str, max_chars: usize) -> bool {
     let is_line_break = |c: char| matches!(c, '\u{2028}' | '\u{2029}');
     let is_in_table = |c: char| {
         let mut ranges = HIDDEN.iter();

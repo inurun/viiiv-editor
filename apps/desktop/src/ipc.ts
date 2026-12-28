@@ -7,15 +7,42 @@ import type {
   Manager,
   Offer,
   Panel,
+  Person,
+  Role,
   Row,
+  ScriptKey,
   Store,
 } from "@viiiv/client";
+import type { Pairing } from "@viiiv/remote";
 import type { SlotValue } from "@viiiv/ui-tree";
 
 import { tracer } from "./trace";
 
 export type Window = { ver: number; start: number; total: number; rows: Row[] };
 export type Match = { index: number; id: number; text: string };
+
+export type News = "content" | "people";
+
+// `path` is only there for a folder that a person has registered.
+export type Project = { id: string; name: string; path: string | null; scripts: string[] };
+
+// A Host of another PC. `me` is what the others there call this PC.
+export type JoinedHost = {
+  id: string;
+  name: string;
+  me: string;
+  pairing: Pairing;
+  last: ScriptKey | null;
+};
+
+// What this window is for.
+export type Subject = { type: "project"; id: string } | { type: "joined"; host: JoinedHost };
+
+export type Scope =
+  | { type: "allProjects" }
+  | { type: "projects"; ids: string[] }
+  | { type: "scripts"; ids: ScriptKey[] };
+export type Grant = { role: Role; scope: Scope };
 
 // Stands for the address of the Relay that needs an account.
 export const OFFICIAL_RELAY = "official";
@@ -25,8 +52,8 @@ export type Remote = {
   link:
     | { state: "off" | "connecting" | "online" | "signedOut" }
     | { state: "failed"; reason: string };
-  devices: { id: string; name: string; isConnected: boolean }[];
-  offer: { code: string; seconds: number } | null;
+  devices: ({ id: string; name: string; isConnected: boolean } & Grant)[];
+  offer: ({ code: string; seconds: number } & Grant) | null;
 };
 
 // The literal import.meta.env.DEV lets production builds drop the development Host.
@@ -44,76 +71,79 @@ function invoke<T>(command: string, args?: Record<string, unknown>) {
 }
 
 // A channel exists only inside Tauri. The development Host calls the function itself.
-const callback = (listener: () => void) =>
-  "__TAURI_INTERNALS__" in globalThis ? new Channel(listener) : listener;
+const callback = <T>(listener: (message: T) => void) =>
+  "__TAURI_INTERNALS__" in globalThis ? new Channel<T>(listener) : listener;
 
 let writes: Promise<unknown> = Promise.resolve();
-let openings = 0;
 
 const read = <T>(command: string, args?: Record<string, unknown>) =>
   writes.then(() => invoke<T>(command, args));
 
 // Tauri runs async commands concurrently, so writes are chained to keep the order of user actions.
-function chain<T>(run: () => Promise<T>) {
-  const next = writes.then(run);
+function write<T>(command: string, args?: Record<string, unknown>) {
+  const next = writes.then(() => invoke<T>(command, args));
   writes = next.catch(() => {});
   return next;
 }
 
-const write = <T>(command: string, args?: Record<string, unknown>) =>
-  chain(() => invoke<T>(command, args));
+// The Host calls only the latest listener of this window.
+const watch = (command: string) => (listener: () => void) =>
+  write<void>(command, { changed: callback(listener) });
 
-function writer() {
-  const opening = openings;
-  const own = (command: string, args: Record<string, unknown>) =>
-    chain(async () => {
-      if (opening !== openings) throw new Error("別の Script を開いています");
-      await invoke<void>(command, args);
-    });
-  // `base` is the version that the person saw, so the Host can refuse to hide a newer change.
-  return {
-    setText: (id: number, text: string, base: number) => own("set_text", { id, text, base }),
-    act: (row: number, plugin: string, action: string, base: number) =>
-      own("plugin_action", { row, plugin, action, base }),
-    setSlot: (row: number, plugin: string, slot: string, value: SlotValue, base: number) =>
-      own("plugin_slot", { row, plugin, slot, value, base }),
-  };
-}
+// One Script of the Project that this window shows.
+// `base` is the version that the person saw, so the Host can refuse to hide a newer change.
+export const scriptIpc = (script: string) => ({
+  // `changed` hears only what others do there.
+  open: (changed: (news: News) => void) =>
+    write<void>("open_script", { script, changed: callback(changed) }),
+  people: () => read<Person[]>("people", { script }),
+  selectRow: (row: number | null) => write<void>("select_row", { script, row }),
+  window: (start: number, count: number) => read<Window>("window", { script, start, count }),
+  search: (query: string) => read<Match[]>("search", { script, query }),
+  insertRow: (after: number | null, kind: Kind, text: string) =>
+    write<number>("insert_row", { script, after, kind, text }),
+  deleteRow: (id: number, base: number) => write<void>("delete_row", { script, id, base }),
+  setText: (id: number, text: string, base: number) =>
+    write<void>("set_text", { script, id, text, base }),
+  undo: () => write<void>("undo", { script }),
+  redo: () => write<void>("redo", { script }),
+  flush: () => write<void>("flush", { script }),
+  panel: (row: number) => read<Panel | null>("panel", { script, row }),
+  act: (row: number, plugin: string, action: string, base: number) =>
+    write<void>("plugin_action", { script, row, plugin, action, base }),
+  setSlot: (row: number, plugin: string, slot: string, value: SlotValue, base: number) =>
+    write<void>("plugin_slot", { script, row, plugin, slot, value, base }),
+  artifact: (plugin: string, path: string) =>
+    read<ArrayBuffer>("artifact", { script, plugin, path }),
+});
+
+export type ScriptIpc = ReturnType<typeof scriptIpc>;
 
 export const ipc = {
-  openScript: (dir: string) =>
-    chain(async () => {
-      await invoke<void>("open_script", { dir });
-      openings++;
-    }),
-  writer,
-  window: (start: number, count: number) => read<Window>("window", { start, count }),
-  search: (query: string) => read<Match[]>("search", { query }),
-  insertRow: (after: number | null, kind: Kind, text: string) =>
-    write<number>("insert_row", { after, kind, text }),
-  deleteRow: (id: number, base: number) => write<void>("delete_row", { id, base }),
-  undo: () => write<void>("undo"),
-  redo: () => write<void>("redo"),
-  flush: () => write<void>("flush"),
-  panel: (row: number) => read<Panel | null>("panel", { row }),
-  artifact: (plugin: string, path: string) => read<ArrayBuffer>("artifact", { plugin, path }),
+  subject: () => read<Subject>("subject"),
+  projects: () => read<Project[]>("projects"),
+  watchProjects: watch("watch_projects"),
+  createProject: (name: string) => write<string>("create_project", { name }),
+  registerProject: (path: string) => write<string>("register_project", { path }),
+  unregisterProject: (project: string) => write<void>("unregister_project", { project }),
+  openProject: (project: string) => write<void>("open_project", { project }),
+  createScript: (script: string) => write<void>("create_script", { script }),
   store: () => read<Store>("store"),
-  // The Host calls only the latest listener.
-  watchStore: (listener: () => void) => write<void>("watch_store", { changed: callback(listener) }),
-  // The Host calls only the latest listener, and not for what this window did itself.
-  watch: (listener: () => void) => write<void>("watch", { changed: callback(listener) }),
+  watchStore: watch("watch_store"),
   remote: () => read<Remote>("remote"),
-  // The Host calls only the latest listener.
-  watchRemote: (listener: () => void) =>
-    write<void>("watch_remote", { changed: callback(listener) }),
+  watchRemote: watch("watch_remote"),
   setRelay: (relay: string | null) => write<void>("set_relay", { relay }),
-  offerPairing: () => write<void>("offer_pairing"),
+  offerPairing: (grant: Grant) => write<void>("offer_pairing", { grant }),
   cancelPairing: () => write<void>("cancel_pairing"),
   revokeDevice: (id: string) => write<void>("revoke_device", { id }),
+  setGrant: (id: string, grant: Grant) => write<void>("set_grant", { id, grant }),
+  joinedHosts: () => read<{ id: string; name: string }[]>("joined_hosts"),
+  joinHost: (host: JoinedHost) => write<void>("join_host", { host }),
+  updateJoined: (host: JoinedHost) => write<void>("update_joined", { host }),
+  openJoined: (id: string) => write<void>("open_joined", { id }),
+  forgetJoined: (id: string) => write<void>("forget_joined", { id }),
   account: () => read<Account>("account"),
-  // The Host calls only the latest listener.
-  watchAccount: (listener: () => void) =>
-    write<void>("watch_account", { changed: callback(listener) }),
+  watchAccount: watch("watch_account"),
 };
 
 // The Host asks a server, which must not hold up edits.

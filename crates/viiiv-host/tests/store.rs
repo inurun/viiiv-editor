@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tracing_subscriber::fmt::MakeWriter;
 use viiiv_core::{ClientId, Kind, RowId, Ver};
-use viiiv_host::{Desk, Session, default_script};
+use viiiv_host::{Desk, ScriptKey, Seat, Session, default_script};
 use viiiv_plugin_host::{Event, PluginId, SlotValue, WasmHash};
 
 const PLUGIN: &str = "com.example.hostile";
@@ -118,6 +118,7 @@ struct Host {
     dir: TempDir,
     server: Server,
     desk: Arc<Desk>,
+    seat: Seat,
 }
 
 fn author() -> ClientId {
@@ -130,24 +131,37 @@ fn id(id: &str) -> PluginId {
 
 fn open(dir: &Path, server: &Server) -> Arc<Desk> {
     let catalog = format!("{}/plugins.json", server.origin);
-    let desk = Arc::new(Desk::new(dir.to_owned()).with_catalog(catalog));
-    desk.open(&author(), "").unwrap();
-    desk
+    Arc::new(Desk::new(dir.to_owned()).with_catalog(catalog))
 }
 
 impl Host {
+    fn open(dir: TempDir, server: Server) -> Self {
+        let desk = open(dir.path(), &server);
+        let seat = desk.seat(&ScriptKey::default()).unwrap();
+        Self {
+            dir,
+            server,
+            desk,
+            seat,
+        }
+    }
+
     fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let server = Server::start();
-        let desk = open(dir.path(), &server);
-        Self { dir, server, desk }
+        Self::open(dir, server)
     }
 
     fn restart(self) -> Self {
-        let Self { dir, server, desk } = self;
+        let Self {
+            dir,
+            server,
+            desk,
+            seat,
+        } = self;
+        drop(seat);
         drop(Arc::into_inner(desk).expect("no job runs"));
-        let desk = open(dir.path(), &server);
-        Self { dir, server, desk }
+        Self::open(dir, server)
     }
 
     fn store(&self) -> Value {
@@ -199,7 +213,7 @@ impl Host {
     fn insert(&self, text: &str) -> RowId {
         let author = author();
         let insert = |session: &mut Session| session.insert(&author, None, Kind::Line, text);
-        self.desk.edit(&author, insert).unwrap()
+        self.seat.edit(&author, insert).unwrap()
     }
 
     /// Makes the plugin write to the row after `row`.
@@ -207,12 +221,12 @@ impl Host {
         let slot = "slider".to_owned();
         let value = SlotValue::Number(0.5);
         let event = Event::SlotChanged { row, slot, value };
-        self.desk.send(&author(), Ver::MAX, &id(PLUGIN), row, event)
+        self.seat.send(&author(), Ver::MAX, &id(PLUGIN), row, event)
     }
 
     /// The Persisted files of the script after everything is written back.
     fn persisted(&self) -> BTreeMap<PathBuf, String> {
-        self.desk.with(Session::flush).unwrap().unwrap();
+        self.seat.with(Session::flush).unwrap().unwrap();
         let files = fs::read_dir(default_script(self.dir.path())).unwrap();
         let files = files.map(|file| file.unwrap().path());
         let files = files.filter(|path| path.extension().is_some_and(|e| e == "jsonl"));
@@ -577,11 +591,11 @@ fn the_log_names_what_happened_but_no_text_of_a_script() {
     let action = "run".to_owned();
     let event = Event::Action { row, action };
     let plugin = id(PLUGIN);
-    host.desk
+    host.seat
         .send(&author(), Ver::MAX, &plugin, row, event)
         .unwrap();
     let is_busy = || {
-        let panel = serde_json::to_string(&host.desk.panel(row).unwrap());
+        let panel = serde_json::to_string(&host.seat.panel(row).unwrap());
         panel.unwrap().contains(r#""isBusy":true"#)
     };
     while is_busy() {

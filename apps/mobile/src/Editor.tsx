@@ -1,5 +1,13 @@
-import { textSlot, useRow, useSelected, useSlot, useValue } from "@viiiv/client";
-import type { Workspace } from "@viiiv/remote";
+import {
+  ROLES,
+  textSlot,
+  usePeople,
+  useRow,
+  useSelected,
+  useSlot,
+  useValue,
+  type Workspace,
+} from "@viiiv/client";
 import { Button, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { PanelView } from "./PanelView";
@@ -39,6 +47,7 @@ function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
   const selected = useSelected(workspace.selection);
   const waiting = useValue(workspace.waiting);
   const error = useValue(workspace.error);
+  const people = usePeople(workspace.people);
   return (
     <View>
       <View style={styles.toolbar}>
@@ -54,6 +63,12 @@ function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
           {waiting > 0 ? "…" : "✓"}
         </Text>
       </View>
+      {people.length > 0 && (
+        <Text style={styles.people}>
+          開いている人：
+          {people.map(({ name, role }) => `${name}（${ROLES[role]}）`).join("、")}
+        </Text>
+      )}
       {error !== "" && (
         <Text accessibilityRole="alert" style={styles.error}>
           {error}
@@ -90,6 +105,7 @@ function Selected({ workspace, isOnline, host }: Props) {
 
 const styles = StyleSheet.create({
   toolbar: { flexDirection: "row", alignItems: "center" },
+  people: { paddingHorizontal: 8, fontSize: 12, color: "#666" },
   error: { color: "crimson", padding: 8 },
   selected: { maxHeight: "55%", padding: 8, gap: 8 },
   input: { borderWidth: 1, borderColor: "#ccc", padding: 8 },

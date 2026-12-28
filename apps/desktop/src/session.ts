@@ -1,71 +1,72 @@
 import {
   createEdits,
+  createPeople,
   createRows,
   createSelection,
   createValue,
   slotTarget,
   type Panel,
   type Row,
+  type ScriptKey,
+  type Workspace,
 } from "@viiiv/client";
 
-import { ipc } from "./ipc";
+import { coalesce } from "./coalesce";
+import { scriptIpc } from "./ipc";
 import { tracer } from "./trace";
 
-// A request during a load causes one more load, and all requests end with the last one.
-function coalesce(load: () => Promise<void>) {
-  let isStale = false;
-  let loading: Promise<void> | null = null;
-
-  // The flag is cleared in the same tick as the last check, so no request is lost.
-  async function drain() {
-    try {
-      while (isStale) {
-        isStale = false;
-        try {
-          await load();
-        } catch (reason) {
-          // A newer request decides the outcome.
-          if (!isStale) throw reason;
-        }
-      }
-    } finally {
-      loading = null;
-    }
-  }
-
-  return () => {
-    isStale = true;
-    loading ??= drain();
-    return loading;
-  };
-}
-
-export function createSession(generation: number, report: (reason: unknown) => void) {
-  const writer = ipc.writer();
+// One Script of this PC on the screen.
+export function createSession(at: ScriptKey) {
+  const host = scriptIpc(at.scriptId);
   const rows = createRows<Row>();
   const selection = createSelection();
   const panel = createValue<Panel | null>(null);
-  const range = { current: { start: 0, count: 100 } };
+  const people = createPeople();
+  const waiting = createValue(0);
+  const error = createValue("");
+  let range = { start: 0, count: 100 };
   let ver = 0;
 
+  const report = (reason: unknown) => error.set(String(reason));
+
   const loadRows = coalesce(async () => {
-    const { start, count } = range.current;
-    const window = await ipc.window(start, count);
+    const window = await host.window(range.start, range.count);
     ver = window.ver;
     rows.load(window);
   });
 
   const loadPanel = coalesce(async () => {
     const id = selection.get();
-    const next = id === null ? null : await ipc.panel(id);
+    const next = id === null ? null : await host.panel(id);
     if (selection.get() !== id) return;
     if (next === null) selection.select(null);
     panel.set(next);
   });
 
+  const loadPeople = coalesce(async () => people.load(await host.people()));
+
   const reload = async () => {
     await Promise.all([loadRows(), loadPanel()]);
   };
+
+  async function wait<T>(action: () => Promise<T>) {
+    waiting.set(waiting.get() + 1);
+    try {
+      return await action();
+    } finally {
+      waiting.set(waiting.get() - 1);
+    }
+  }
+
+  async function run(action: () => Promise<unknown>) {
+    error.set("");
+    try {
+      await wait(action);
+      await reload();
+    } catch (reason) {
+      report(reason);
+    }
+  }
 
   const seen = (row: number) => {
     const shown = panel.get();
@@ -79,35 +80,54 @@ export function createSession(generation: number, report: (reason: unknown) => v
 
   const ownSlots = createEdits(seenIn, async (key, value, base) => {
     const target = slotTarget(key);
-    if (target.type === "text") await writer.setText(target.row, value as string, base);
-    else await writer.setSlot(target.row, target.plugin, target.slot, value, base);
+    await wait(() =>
+      target.type === "text"
+        ? host.setText(target.row, value as string, base)
+        : host.setSlot(target.row, target.plugin, target.slot, value, base),
+    );
     // The write is committed, so a failed reload must not mark the slot as rejected.
     await reload().catch(report);
   });
 
-  return {
-    generation,
+  const workspace: Workspace = {
+    at,
     rows,
     selection,
     panel,
-    range,
+    people,
     slots: tracer?.slots(ownSlots) ?? ownSlots,
-    reload,
-    // What the person has seen of a row, its panel included.
-    seen: (row: number) => Math.max(ver, seen(row)),
-    follow: () => void reload().catch(report),
-    show(start: number, count: number) {
-      range.current = { start, count };
+    waiting,
+    error,
+    range: () => range,
+    show(start, count) {
+      range = { start, count };
       loadRows().catch(report);
     },
     // The old panel stays until the new one has arrived, however far away the row is.
-    select(id: number) {
-      if (selection.get() !== id) tracer?.frame("select");
+    select(id) {
+      if (selection.get() === id) return;
+      tracer?.frame("select");
       selection.select(id);
+      host.selectRow(id).catch(report);
       loadPanel().catch(report);
     },
-    act(row: number, plugin: string, action: string) {
-      writer.act(row, plugin, action, seen(row)).then(loadPanel).catch(report);
+    act: (row, plugin, action) => void run(() => host.act(row, plugin, action, seen(row))),
+    insert: (after, kind) => void run(() => host.insertRow(after, kind, "")),
+    remove: (row) => void run(() => host.deleteRow(row, Math.max(ver, seen(row)))),
+    undo: () => void run(host.undo),
+    redo: () => void run(host.redo),
+    artifact: async (plugin, path) => new Uint8Array(await host.artifact(plugin, path)),
+  };
+
+  return {
+    ...workspace,
+    search: host.search,
+    flush: () => void run(host.flush),
+    async open() {
+      await host.open((news) => {
+        (news === "people" ? loadPeople() : reload()).catch(report);
+      });
+      await Promise.all([reload(), loadPeople()]);
     },
   };
 }

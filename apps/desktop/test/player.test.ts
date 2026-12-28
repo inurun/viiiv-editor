@@ -1,20 +1,14 @@
 import { beforeEach, expect, test, vi } from "vitest";
 
-import { play } from "../src/player";
+import { play as playSound } from "../src/player";
 
-const { sounds } = vi.hoisted(() => ({
-  sounds: new Map<string, PromiseWithResolvers<ArrayBuffer>>(),
-}));
+const sounds = new Map<string, PromiseWithResolvers<Uint8Array>>();
 
-vi.mock("../src/ipc", () => ({
-  ipc: {
-    artifact(_: string, path: string) {
-      const sound = Promise.withResolvers<ArrayBuffer>();
-      sounds.set(path, sound);
-      return sound.promise;
-    },
-  },
-}));
+function play(path: string) {
+  const sound = Promise.withResolvers<Uint8Array>();
+  sounds.set(path, sound);
+  return playSound(() => sound.promise, path);
+}
 
 type Playing = { url: string; isPaused: boolean; started: PromiseWithResolvers<void> };
 const played: Playing[] = [];
@@ -39,7 +33,7 @@ class FakeAudio extends EventTarget {
   }
 }
 
-const bytes = (length: number) => new ArrayBuffer(length);
+const bytes = (length: number) => new Uint8Array(length);
 const playing = () => played.filter(({ isPaused }) => !isPaused).map(({ url }) => url);
 
 beforeEach(() => {
@@ -50,8 +44,8 @@ beforeEach(() => {
 });
 
 test("an older sound that arrives late is not played", async () => {
-  const older = play("p", "older.wav");
-  const newer = play("p", "newer.wav");
+  const older = play("older.wav");
+  const newer = play("newer.wav");
   sounds.get("newer.wav")!.resolve(bytes(2));
   await vi.waitFor(() => expect(playing()).toEqual(["2"]));
   sounds.get("older.wav")!.resolve(bytes(1));
@@ -62,10 +56,10 @@ test("an older sound that arrives late is not played", async () => {
 });
 
 test("interrupting a sound before it starts is not an error", async () => {
-  const older = play("p", "older.wav");
+  const older = play("older.wav");
   sounds.get("older.wav")!.resolve(bytes(1));
   await vi.waitFor(() => expect(playing()).toEqual(["1"]));
-  const newer = play("p", "newer.wav");
+  const newer = play("newer.wav");
   sounds.get("newer.wav")!.resolve(bytes(2));
   await older;
   expect(playing()).toEqual(["2"]);
@@ -74,8 +68,8 @@ test("interrupting a sound before it starts is not an error", async () => {
 });
 
 test("only the latest request reports a failure", async () => {
-  const older = play("p", "older.wav");
-  const newer = play("p", "newer.wav");
+  const older = play("older.wav");
+  const newer = play("newer.wav");
   sounds.get("older.wav")!.reject(new Error("older"));
   sounds.get("newer.wav")!.reject(new Error("newer"));
   await older;

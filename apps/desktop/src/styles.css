@@ -96,3 +96,37 @@ select {
   background: white;
   shape-rendering: crispEdges;
 }
+
+header,
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+}
+
+.fields {
+  display: grid;
+  gap: 4px;
+}
+
+.fields label {
+  display: block;
+}
+
+.people {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.person {
+  padding: 0 6px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  background: color-mix(in srgb, orange 35%, transparent);
+  border-radius: 8px;
+}

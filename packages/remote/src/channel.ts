@@ -2,7 +2,7 @@ import { concat, EMPTY, fromBase64Url } from "./bytes.ts";
 import { startHandshake, type Transport } from "./noise.ts";
 import type { Pairing, Random } from "./pairing.ts";
 
-const PROLOGUE = new TextEncoder().encode("viiiv remote 1");
+const PROLOGUE = new TextEncoder().encode("viiiv remote 2");
 const PAIR = 1;
 const CONNECT = 2;
 

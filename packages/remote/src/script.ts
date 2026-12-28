@@ -1,19 +1,20 @@
 import {
   createEdits,
+  createPeople,
   createRows,
   createSelection,
   createValue,
   slotTarget,
   type Kind,
   type Panel,
+  type Person,
   type Row,
+  type ScriptKey,
+  type Workspace,
 } from "@viiiv/client";
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
-import type { Workspace } from "./workspace.ts";
-
 const FIRST_RANGE = { start: 0, count: 100 };
-export const FIRST_SHOW = { type: "show", ...FIRST_RANGE, row: null };
 
 // Shows of one connection. The Host tells how many it has answered.
 export function createShows() {
@@ -22,7 +23,10 @@ export function createShows() {
   let answered = 0;
   return {
     isWaiting: () => sent > answered,
-    add: (row: number | null) => void rows.set(++sent, row),
+    add(row: number | null) {
+      rows.set(++sent, row);
+      return sent;
+    },
     // The row outside the window that the Host counts as shown, until it answers a later show.
     answer(count: number) {
       for (; answered < count; answered++) rows.delete(answered);
@@ -35,7 +39,7 @@ export type Shows = ReturnType<typeof createShows>;
 
 export type RowsMessage = {
   type: "rows";
-  script: string | null;
+  at: ScriptKey;
   shows: number;
   ver: number;
   start: number;
@@ -43,7 +47,13 @@ export type RowsMessage = {
   ids: number[] | null;
   rows: Row[];
 };
-export type PanelMessage = { type: "panel"; script: string; row: number; panel: Panel | null };
+export type PanelMessage = {
+  type: "panel";
+  at: ScriptKey;
+  row: number;
+  panel: Panel | null;
+};
+export type PeopleMessage = { type: "people"; at: ScriptKey; people: Person[] };
 export type ReplyMessage = { type: "reply"; client: string; seq: number; error: string | null };
 
 type Action =
@@ -67,7 +77,7 @@ export type Script = ReturnType<typeof createScript>;
 
 // The device side of spec/sync.qnt for one opening of a Script.
 export function createScript({
-  id,
+  at,
   client,
   send,
   artifact,
@@ -75,11 +85,11 @@ export function createScript({
   wrapSlots = (slots) => slots,
   measure = (_, run) => run(),
 }: {
-  id: string;
+  at: ScriptKey;
   // Tells this counter of requests from every other one.
   client: string;
   send: (message: unknown) => void;
-  artifact: Workspace["artifact"];
+  artifact: (at: ScriptKey, plugin: string, path: string) => Promise<Uint8Array>;
   shows: () => Shows;
   wrapSlots?: (slots: Slots) => Slots;
   measure?: (action: string, run: () => Promise<void>) => Promise<void>;
@@ -87,6 +97,7 @@ export function createScript({
   const rows = createRows<Row>();
   const selection = createSelection();
   const panel = createValue<Panel | null>(null);
+  const people = createPeople();
   const waiting = createValue(0);
   const error = createValue("");
   const pending: Request[] = [];
@@ -95,16 +106,21 @@ export function createScript({
   let range = FIRST_RANGE;
   // What the last Show asked for.
   let asked = range;
+  // The first Show of this opening on this connection. Answers to earlier ones are not for it.
+  let first = 0;
 
   function show() {
-    shows().add(selection.get());
     asked = range;
-    send({ type: "show", ...range, row: selection.get() });
+    const number = shows().add(selection.get());
+    send({ type: "show", at, ...range, row: selection.get() });
+    return number;
   }
+
+  const isAnsweredBy = (count: number) => count >= first;
 
   function transmit({ seq: own, base, action }: Request) {
     const settled = (pending[0]?.seq ?? own) - 1;
-    send({ type: "request", script: id, client, seq: own, settled, base, action });
+    send({ type: "request", at, client, seq: own, settled, base, action });
   }
 
   function request(action: Action, base: number) {
@@ -145,10 +161,11 @@ export function createScript({
   const slots = wrapSlots(ownSlots);
 
   const workspace: Workspace = {
-    id,
+    at,
     rows,
     selection,
     panel,
+    people,
     slots,
     waiting,
     error,
@@ -168,19 +185,23 @@ export function createScript({
     remove: (row) => attempt({ type: "delete", row }, Math.max(ver, seen(row))),
     undo: () => attempt({ type: "undo" }, ver),
     redo: () => attempt({ type: "redo" }, ver),
-    artifact,
+    artifact: (plugin, path) => artifact(at, plugin, path),
   };
 
   return {
-    id,
+    client,
     workspace,
-    show,
-    // Asks for everything again on a new connection and repeats what may not have arrived.
-    resume() {
-      show();
-      pending.forEach(transmit);
+    isAnsweredBy,
+    isSettled: () => pending.length === 0,
+    // Asks for everything, at first and again on every new connection.
+    open() {
+      first = show();
     },
+    // Repeats what may not have arrived.
+    repeat: () => pending.forEach(transmit),
+    // Returns whether they are for this opening.
     receiveRows(message: RowsMessage) {
+      if (!isAnsweredBy(message.shows)) return false;
       const news = new Map(message.rows.map((row) => [row.id, row]));
       const find = (row: number) => news.get(row) ?? rows.get(row);
       const ids = message.ids ?? rows.view().ids;
@@ -195,16 +216,18 @@ export function createScript({
         pinned: [...pinned].flatMap((row) => (row === null ? [] : (find(row) ?? []))),
       });
       if (!shows().isWaiting() && asked !== range) show();
+      return true;
     },
     receivePanel(message: PanelMessage) {
       if (message.row !== selection.get()) return;
       if (message.panel === null) selection.select(null);
       panel.set(message.panel);
     },
+    receivePeople: (message: PeopleMessage) => people.load(message.people),
     receiveReply(message: ReplyMessage) {
-      const at = pending.findIndex((made) => made.seq === message.seq);
-      if (message.client !== client || at < 0) return;
-      const [answered] = pending.splice(at, 1);
+      const found = pending.findIndex((made) => made.seq === message.seq);
+      if (found < 0) return;
+      const [answered] = pending.splice(found, 1);
       waiting.set(pending.length);
       if (message.error === null) answered?.resolve();
       else answered?.reject(message.error);

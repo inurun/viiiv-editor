@@ -1,5 +1,5 @@
 import { isSignedIn, onSignIn } from "./devAccount";
-import type { Remote } from "./ipc";
+import type { Grant, Remote } from "./ipc";
 
 const CONNECT_MS = 300;
 const OFFICIAL = "official";
@@ -9,8 +9,20 @@ const NO_KEYS = "A".repeat(128);
 let relay: string | null = null;
 let link: Remote["link"] = { state: "off" };
 let devices: Remote["devices"] = [
-  { id: "1", name: "開発用の端末 1", isConnected: true },
-  { id: "2", name: "開発用の端末 2", isConnected: false },
+  {
+    id: "1",
+    name: "開発用の端末 1",
+    isConnected: true,
+    role: "guest",
+    scope: { type: "projects", ids: ["default"] },
+  },
+  {
+    id: "2",
+    name: "開発用の端末 2",
+    isConnected: false,
+    role: "owner",
+    scope: { type: "allProjects" },
+  },
 ];
 let offer: Remote["offer"] = null;
 let changed = () => {};
@@ -35,7 +47,7 @@ onSignIn(() => {
   changed();
 });
 
-type Args = { relay: string | null; id: string; changed: () => void };
+type Args = { relay: string | null; id: string; grant: Grant; changed: () => void };
 
 const commands: Record<string, (args: Args) => unknown> = {
   remote: () => ({ relay, link, devices, offer }),
@@ -51,12 +63,15 @@ const commands: Record<string, (args: Args) => unknown> = {
     offer = null;
     connect();
   },
-  offer_pairing() {
+  offer_pairing({ grant }) {
     const address = btoa(relay === OFFICIAL ? OFFICIAL_ADDRESS : (relay ?? "")).replaceAll("=", "");
-    offer = { code: `viiiv1:${NO_KEYS}${address}`, seconds: 300 };
+    offer = { code: `viiiv1:${NO_KEYS}${address}`, seconds: 300, ...grant };
   },
   cancel_pairing() {
     offer = null;
+  },
+  set_grant({ id, grant }) {
+    devices = devices.map((device) => (device.id === id ? { ...device, ...grant } : device));
   },
   revoke_device({ id }) {
     devices = devices.filter((device) => device.id !== id);

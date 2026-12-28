@@ -33,7 +33,7 @@
 ## ブラウザでのUI確認
 
 - `apps/desktop`のUI変更は、`pnpm --filter @viiiv/desktop dev`で起動した<http://localhost:1420>を通常のブラウザ（agent-browserなど）で操作し、スクショとコンソールエラー0件を確認しろ
-- Tauriの外では開発用Host（[`devHost.ts`](apps/desktop/src/devHost.ts)）が応える。Scriptのフォルダは、空欄がサンプル、`demo:50000`が50,000行
+- Tauriの外では開発用Host（[`devHost.ts`](apps/desktop/src/devHost.ts)）が応える。Scriptは`default`がサンプル、`demo-50000`が50,000行。`?project=<ID>`で別のProjectを開き、別のPCへの参加は本物のRelayとHostにつながる
 - `ipc.ts`にコマンドを足すときは開発用Hostにも足せ
 - 確認後はdevサーバーを止めろ
 

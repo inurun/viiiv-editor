@@ -8,6 +8,8 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use viiiv_host::save_private;
 
+use crate::grant::Grant;
+
 const KEY_BYTES: usize = 32;
 
 pub(crate) fn encode(bytes: &[u8]) -> String {
@@ -87,6 +89,9 @@ impl KeyPair {
 pub(crate) struct Device {
     pub(crate) key: DeviceKey,
     pub(crate) name: String,
+    /// Missing only in a file from before there were grants. A damaged one is no grant at all.
+    #[serde(default = "Grant::everything")]
+    pub(crate) grant: Grant,
 }
 
 /// The word instead of an address, so that the address of the official relay can change.
@@ -182,7 +187,10 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use viiiv_host::{Role, ScriptKey};
+
     use super::*;
+    use crate::grant::Scope;
 
     #[test]
     fn keys_and_devices_survive_a_restart() {
@@ -190,13 +198,22 @@ mod tests {
         let path = dir.path().join("app/remote.json");
         let mut store = Store::open(path.clone()).unwrap();
         let key = KeyPair::random().unwrap().public;
-        let name = "phone".to_owned();
+        let grant = Grant {
+            role: Role::Guest,
+            scope: Scope::Scripts([ScriptKey::default()].into()),
+        };
+        let device = Device {
+            key,
+            name: "phone".to_owned(),
+            grant: grant.clone(),
+        };
         store
-            .change(|settings| settings.devices.push(Device { key, name }))
+            .change(|settings| settings.devices.push(device))
             .unwrap();
 
         let opened = Store::open(path.clone()).unwrap();
         assert_eq!(opened.device(&key).unwrap().name, "phone");
+        assert_eq!(opened.device(&key).unwrap().grant, grant);
         let private = |store: &Store| *store.settings().keys.private.as_bytes();
         assert_eq!(private(&opened), private(&store));
 
@@ -205,6 +222,19 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
         }
+
+        let saved = fs::read(&path).unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let device = json["devices"][0].as_object_mut().unwrap();
+        device.remove("grant").unwrap();
+        fs::write(&path, json.to_string()).unwrap();
+        let old = Store::open(path.clone()).unwrap();
+        assert_eq!(old.device(&key).unwrap().grant, Grant::everything());
+        assert_eq!(private(&old), private(&store));
+
+        json["devices"][0]["grant"] = serde_json::json!({ "role": "guest" });
+        fs::write(&path, json.to_string()).unwrap();
+        assert!(Store::open(path.clone()).unwrap().device(&key).is_none());
 
         fs::write(&path, "{").unwrap();
         let damaged = Store::open(path).unwrap();

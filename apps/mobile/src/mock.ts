@@ -1,4 +1,5 @@
 import {
+  createPeople,
   createRows,
   createSelection,
   createValue,
@@ -6,8 +7,8 @@ import {
   type Kind,
   type Panel,
   type Row,
+  type Workspace,
 } from "@viiiv/client";
-import type { Workspace } from "@viiiv/remote";
 import { accentTree, createSlots, type AccentLine } from "@viiiv/ui-tree";
 
 import { tracer } from "./trace";
@@ -26,6 +27,7 @@ export function createMock() {
   const lines = new Map<number, Line>();
   const rows = createRows<Row>();
   const selection = createSelection(1);
+  const people = createPeople();
   const panel = createValue<Panel | null>(null);
   const waiting = createValue(0);
   const error = createValue("");
@@ -109,10 +111,11 @@ export function createMock() {
   refresh();
 
   const workspace: Workspace = {
-    id: "mock",
+    at: { projectId: "mock", scriptId: "mock" },
     rows,
     selection,
     panel,
+    people,
     slots: tracer?.slots(slots) ?? slots,
     waiting,
     error,

@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { encode } from "uqr";
 
-import { ipc, OFFICIAL_RELAY, type Remote } from "./ipc";
+import { describeGrant, EVERYTHING, GrantForm } from "./GrantForm";
+import { ipc, OFFICIAL_RELAY, type Grant, type Project, type Remote } from "./ipc";
 
 const REMOTE = ["remote"];
 
@@ -14,7 +15,7 @@ const LINKS = {
   failed: "接続できません",
 };
 
-export function RemoteSettings() {
+export function RemoteSettings({ projects }: { projects: readonly Project[] }) {
   const queries = useQueryClient();
   const { data: remote } = useQuery({
     queryKey: REMOTE,
@@ -37,7 +38,7 @@ export function RemoteSettings() {
 
   return (
     <details>
-      <summary>Mobile（Relay：{LINKS[link.state]}）</summary>
+      <summary>端末と招待（Relay：{LINKS[link.state]}）</summary>
       <form
         // An uncontrolled field shows the address that the Host made of the input.
         key={relay}
@@ -73,27 +74,45 @@ export function RemoteSettings() {
       {devices.length > 0 && <p>Relay を変えたら、各端末をもう一度 Pairing してください。</p>}
       {link.state === "failed" && <p role="alert">{link.reason}</p>}
       {offer ? (
-        <Offer code={offer.code} cancel={() => change.mutate(ipc.cancelPairing)} />
+        <Offer cancel={() => change.mutate(ipc.cancelPairing)} offer={offer} projects={projects} />
       ) : (
-        <button
-          disabled={link.state !== "online"}
-          onClick={() => change.mutate(ipc.offerPairing)}
-          type="button"
-        >
-          端末を Pairing する
-        </button>
+        <GrantForm
+          initial={EVERYTHING}
+          isDisabled={link.state !== "online"}
+          label="招待コードを作る"
+          projects={projects}
+          submit={(grant) => change.mutate(() => ipc.offerPairing(grant))}
+        />
       )}
       {change.error && <p role="alert">{String(change.error)}</p>}
-      <Devices devices={devices} revoke={(id) => change.mutate(() => ipc.revokeDevice(id))} />
+      <Devices
+        devices={devices}
+        projects={projects}
+        revoke={(id) => change.mutate(() => ipc.revokeDevice(id))}
+        setGrant={(id, grant) => change.mutate(() => ipc.setGrant(id, grant))}
+      />
     </details>
   );
 }
 
-function Offer({ code, cancel }: { code: string; cancel: () => void }) {
+function Offer({
+  offer,
+  projects,
+  cancel,
+}: {
+  offer: NonNullable<Remote["offer"]>;
+  projects: readonly Project[];
+  cancel: () => void;
+}) {
+  const { code } = offer;
   const copy = useMutation({ mutationFn: () => navigator.clipboard.writeText(code) });
   return (
     <section>
-      <p>Mobile で読み取るか、コードを貼り付けてください。5 分間、1 台だけに使えます。</p>
+      <p>
+        Mobile で読み取るか、別の PC の「別の PC に参加」に貼り付けてください。5 分間、1
+        台だけに使えます。
+      </p>
+      <p>{describeGrant(offer, projects)}</p>
       <QrCode text={code} />
       <input
         aria-label="Pairing コード"
@@ -129,18 +148,48 @@ function QrCode({ text }: { text: string }) {
   );
 }
 
-function Devices({ devices, revoke }: Pick<Remote, "devices"> & { revoke: (id: string) => void }) {
+type DevicesProps = {
+  devices: Remote["devices"];
+  projects: readonly Project[];
+  revoke: (id: string) => void;
+  setGrant: (id: string, grant: Grant) => void;
+};
+
+function Devices({ devices, projects, revoke, setGrant }: DevicesProps) {
+  const [edited, setEdited] = useState<string | null>(null);
   if (devices.length === 0) return <p>Pairing した端末はありません。</p>;
   return (
     <ul aria-label="Pairing した端末">
-      {devices.map(({ id, name, isConnected }) => (
-        <li key={id}>
-          {name}（{isConnected ? "接続中" : "未接続"}）
-          <button onClick={() => revoke(id)} type="button">
-            解除
-          </button>
-        </li>
-      ))}
+      {devices.map((device) => {
+        const { id, name, isConnected } = device;
+        const isEdited = edited === id;
+        return (
+          <li key={id}>
+            {name}（{isConnected ? "接続中" : "未接続"}・{describeGrant(device, projects)}）
+            <button
+              aria-expanded={isEdited}
+              onClick={() => setEdited(isEdited ? null : id)}
+              type="button"
+            >
+              権限
+            </button>
+            <button onClick={() => revoke(id)} type="button">
+              解除
+            </button>
+            {isEdited && (
+              <GrantForm
+                initial={device}
+                label="権限を変更"
+                projects={projects}
+                submit={(grant) => {
+                  setGrant(id, grant);
+                  setEdited(null);
+                }}
+              />
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }

@@ -6,7 +6,7 @@ use crate::store::{DeviceKey, KeyPair, Secret};
 
 const PAIRING: &str = "Noise_IKpsk2_25519_ChaChaPoly_SHA256";
 const CONNECTION: &str = "Noise_IK_25519_ChaChaPoly_SHA256";
-const PROLOGUE: &[u8] = b"viiiv remote 1";
+const PROLOGUE: &[u8] = b"viiiv remote 2";
 const TAG_BYTES: usize = 16;
 /// Small enough for a phone to decrypt one within a frame of its screen.
 const FRAGMENT_BYTES: usize = 16 << 10;

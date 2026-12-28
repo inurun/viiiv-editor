@@ -119,6 +119,12 @@ impl Plugin {
         Ok(())
     }
 
+    /// Follows what the same plugin wrote for another script.
+    pub fn reload_data(&self) {
+        let mut data = self.data();
+        *data = read_data(data_file(&self.access));
+    }
+
     /// The path that an audio node named, if the Host has it.
     pub fn artifact(&self, path: &str) -> io::Result<Option<PathBuf>> {
         self.access.place(Folder::Artifacts).find(path)

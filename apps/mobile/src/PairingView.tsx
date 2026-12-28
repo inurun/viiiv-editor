@@ -30,7 +30,9 @@ export function PairingView({ pair }: { pair: (pairing: Pairing) => void }) {
       <Text accessibilityRole="header" style={styles.title}>
         PC と Pairing する
       </Text>
-      <Text>PC の viiiv で「端末を Pairing する」を押し、表示されたコードを読み取ります。</Text>
+      <Text>
+        PC の viiiv で「端末と招待」から「招待コードを作る」を押し、表示されたコードを読み取ります。
+      </Text>
       {isScanning ? (
         <CameraView
           barcodeScannerSettings={{ barcodeTypes: ["qr"] }}

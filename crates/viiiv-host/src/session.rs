@@ -2,14 +2,26 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use viiiv_core::{
-    Body, ClientId, Commit, Durability, Edit, FieldEdit, Handled, Kind, Namespace, NewRow, Op,
-    Request, Result, RowId, Script, Ver,
+    Body, ClientId, Commit, Durability, Edit, Error, FieldEdit, Handled, Kind, Namespace, NewRow,
+    Op, Request, Result, RowId, Script, Ver,
 };
 
 use crate::desk::Reported;
 
 /// Shown to the person whose edit is refused.
 pub(crate) const CONFLICT: &str = "another device changed this first";
+
+/// Says what is wrong without a path of this PC, because devices see it too.
+pub fn describe(error: &Error) -> String {
+    match error {
+        Error::Corrupt { path, reason } => {
+            let name = path.file_name().unwrap_or_default();
+            format!("{}: {reason}", name.display())
+        }
+        Error::InUse(_) => "this Script is in use by another process".to_owned(),
+        error => error.to_string(),
+    }
+}
 
 const MAX_WINDOW: usize = 1_000;
 const MAX_MATCHES: usize = 100;
@@ -184,7 +196,7 @@ impl Session {
     /// `base` is the version that `author` saw when starting to edit.
     fn edit(&mut self, author: &ClientId, edits: Vec<Edit>, base: Ver) -> Reported<Commit> {
         let commit = self.script.edit_since(author, edits, base);
-        let commit = commit.map_err(|error| error.to_string())?;
+        let commit = commit.map_err(|error| describe(&error))?;
         let commit = commit.ok_or(CONFLICT)?;
         self.reindex(&commit);
         Ok(commit)

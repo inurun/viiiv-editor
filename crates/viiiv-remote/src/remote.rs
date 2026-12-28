@@ -1,15 +1,17 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
-use viiiv_host::{Account, Desk, Reported};
+use viiiv_host::{Account, Desk, ProjectId, Reported};
+use viiiv_plugin_host::is_shown;
 
 use crate::channel::Refused;
-use crate::guest::{Guest, Outlet, Standing};
+use crate::grant::{Grant, Scope};
+use crate::guest::{Guest, Outlet, Standing, Visit};
 use crate::link::{self, Link, Route};
 use crate::pairing::{Offer, room};
 use crate::store::{Device, DeviceKey, KeyPair, Relay, Secret, Settings, Store, encode};
@@ -25,6 +27,8 @@ pub struct DeviceView {
     pub id: String,
     pub name: String,
     pub is_connected: bool,
+    #[serde(flatten)]
+    pub grant: Grant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -32,6 +36,8 @@ pub struct DeviceView {
 pub struct OfferView {
     pub code: String,
     pub seconds: u64,
+    #[serde(flatten)]
+    pub grant: Grant,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -56,10 +62,39 @@ struct State {
     user: Option<String>,
 }
 
+impl State {
+    fn regrant(&mut self, device: DeviceKey, change: impl FnOnce(&mut Grant)) -> io::Result<()> {
+        let found = self.store.device(&device).ok_or(io::ErrorKind::NotFound)?;
+        let mut grant = found.grant.clone();
+        change(&mut grant);
+        self.store.change(|settings| {
+            let mut devices = settings.devices.iter_mut();
+            if let Some(found) = devices.find(|other| other.key == device) {
+                found.grant.clone_from(&grant);
+            }
+        })?;
+        if let Some(standing) = self.standings.get(&device) {
+            standing.set_grant(Some(grant));
+        }
+        if let Some((_, guest)) = self.guests.get(&device) {
+            guest.access_changed();
+        }
+        Ok(())
+    }
+}
+
+/// Everybody at a script sees the name.
+fn shown(name: &str) -> String {
+    let is_seen = |c: &char| is_shown(c.encode_utf8(&mut [0; 4]), 1);
+    let name: String = name.trim().chars().filter(is_seen).collect();
+    name.chars().take(MAX_NAME_CHARS).collect()
+}
+
 type Watcher = Box<dyn Fn() + Send>;
 
-/// The devices that may work on what is open on this PC.
+/// The devices that may work on scripts of this PC.
 pub struct Remote {
+    me: Weak<Self>,
     desk: Arc<Desk>,
     account: Arc<Account>,
     /// The address of the official relay.
@@ -67,7 +102,7 @@ pub struct Remote {
     state: Mutex<State>,
     relay: watch::Sender<Option<Relay>>,
     dismissed: mpsc::UnboundedSender<DeviceKey>,
-    watcher: Mutex<Watcher>,
+    watchers: Mutex<HashMap<String, Watcher>>,
 }
 
 impl Remote {
@@ -86,7 +121,8 @@ impl Remote {
         let store = Store::open(dir.join("remote.json"))?;
         let (relay, relays) = watch::channel(store.settings().relay.clone());
         let (dismissed, dismissals) = mpsc::unbounded_channel();
-        let remote = Arc::new(Self {
+        let remote = Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             desk: desk.clone(),
             account: account.clone(),
             official,
@@ -100,13 +136,14 @@ impl Remote {
             }),
             relay,
             dismissed,
-            watcher: Mutex::new(Box::new(|| {})),
+            watchers: Mutex::default(),
         });
         let watched = Arc::downgrade(&remote);
-        desk.watch("remote", move |_| {
+        desk.watch_projects("remote", move || {
             if let Some(remote) = watched.upgrade() {
                 let state = remote.state();
-                state.guests.values().for_each(|(_, guest)| guest.changed());
+                let guests = state.guests.values();
+                guests.for_each(|(_, guest)| guest.access_changed());
             }
         });
         let watched = Arc::downgrade(&remote);
@@ -141,9 +178,10 @@ impl Remote {
         self.tell_guests();
     }
 
-    /// `changed` runs whenever the view may have changed. A later watcher replaces this one.
-    pub fn watch(&self, changed: impl Fn() + Send + 'static) {
-        *self.watcher.lock().unwrap_or_else(PoisonError::into_inner) = Box::new(changed);
+    /// `changed` runs whenever the view may have changed.
+    /// A later watcher of the same name replaces this one.
+    pub fn watch(&self, name: &str, changed: impl Fn() + Send + 'static) {
+        self.watchers().insert(name.to_owned(), Box::new(changed));
     }
 
     pub fn view(&self) -> RemoteView {
@@ -159,6 +197,7 @@ impl Remote {
             id: device.key.id(),
             name: device.name.clone(),
             is_connected: guests.contains_key(&device.key),
+            grant: device.grant.clone(),
         };
         let open = offer.as_ref().filter(|offer| offer.device.is_none());
         RemoteView {
@@ -169,6 +208,7 @@ impl Remote {
                 Some(OfferView {
                     code: offer.code.clone(),
                     seconds: offer.remaining()?.as_secs(),
+                    grant: offer.grant.clone(),
                 })
             }),
         }
@@ -198,12 +238,15 @@ impl Remote {
         Ok(())
     }
 
-    /// Makes a new pairing code. The one before does not work anymore.
-    pub fn offer(&self) -> Reported<()> {
+    /// Makes a new pairing code for one device, which gets `grant`. The one before does not work anymore.
+    pub fn offer(&self, grant: Grant) -> Reported<()> {
+        if grant.is_empty() {
+            return Err("choose what to share first".to_owned());
+        }
         self.change(|state| {
             let settings = state.store.settings();
             let relay = settings.relay.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-            state.offer = Some(Offer::new(settings, self.address(relay))?);
+            state.offer = Some(Offer::new(settings, self.address(relay), grant)?);
             Ok(())
         })
     }
@@ -211,6 +254,30 @@ impl Remote {
     pub fn cancel_offer(&self) {
         self.state().offer = None;
         self.changed();
+    }
+
+    /// Changes what the device may do. Once this returns, it edits nothing beyond `grant`, and gets nothing
+    /// more than what was already on its way.
+    pub fn set_grant(&self, id: &str, grant: &Grant) -> Reported<()> {
+        self.change(|state| {
+            let devices = &state.store.settings().devices;
+            let device = devices.iter().find(|device| device.key.id() == id);
+            let key = device.ok_or(io::ErrorKind::NotFound)?.key;
+            state.regrant(key, |changed| changed.clone_from(grant))?;
+            info!("grant changed");
+            Ok(())
+        })
+    }
+
+    /// Lets a device into the project that it has just made.
+    pub(crate) fn share_created(&self, device: &DeviceKey, project: &ProjectId) -> Reported<()> {
+        self.change(|state| {
+            state.regrant(*device, |grant| {
+                if let Scope::Projects(projects) = &mut grant.scope {
+                    projects.insert(project.clone());
+                }
+            })
+        })
     }
 
     /// Ends the pairing and the connection of the device.
@@ -229,7 +296,7 @@ impl Remote {
             state.offer.take_if(|offer| offer.device == Some(key));
             state.guests.remove(&key);
             if let Some(standing) = state.standings.remove(&key) {
-                standing.revoke();
+                standing.set_grant(None);
             }
             let _ = self.dismissed.send(key);
             info!("device revoked");
@@ -288,29 +355,39 @@ impl Remote {
             let Some(offer) = state.offer.as_mut().filter(is_offered) else {
                 return false;
             };
+            // The grant may have changed since the device used the code for the first time.
+            let is_repeated = offer.device == Some(device);
             offer.device = Some(device);
-            let name = name.trim().chars().take(MAX_NAME_CHARS).collect();
-            let saved = state.store.change(|settings| {
-                settings.devices.retain(|other| other.key != device);
-                settings.devices.push(Device { key: device, name });
-            });
-            if saved.is_err() {
-                return false;
+            let paired = Device {
+                key: device,
+                name: shown(name),
+                grant: offer.grant.clone(),
+            };
+            if !is_repeated {
+                let saved = state.store.change(|settings| {
+                    settings.devices.retain(|other| other.key != device);
+                    settings.devices.push(paired);
+                });
+                if saved.is_err() {
+                    state.offer = None;
+                    return false;
+                }
             }
         }
-        if state.store.device(&device).is_none() {
+        let Some(Device { name, grant, .. }) = state.store.device(&device).cloned() else {
             return false;
-        }
+        };
         let standing = state.standings.entry(device).or_default().clone();
-        let salt = state.store.settings().room_secret.clone();
-        let guest = Guest::start(
-            self.desk.clone(),
-            self.account.clone(),
+        standing.set_grant(Some(grant));
+        let guest = Guest::start(Visit {
+            remote: self.me.clone(),
+            desk: self.desk.clone(),
+            account: self.account.clone(),
             outlet,
-            device.id(),
+            device,
+            name,
             standing,
-            salt,
-        );
+        });
         state.guests.insert(device, (number, guest));
         drop(state);
         info!(
@@ -368,7 +445,11 @@ impl Remote {
     }
 
     fn changed(&self) {
-        self.watcher.lock().unwrap_or_else(PoisonError::into_inner)();
+        self.watchers().values().for_each(|changed| changed());
+    }
+
+    fn watchers(&self) -> MutexGuard<'_, HashMap<String, Watcher>> {
+        self.watchers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

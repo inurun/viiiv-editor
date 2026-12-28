@@ -1,113 +1,268 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod browser;
+mod joined;
 mod log;
 mod update;
+mod windows;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use tauri::async_runtime::spawn_blocking;
 use tauri::ipc::{Channel, Response};
-use tauri::{Manager, State};
-use viiiv_core::{ClientId, Kind, RowId, Ver};
+use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
+use viiiv_core::{Kind, RowId, Ver};
 use viiiv_host::{
-    Account, AccountView, App, Desk, Match, OFFICIAL_CLOUD, Panel, Reported, Store, Window,
+    Account, AccountView, App, Desk, Match, OFFICIAL_CLOUD, Panel, Person, ProjectId, ProjectView,
+    Reported, ScriptId, Store, Window,
 };
 use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, WasmHash};
-use viiiv_remote::{OFFICIAL_RELAY, Remote, RemoteView};
+use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
+
+use crate::joined::{Joined, JoinedHost, JoinedName};
+use crate::windows::{News, Subject, Windows, author};
 
 type Managed<'a> = State<'a, Arc<Desk>>;
 type Connected<'a> = State<'a, Arc<Remote>>;
 type SignedIn<'a> = State<'a, Arc<Account>>;
+type Hosts<'a> = State<'a, Joined>;
+type Here<'a> = State<'a, Windows>;
 
-/// The window of this app among the clients of the Host.
-static WINDOW: LazyLock<ClientId> = LazyLock::new(|| "desktop".to_owned().into());
-
+/// What this window is for. Only the window of a joined Host learns the key for it.
 #[tauri::command(async)]
-fn open_script(desk: Managed, dir: String) -> Reported<()> {
-    desk.open(&WINDOW, &dir)
+fn subject(window: WebviewWindow, hosts: Hosts) -> Reported<Subject> {
+    windows::subject(window.label(), &hosts)
 }
 
 #[tauri::command(async)]
-fn window(desk: Managed, start: usize, count: usize) -> Reported<Window> {
-    desk.with(|session| session.window(start, count))
+fn projects(desk: Managed) -> Reported<Vec<ProjectView>> {
+    desk.projects()
 }
 
 #[tauri::command(async)]
-fn search(desk: Managed, query: String) -> Reported<Vec<Match>> {
-    desk.with(|session| session.search(&query))
+fn watch_projects(window: WebviewWindow, desk: Managed, changed: Channel<()>) {
+    desk.watch_projects(window.label(), move || {
+        let _ = changed.send(());
+    });
 }
 
 #[tauri::command(async)]
-fn insert_row(desk: Managed, after: Option<RowId>, kind: Kind, text: String) -> Reported<RowId> {
-    desk.edit(&WINDOW, |session| {
-        session.insert(&WINDOW, after, kind, &text)
+fn create_project(desk: Managed, name: String) -> Reported<ProjectId> {
+    desk.create_project(&name)
+}
+
+#[tauri::command(async)]
+fn register_project(desk: Managed, path: String) -> Reported<ProjectId> {
+    desk.register_project(&path)
+}
+
+#[tauri::command(async)]
+fn unregister_project(app: AppHandle, desk: Managed, project: ProjectId) -> Reported<()> {
+    desk.unregister_project(&project)?;
+    windows::close(&app, &windows::project_label(&project))
+}
+
+#[tauri::command(async)]
+fn open_project(app: AppHandle, desk: Managed, project: ProjectId) -> Reported<()> {
+    let projects = desk.projects()?;
+    let found = projects.into_iter().find(|found| found.id == project);
+    let found = found.ok_or("the Project does not exist")?;
+    windows::open(&app, &windows::project_label(&project), &found.name)
+}
+
+#[tauri::command(async)]
+fn create_script(window: WebviewWindow, desk: Managed, script: ScriptId) -> Reported<()> {
+    let project = windows::project_of(window.label())?;
+    desk.create_script(project, script).map(|_| ())
+}
+
+/// `changed` hears what others do there. The window already knows what it did itself.
+#[tauri::command(async)]
+fn open_script(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    changed: Channel<News>,
+) -> Reported<()> {
+    windows.sit(window.label(), &desk, script, move |news| {
+        // Sending fails only while the window closes.
+        let _ = changed.send(news);
     })
 }
 
 #[tauri::command(async)]
-fn delete_row(desk: Managed, id: RowId, base: Ver) -> Reported<()> {
-    desk.edit(&WINDOW, |session| session.delete(&WINDOW, id, base))
+fn people(window: WebviewWindow, windows: Here, script: ScriptId) -> Vec<Person> {
+    windows.people(window.label(), &script)
 }
 
 #[tauri::command(async)]
-fn set_text(desk: Managed, id: RowId, text: String, base: Ver) -> Reported<()> {
-    desk.edit(&WINDOW, |session| {
-        session.set_text(&WINDOW, id, &text, base)
+fn select_row(window: WebviewWindow, windows: Here, script: ScriptId, row: Option<RowId>) {
+    windows.select(window.label(), &script, row);
+}
+
+#[tauri::command(async)]
+fn window(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    start: usize,
+    count: usize,
+) -> Reported<Window> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.with(|session| session.window(start, count))
+}
+
+#[tauri::command(async)]
+fn search(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    query: String,
+) -> Reported<Vec<Match>> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.with(|session| session.search(&query))
+}
+
+#[tauri::command(async)]
+fn insert_row(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    after: Option<RowId>,
+    kind: Kind,
+    text: String,
+) -> Reported<RowId> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| {
+        session.insert(&author, after, kind, &text)
     })
 }
 
 #[tauri::command(async)]
-fn undo(desk: Managed) -> Reported<()> {
-    desk.edit(&WINDOW, |session| session.undo(&WINDOW))
+fn delete_row(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    id: RowId,
+    base: Ver,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| session.delete(&author, id, base))
 }
 
 #[tauri::command(async)]
-fn redo(desk: Managed) -> Reported<()> {
-    desk.edit(&WINDOW, |session| session.redo(&WINDOW))
+fn set_text(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    id: RowId,
+    text: String,
+    base: Ver,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| {
+        session.set_text(&author, id, &text, base)
+    })
 }
 
 #[tauri::command(async)]
-fn flush(desk: Managed) -> Reported<()> {
-    desk.with(|session| session.flush())?
+fn undo(window: WebviewWindow, windows: Here, desk: Managed, script: ScriptId) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| session.undo(&author))
+}
+
+#[tauri::command(async)]
+fn redo(window: WebviewWindow, windows: Here, desk: Managed, script: ScriptId) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| session.redo(&author))
+}
+
+#[tauri::command(async)]
+fn flush(window: WebviewWindow, windows: Here, desk: Managed, script: ScriptId) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.with(|session| session.flush())?
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
-fn panel(desk: Managed, row: RowId) -> Reported<Option<Panel>> {
-    desk.panel(row)
+fn panel(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    row: RowId,
+) -> Reported<Option<Panel>> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.panel(row)
 }
 
 #[tauri::command(async)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a command gets every argument by its name"
+)]
 fn plugin_action(
+    window: WebviewWindow,
+    windows: Here,
     desk: Managed,
+    script: ScriptId,
     plugin: PluginId,
     row: RowId,
     action: String,
     base: Ver,
 ) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
     let event = Event::Action { row, action };
-    desk.send(&WINDOW, base, &plugin, row, event)
+    seat.send(&author, base, &plugin, row, event)
 }
 
 #[tauri::command(async)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a command gets every argument by its name"
+)]
 fn plugin_slot(
+    window: WebviewWindow,
+    windows: Here,
     desk: Managed,
+    script: ScriptId,
     plugin: PluginId,
     row: RowId,
     slot: String,
     value: SlotValue,
     base: Ver,
 ) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
     let event = Event::SlotChanged { row, slot, value };
-    desk.send(&WINDOW, base, &plugin, row, event)
+    seat.send(&author, base, &plugin, row, event)
 }
 
 #[tauri::command(async)]
-fn artifact(desk: Managed, plugin: PluginId, path: String) -> Reported<Response> {
-    let artifact = fs::read(desk.artifact(&plugin, &path)?);
+fn artifact(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    plugin: PluginId,
+    path: String,
+) -> Reported<Response> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let artifact = fs::read(seat.artifact(&plugin, &path)?);
     artifact
         .map(Response::new)
         .map_err(|error| error.to_string())
@@ -119,8 +274,8 @@ fn store(desk: Managed) -> Reported<Store> {
 }
 
 #[tauri::command(async)]
-fn watch_store(desk: Managed, changed: Channel<()>) {
-    desk.watch_store("window", move || {
+fn watch_store(window: WebviewWindow, desk: Managed, changed: Channel<()>) {
+    desk.watch_store(window.label(), move || {
         let _ = changed.send(());
     });
 }
@@ -201,23 +356,13 @@ fn reload_plugin(desk: Managed, plugin: PluginId) -> Reported<()> {
 }
 
 #[tauri::command(async)]
-fn watch(desk: Managed, changed: Channel<()>) {
-    desk.watch("window", move |by| {
-        // The window already knows what it did. Sending fails only while it closes.
-        if by != Some(&WINDOW) {
-            let _ = changed.send(());
-        }
-    });
-}
-
-#[tauri::command(async)]
 fn remote(remote: Connected) -> RemoteView {
     remote.view()
 }
 
 #[tauri::command(async)]
-fn watch_remote(remote: Connected, changed: Channel<()>) {
-    remote.watch(move || {
+fn watch_remote(window: WebviewWindow, remote: Connected, changed: Channel<()>) {
+    remote.watch(window.label(), move || {
         let _ = changed.send(());
     });
 }
@@ -228,8 +373,8 @@ fn set_relay(remote: Connected, relay: Option<String>) -> Reported<()> {
 }
 
 #[tauri::command(async)]
-fn offer_pairing(remote: Connected) -> Reported<()> {
-    remote.offer()
+fn offer_pairing(remote: Connected, grant: Grant) -> Reported<()> {
+    remote.offer(grant)
 }
 
 #[tauri::command(async)]
@@ -243,13 +388,54 @@ fn revoke_device(remote: Connected, id: String) -> Reported<()> {
 }
 
 #[tauri::command(async)]
+fn set_grant(remote: Connected, id: String, grant: Grant) -> Reported<()> {
+    remote.set_grant(&id, &grant)
+}
+
+#[tauri::command(async)]
+fn joined_hosts(hosts: Hosts) -> Reported<Vec<JoinedName>> {
+    hosts.names()
+}
+
+/// Remembers the Host and opens its window, which pairs with it.
+#[tauri::command(async)]
+fn join_host(app: AppHandle, hosts: Hosts, host: JoinedHost) -> Reported<()> {
+    let (label, name) = (windows::joined_label(&host.id)?, host.name.clone());
+    hosts.save(host)?;
+    // An open window still uses the keys from before.
+    windows::reload(&app, &label)?;
+    windows::open(&app, &label, &name)
+}
+
+/// Saves what the window of a joined Host has learned about it.
+#[tauri::command(async)]
+fn update_joined(window: WebviewWindow, hosts: Hosts, host: JoinedHost) -> Reported<()> {
+    if windows::joined_label(&host.id)? != window.label() {
+        return Err("another window belongs to that Host".to_owned());
+    }
+    hosts.update(host)
+}
+
+#[tauri::command(async)]
+fn open_joined(app: AppHandle, hosts: Hosts, id: String) -> Reported<()> {
+    let host = hosts.find(&id)?;
+    windows::open(&app, &windows::joined_label(&id)?, &host.name)
+}
+
+#[tauri::command(async)]
+fn forget_joined(app: AppHandle, hosts: Hosts, id: String) -> Reported<()> {
+    hosts.forget(&id)?;
+    windows::close(&app, &windows::joined_label(&id)?)
+}
+
+#[tauri::command(async)]
 fn account(account: SignedIn) -> AccountView {
     account.view()
 }
 
 #[tauri::command(async)]
-fn watch_account(account: SignedIn, changed: Channel<()>) {
-    account.watch("window", move || {
+fn watch_account(window: WebviewWindow, account: SignedIn, changed: Channel<()>) {
+    account.watch(window.label(), move || {
         let _ = changed.send(());
     });
 }
@@ -324,12 +510,29 @@ fn main() -> tauri::Result<()> {
             let account = Account::open(&dir, &cloud, Box::new(browser::open))?;
             let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
             app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
+            app.manage(Joined::new(&dir));
+            app.manage(Windows::default());
             app.manage(account);
             app.manage(desk);
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed) {
+                window.state::<Windows>().leave(window.label());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            subject,
+            projects,
+            watch_projects,
+            create_project,
+            register_project,
+            unregister_project,
+            open_project,
+            create_script,
             open_script,
+            people,
+            select_row,
             window,
             search,
             insert_row,
@@ -354,13 +557,18 @@ fn main() -> tauri::Result<()> {
             revoke_plugin,
             set_origin,
             reload_plugin,
-            watch,
             remote,
             watch_remote,
             set_relay,
             offer_pairing,
             cancel_pairing,
             revoke_device,
+            set_grant,
+            joined_hosts,
+            join_host,
+            update_joined,
+            open_joined,
+            forget_joined,
             account,
             watch_account,
             start_email,

@@ -1,21 +1,32 @@
-import { scoped, useSelected, useValue, type Plugin, type PluginPanel } from "@viiiv/client";
+import {
+  scoped,
+  useSelected,
+  useValue,
+  type Plugin,
+  type PluginPanel,
+  type Workspace,
+} from "@viiiv/client";
 import { buildTree } from "@viiiv/ui-tree";
 import { useMemo, useState } from "react";
 
-import { manager } from "./ipc";
+import { useHost } from "./host";
 import { play } from "./player";
-import type { Session } from "./session";
-import { Approval, useStore } from "./StoreView";
+import { Approval } from "./StoreView";
 import { TreeView } from "./TreeView";
 
-export function PanelView({ session }: { session: Session }) {
-  const panel = useValue(session.panel);
-  const selected = useSelected(session.selection);
-  const plugins = useStore()?.plugins ?? [];
+export function PanelView({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+  const panel = useValue(workspace.panel);
+  const selected = useSelected(workspace.selection);
+  const plugins = useValue(useHost().store)?.plugins ?? [];
   if (!panel) return null;
   const { row } = panel;
   return (
-    <div aria-label="選択中の行" className="panel" inert={row.id !== selected} role="group">
+    <div
+      aria-label="選択中の行"
+      className="panel"
+      inert={!isOnline || row.id !== selected}
+      role="group"
+    >
       <p>
         {row.id}: {row.text}
       </p>
@@ -24,8 +35,8 @@ export function PanelView({ session }: { session: Session }) {
           key={`${row.id}:${shown.plugin}`}
           plugin={plugins.find(({ id }) => id === shown.plugin)}
           row={row.id}
-          session={session}
           shown={shown}
+          workspace={workspace}
         />
       ))}
     </div>
@@ -36,13 +47,15 @@ function OnePlugin({
   row,
   shown,
   plugin,
-  session,
+  workspace,
 }: {
   row: number;
   shown: PluginPanel;
   plugin: Plugin | undefined;
-  session: Session;
+  workspace: Workspace;
 }) {
+  const { store, manager } = useHost();
+  const isManager = useValue(store) !== null;
   const { plugin: id, tree: nodes, error, isBusy, isStopped } = shown;
   const [playError, setPlayError] = useState("");
   const tree = useMemo(() => nodes && buildTree(scoped(row, id, nodes)), [row, id, nodes]);
@@ -57,18 +70,20 @@ function OnePlugin({
       {plugin && <Approval plugin={plugin} />}
       {tree && (
         <TreeView
-          act={(action) => session.act(row, id, action)}
+          act={(action) => workspace.act(row, id, action)}
           play={(artifact) => {
             setPlayError("");
-            play(id, artifact).catch((reason) => setPlayError(String(reason)));
+            play(() => workspace.artifact(id, artifact), artifact).catch((reason) =>
+              setPlayError(String(reason)),
+            );
           }}
-          slots={session.slots}
+          slots={workspace.slots}
           tree={tree}
         />
       )}
       {message && <p role="alert">{message}</p>}
-      {isStopped && (
-        <button onClick={() => void manager.reload(id)} type="button">
+      {isStopped && isManager && (
+        <button onClick={() => void manager.reload(id).catch(() => {})} type="button">
           Plugin を読み込み直す
         </button>
       )}

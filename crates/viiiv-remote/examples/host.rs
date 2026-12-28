@@ -11,17 +11,27 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use viiiv_core::{ClientId, Durability, Edit, Kind, NewRow, RowId, Script, Ver};
-use viiiv_host::{Account, Desk, OFFICIAL_CLOUD, default_script};
+use viiiv_host::{Account, Desk, OFFICIAL_CLOUD, Place, Role, ScriptKey, default_script};
 use viiiv_plugin_host::{Origin, PluginId};
-use viiiv_remote::{OFFICIAL_RELAY, Remote};
+use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote};
 
 const HELP: &str = "\
-offer                 make a pairing code
+offer [grant]         make a pairing code. The grant is JSON, and everything if it is missing
+grant <at> <grant>    change what a device may do, which is named by its place in the list
 view                  show the link and the devices
 revoke                end every pairing
 relay [url]           change the relay, or turn the link off
-open [dir]            open another script
+projects              show the projects and their scripts
+project <name>        make a project
+register <dir>        add a folder as a project
+unregister <project>  take the folder off the list
+script <project> <name>  make a script
+open <project> <script>  work on another script
+scripts               show the scripts that are in memory
+people                show who else has the script open
+select <row>          select a row as the desktop does
 rows <start> <count>  show rows
+insert <text>         add a row as the desktop does
 text <row> <text>     change a row as the desktop does
 store                 show the plugins and the offers
 voicevox [origin]     install and approve the VOICEVOX plugin
@@ -55,7 +65,7 @@ fn main() -> Result<()> {
         desk = desk.with_catalog(catalog);
     }
     let desk = Arc::new(desk);
-    desk.open(&desktop(), "")?;
+    let mut place = sit(&desk, &ScriptKey::default())?;
     let named = |name, official: &str| std::env::var(name).unwrap_or(official.to_owned());
     let cloud = named("VIIIV_API_URL", OFFICIAL_CLOUD);
     let no_browser = |_: &str| Err(ErrorKind::Unsupported.into());
@@ -64,11 +74,15 @@ fn main() -> Result<()> {
     let remote = Remote::start(desk.clone(), account.clone(), &official, dir)?;
     remote.set_relay(Some(relay.clone()))?;
     for line in stdin().lines() {
-        let answer = run(&desk, &account, &remote, line?.trim());
+        let answer = run(&desk, &mut place, &account, &remote, line?.trim());
         let answer = answer.unwrap_or_else(|error| json!({ "error": error.to_string() }));
         writeln!(stdout(), "{answer}")?;
     }
     Ok(())
+}
+
+fn sit(desk: &Arc<Desk>, key: &ScriptKey) -> Result<Place> {
+    Ok(desk.seat(key)?.join("desktop", "PC", Role::Owner, |_| ()))
 }
 
 /// Makes all rows with one commit, unless the script is already there.
@@ -88,10 +102,28 @@ fn fill(dir: &Path, rows: usize) -> Result<()> {
     Ok(())
 }
 
-fn run(desk: &Desk, account: &Account, remote: &Remote, line: &str) -> Result<Value> {
+fn grant(json: &str) -> Result<Grant> {
+    let everything = r#"{ "role": "owner", "scope": { "type": "allProjects" } }"#;
+    let json = if json.is_empty() { everything } else { json };
+    Ok(serde_json::from_str(json)?)
+}
+
+fn run(
+    desk: &Arc<Desk>,
+    place: &mut Place,
+    account: &Account,
+    remote: &Remote,
+    line: &str,
+) -> Result<Value> {
     let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
     match command {
-        "offer" => remote.offer()?,
+        "offer" => remote.offer(grant(rest)?)?,
+        "grant" => {
+            let (at, json) = rest.split_once(' ').ok_or(HELP)?;
+            let devices = remote.view().devices;
+            let device = devices.get(at.parse::<usize>()?).ok_or(HELP)?;
+            remote.set_grant(&device.id, &grant(json)?)?;
+        }
         "view" => {}
         "revoke" => {
             for device in remote.view().devices {
@@ -99,17 +131,37 @@ fn run(desk: &Desk, account: &Account, remote: &Remote, line: &str) -> Result<Va
             }
         }
         "relay" => remote.set_relay((!rest.is_empty()).then(|| rest.to_owned()))?,
-        "open" => desk.open(&desktop(), rest)?,
+        "projects" => return Ok(serde_json::to_value(desk.projects()?)?),
+        "project" => return Ok(serde_json::to_value(desk.create_project(rest)?)?),
+        "register" => return Ok(serde_json::to_value(desk.register_project(rest)?)?),
+        "unregister" => desk.unregister_project(&rest.to_owned().try_into()?)?,
+        "script" | "open" => {
+            let (project, script) = rest.split_once(' ').ok_or(HELP)?;
+            let project = project.to_owned().try_into()?;
+            let script = script.to_owned().try_into()?;
+            if command == "script" {
+                let key = desk.create_script(project, script)?;
+                return Ok(serde_json::to_value(key)?);
+            }
+            *place = sit(desk, &ScriptKey { project, script })?;
+        }
+        "scripts" => return Ok(serde_json::to_value(desk.open_scripts())?),
+        "people" => return Ok(serde_json::to_value(place.others())?),
+        "select" => place.select(Some(RowId(rest.parse()?))),
+        "insert" => place.seat().edit(&desktop(), |session| {
+            let added = session.insert(&desktop(), None, Kind::Line, rest);
+            added.map(|_| ())
+        })?,
         "rows" => {
             let (start, count) = rest.split_once(' ').ok_or(HELP)?;
             let (start, count) = (start.parse()?, count.parse()?);
-            let window = desk.with(|session| session.window(start, count))?;
+            let window = place.seat().with(|session| session.window(start, count))?;
             return Ok(serde_json::to_value(window)?);
         }
         "text" => {
             let (row, text) = rest.split_once(' ').ok_or(HELP)?;
             let row = RowId(row.parse()?);
-            desk.edit(&desktop(), |session| {
+            place.seat().edit(&desktop(), |session| {
                 session.set_text(&desktop(), row, text, Ver::MAX)
             })?;
         }

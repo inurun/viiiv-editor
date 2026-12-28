@@ -4,12 +4,13 @@ import {
   useRow,
   useSlot,
   useView,
+  type People,
   type Row,
   type RowSource,
   type Selection,
   type View,
+  type Workspace,
 } from "@viiiv/client";
-import type { Workspace } from "@viiiv/remote";
 import { rangeAround, visibleRange, type Slots } from "@viiiv/ui-tree";
 import { memo } from "react";
 import {
@@ -36,7 +37,7 @@ export function RowList({
   workspace: Workspace;
   select: (id: number) => void;
 }) {
-  const { rows, slots, selection } = workspace;
+  const { rows, slots, selection, people } = workspace;
   const view = useView(rows);
 
   function follow({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) {
@@ -61,7 +62,14 @@ export function RowList({
             <Text>…</Text>
           </Box>
         ) : (
-          <Line id={id} rows={rows} select={select} selection={selection} slots={slots} />
+          <Line
+            id={id}
+            people={people}
+            rows={rows}
+            select={select}
+            selection={selection}
+            slots={slots}
+          />
         )
       }
       scrollEventThrottle={50}
@@ -75,15 +83,18 @@ const Line = memo(function Line({
   rows,
   slots,
   selection,
+  people,
   select,
 }: {
   id: number;
   rows: RowSource<Row>;
   slots: Slots;
   selection: Selection;
+  people: People;
   select: (id: number) => void;
 }) {
   const row = useRow(rows, id);
+  const others = useRow(people, id);
   const slot = useSlot(slots, textSlot(id));
   const isSelected = useIsSelected(selection, id);
   return (
@@ -98,17 +109,31 @@ const Line = memo(function Line({
         style={[
           row?.kind === "section" && styles.section,
           slot?.state === "rejected" && styles.rejected,
+          styles.text,
         ]}
       >
         {id} {(slot?.value as string | undefined) ?? row?.text}
       </Text>
+      {others?.map((person) => (
+        <Text key={person.id} numberOfLines={1} style={styles.person}>
+          {person.name}
+        </Text>
+      ))}
     </Pressable>
   );
 });
 
 const styles = StyleSheet.create({
   list: { flex: 1 },
-  row: { height: ROW_HEIGHT, justifyContent: "center", paddingHorizontal: 8 },
+  row: {
+    height: ROW_HEIGHT,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 8,
+  },
+  text: { flex: 1 },
+  person: { maxWidth: 120, paddingHorizontal: 6, fontSize: 12, backgroundColor: "#ffe0b0" },
   selected: { backgroundColor: "#dde8f4" },
   section: { fontWeight: "bold" },
   rejected: { color: "crimson" },

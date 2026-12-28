@@ -1,3 +1,5 @@
+import type { ScriptKey } from "@viiiv/client";
+
 const HEADER_BYTES = 8;
 // Enough to fill a slow connection without holding up edits.
 const PARALLEL_PARTS = 4;
@@ -10,11 +12,11 @@ export function createArtifacts(send: (message: unknown) => void) {
   const waiting = new Map<number, Waiting>();
   let lastId = 0;
 
-  const part = (plugin: string, path: string, offset: number) =>
+  const part = (at: ScriptKey, plugin: string, path: string, offset: number) =>
     new Promise<Part>((resolve, reject) => {
       const id = ++lastId;
       waiting.set(id, { resolve, reject });
-      send({ type: "artifact", id, plugin, path, offset });
+      send({ type: "artifact", id, at, plugin, path, offset });
     });
 
   function take(id: number) {
@@ -24,8 +26,8 @@ export function createArtifacts(send: (message: unknown) => void) {
   }
 
   return {
-    async load(plugin: string, path: string) {
-      const first = await part(plugin, path, 0);
+    async load(at: ScriptKey, plugin: string, path: string) {
+      const first = await part(at, plugin, path, 0);
       const size = first.bytes.length;
       const whole = new Uint8Array(first.total);
       whole.set(first.bytes);
@@ -36,7 +38,7 @@ export function createArtifacts(send: (message: unknown) => void) {
           next += size;
           // Each lane asks again only after its last part has arrived.
           // oxlint-disable-next-line no-await-in-loop
-          const { total, bytes } = await part(plugin, path, offset);
+          const { total, bytes } = await part(at, plugin, path, offset);
           if (total !== whole.length || bytes.length !== Math.min(size, total - offset)) {
             throw new Error("the artifact changed meanwhile");
           }

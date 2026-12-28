@@ -3,7 +3,7 @@ import { connectHost, type Pairing, type RemoteHost } from "@viiiv/remote";
 import { getRandomBytes } from "expo-crypto";
 import { AppState, Platform } from "react-native";
 
-import { forgetPairing, loadPairing, savePairing } from "./pairing";
+import { forgetPairing, loadLast, loadPairing, saveLast, savePairing } from "./pairing";
 import { tracer } from "./trace";
 
 function deviceName() {
@@ -17,6 +17,8 @@ const connect = (pairing: Pairing) =>
     name: deviceName(),
     random: getRandomBytes,
     onPaired: savePairing,
+    last: loadLast(),
+    onOpened: saveLast,
     ...(tracer && {
       wrapSlots: tracer.slots,
       measure: (action, run) => tracer!.measure(`host.${action}`, run),
@@ -31,6 +33,7 @@ export const connection = createValue<RemoteHost | null>(saved && connect(saved)
 export function pair(pairing: Pairing) {
   // Kept before the Host confirms it, because the Host may do so just before the app ends.
   savePairing(pairing);
+  saveLast(null);
   connection.get()?.stop();
   connection.set(connect(pairing));
 }

@@ -1,13 +1,11 @@
 import { createPlayer } from "@viiiv/client";
 
-import { ipc } from "./ipc";
-
 let stop = () => {};
 
-function start(sound: ArrayBuffer, artifact: string) {
+function start(sound: Uint8Array, artifact: string) {
   stop();
   const type = `audio/${artifact.split(".").at(-1)}`;
-  const url = URL.createObjectURL(new Blob([sound], { type }));
+  const url = URL.createObjectURL(new Blob([sound as Uint8Array<ArrayBuffer>], { type }));
   const audio = new Audio(url);
   stop = () => {
     audio.pause();
@@ -18,7 +16,4 @@ function start(sound: ArrayBuffer, artifact: string) {
   return audio.play();
 }
 
-const playLatest = createPlayer(start);
-
-export const play = (plugin: string, artifact: string) =>
-  playLatest(() => ipc.artifact(plugin, artifact), artifact);
+export const play = createPlayer(start);

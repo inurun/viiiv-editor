@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, NewRow, RowId, Ver};
-use viiiv_host::{AccountView, Panel, RowView, Store};
+use viiiv_host::{
+    AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Store,
+};
 use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, WasmHash};
 
 /// The first message, which also proves that the device is not a copy of an earlier one.
@@ -18,8 +20,9 @@ pub(crate) struct Hello {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum FromDevice {
-    /// What the device shows from now on. It is answered with `ToDevice::Rows`.
+    /// What the device shows from now on. It is answered with `ToDevice::Rows` or `ToDevice::Closed`.
     Show {
+        at: ScriptKey,
         start: usize,
         count: usize,
         row: Option<RowId>,
@@ -27,9 +30,21 @@ pub(crate) enum FromDevice {
     Request(Request),
     Artifact {
         id: u32,
+        at: ScriptKey,
         plugin: PluginId,
+        /// One that a panel of this script has named to this device.
         path: String,
         offset: u64,
+    },
+    /// Both are answered with `ToDevice::Created`. Neither takes a path.
+    CreateScript {
+        id: u32,
+        project: ProjectId,
+        script: ScriptId,
+    },
+    CreateProject {
+        id: u32,
+        name: String,
     },
     /// Asks for the store and the account now and after every change.
     /// It is answered with `ToDevice::Store` and `ToDevice::Account`.
@@ -99,7 +114,7 @@ pub(crate) enum Manage {
 #[derive(Deserialize)]
 pub(crate) struct Request {
     /// The script that the person saw. Row ids mean something else in another one.
-    pub(crate) script: String,
+    pub(crate) at: ScriptKey,
     /// One lifetime of the counter behind `seq`.
     pub(crate) client: String,
     pub(crate) seq: u64,
@@ -184,9 +199,26 @@ impl From<Action> for Work {
     rename_all_fields = "camelCase"
 )]
 pub(crate) enum ToDevice<'a> {
+    /// All that the device may see and do. It comes first on every connection and after every change.
+    Access {
+        role: Role,
+        can_create_projects: bool,
+        projects: Vec<Shared>,
+    },
+    /// Everybody else at the script.
+    People {
+        at: &'a ScriptKey,
+        people: &'a [Person],
+    },
+    /// The device shows no script from now on.
+    Closed {
+        at: &'a ScriptKey,
+        shows: u64,
+        reason: String,
+    },
     /// `rows` holds only what the device does not have yet. The selected row comes even from outside `ids`.
     Rows {
-        script: Option<&'a str>,
+        at: &'a ScriptKey,
         /// How many `FromDevice::Show` this covers.
         shows: u64,
         ver: Ver,
@@ -197,7 +229,7 @@ pub(crate) enum ToDevice<'a> {
         rows: Vec<&'a RowView>,
     },
     Panel {
-        script: &'a str,
+        at: &'a ScriptKey,
         row: RowId,
         panel: Option<Panel>,
     },
@@ -211,6 +243,11 @@ pub(crate) enum ToDevice<'a> {
         id: u32,
         error: String,
     },
+    Created {
+        id: u32,
+        at: Option<ScriptKey>,
+        error: Option<String>,
+    },
     Store {
         store: Store,
     },
@@ -222,6 +259,16 @@ pub(crate) enum ToDevice<'a> {
         id: u32,
         error: Option<String>,
     },
+}
+
+/// A project with those of its scripts that the device may open.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Shared {
+    pub(crate) id: ProjectId,
+    pub(crate) name: String,
+    pub(crate) can_create_scripts: bool,
+    pub(crate) scripts: Vec<ScriptId>,
 }
 
 /// Goes ahead of the bytes of an artifact.

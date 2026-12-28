@@ -1,3 +1,4 @@
+import type { ScriptKey } from "@viiiv/client";
 import type { Pairing } from "@viiiv/remote";
 import {
   deleteItemAsync,
@@ -7,13 +8,21 @@ import {
 } from "expo-secure-store";
 
 const KEY = "pairing";
+const LAST = "script";
 
-export function loadPairing() {
-  const saved = getItem(KEY);
-  return saved === null ? null : (JSON.parse(saved) as Pairing);
+function load<T>(key: string) {
+  const saved = getItem(key);
+  return saved === null ? null : (JSON.parse(saved) as T);
 }
 
-export const savePairing = (pairing: Pairing) =>
-  setItem(KEY, JSON.stringify(pairing), { keychainAccessible: WHEN_UNLOCKED_THIS_DEVICE_ONLY });
+const save = (key: string, value: unknown) =>
+  setItem(key, JSON.stringify(value), { keychainAccessible: WHEN_UNLOCKED_THIS_DEVICE_ONLY });
 
-export const forgetPairing = () => deleteItemAsync(KEY);
+export const loadPairing = () => load<Pairing>(KEY);
+export const savePairing = (pairing: Pairing) => save(KEY, pairing);
+
+// The Script that this device had open.
+export const loadLast = () => load<ScriptKey>(LAST);
+export const saveLast = (at: ScriptKey | null) => save(LAST, at);
+
+export const forgetPairing = () => Promise.all([deleteItemAsync(KEY), deleteItemAsync(LAST)]);

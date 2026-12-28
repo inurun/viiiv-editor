@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 
 import { startRelay } from "../relay.ts";
-import { startCatalog, startEngine, startHost, until, type Host } from "./host.ts";
+import { startCatalog, startEngine, startHost, until, type Grant, type Host } from "./host.ts";
 import { createWire, startPhone, type Wire } from "./phone.ts";
 
 const ROUND_TRIP_MS = 200;
@@ -19,14 +19,17 @@ type Phone = ReturnType<typeof startPhone>;
 
 async function withHost(
   rows: number,
-  run: (host: Host, start: (wire?: Wire) => Promise<Phone>) => Promise<void>,
+  run: (
+    host: Host,
+    start: (wire?: Wire, grant?: Grant, name?: string) => Promise<Phone>,
+  ) => Promise<void>,
   catalog?: string,
 ) {
   const host = await startHost(relay.url, rows, catalog ? { VIIIV_CATALOG_URL: catalog } : {});
   const phones: Phone[] = [];
   try {
-    await run(host, async (wire) => {
-      const phone = startPhone(await host.offer(), wire);
+    await run(host, async (wire, grant, name) => {
+      const phone = startPhone(await host.offer(grant), wire, name);
       phones.push(phone);
       await phone.ready();
       return phone;
@@ -52,6 +55,18 @@ const fails = (action: Promise<void>, reason: RegExp) =>
     () => assert.fail("done"),
     (error) => assert.match(error, reason),
   );
+
+const DEFAULT = { projectId: "default", scriptId: "default" };
+
+// Another project with a script of its own, which has one row.
+async function addProject(host: Host) {
+  const projectId = await host.run<string>("project shared");
+  await host.run(`script ${projectId} 第2話`);
+  const at = { projectId, scriptId: "第2話" };
+  await host.run(`open ${projectId} 第2話`);
+  await host.run("insert only here");
+  return at;
+}
 
 describe("one Host", { concurrency: false }, () => {
   test("a phone edits, undoes and redoes, and the Relay reads nothing", () =>
@@ -257,6 +272,117 @@ describe("one Host", { concurrency: false }, () => {
       catalog.close();
     }
   });
+
+  test("two devices work apart, and together on one Script with its sound", async () => {
+    const engine = await startEngine();
+    try {
+      await withHost(3, async (host, start) => {
+        await host.run(`voicevox ${engine.origin}`);
+        const other = await addProject(host);
+        const owner = await start(createWire(), undefined, "owner");
+        const scope = { type: "projects" as const, ids: ["default", other.projectId] };
+        const guest = await start(createWire(), { role: "guest", scope }, "guest");
+        assert.deepEqual(owner.workspace().at, DEFAULT);
+        assert.deepEqual(
+          guest.host.access.get()!.projects.map(({ name, scripts }) => [name, scripts]),
+          [
+            ["既定の Project", ["default"]],
+            ["shared", ["default", "第2話"]],
+          ],
+        );
+
+        await guest.go(other);
+        assert.equal(guest.text(1), "only here");
+        const edits = [owner.edit(1, "by the owner"), guest.edit(1, "by the guest")];
+        assert.deepEqual(await Promise.all(edits), [undefined, undefined]);
+        assert.equal(owner.text(1), "by the owner");
+        assert.equal(guest.text(1), "by the guest");
+        assert.deepEqual(owner.workspace().people.all(), []);
+
+        await guest.go(DEFAULT);
+        assert.equal(guest.text(1), "by the owner");
+        guest.workspace().select(1);
+        const seen = () =>
+          owner
+            .workspace()
+            .people.get(1)
+            ?.map(({ name, role }) => [name, role]);
+        await until(() => seen() !== undefined);
+        assert.deepEqual(seen(), [["guest", "guest"]]);
+        owner.workspace().select(1);
+        await until(() => guest.workspace().people.get(1)?.[0]?.name === "owner");
+        assert.equal(await guest.edit(2, "together"), undefined);
+        await until(() => owner.text(2) === "together");
+
+        await until(() => owner.node(VOICEVOX, "button") !== undefined);
+        owner.workspace().act(1, VOICEVOX, "speakers");
+        // What the plugin found out for one of them is there for the other.
+        await until(() => guest.node(VOICEVOX, "select") !== undefined);
+        const key = `plugin:1:${VOICEVOX}:style`;
+        guest.workspace().slots.input(key, "7");
+        await guest.workspace().slots.commit(key);
+        await until(() => owner.node(VOICEVOX, "audio") !== undefined);
+        guest.workspace().act(1, VOICEVOX, "synthesize");
+        const sound = (phone: Phone) => {
+          const audio = phone.node(VOICEVOX, "audio");
+          return audio?.kind === "audio" && audio.isReady ? audio.artifact : undefined;
+        };
+        await until(() => sound(owner) !== undefined && sound(guest) !== undefined);
+        assert.equal(sound(owner), sound(guest));
+        const heard = [owner, guest].map((phone) =>
+          phone.workspace().artifact(VOICEVOX, sound(phone)!),
+        );
+        for (const bytes of await Promise.all(heard)) {
+          assert.ok(Buffer.from(bytes).equals(engine.sound));
+        }
+
+        guest.host.stop();
+        await until(() => owner.workspace().people.all().length === 0);
+      });
+    } finally {
+      engine.close();
+    }
+  });
+
+  test("a guest gets only what is shared, until that ends", () =>
+    withHost(2, async (host, start) => {
+      const other = await addProject(host);
+      const grant: Grant = { role: "guest", scope: { type: "scripts", ids: [other] } };
+      const guest = await start(undefined, grant);
+      const { access, notice, workspace, manager, store } = guest.host;
+      assert.deepEqual(guest.workspace().at, other);
+      assert.deepEqual(access.get(), {
+        role: "guest",
+        canCreateProjects: false,
+        projects: [
+          { id: other.projectId, name: "shared", canCreateScripts: false, scripts: ["第2話"] },
+        ],
+      });
+      await fails(manager.enable("viiiv.plain-speaker", false), /not allowed/);
+      await fails(guest.host.createScript(other.projectId, "new"), /not allowed/);
+      await fails(guest.host.createProject("new"), /not allowed/);
+      assert.equal(store.get(), null);
+      guest.host.open(DEFAULT);
+      await until(() => workspace.get() === null);
+      assert.match(notice.get(), /default/);
+
+      await guest.go(other);
+      const wider: Grant = { role: "owner", scope: { type: "projects", ids: [other.projectId] } };
+      await host.run(`grant 0 ${JSON.stringify(wider)}`);
+      await until(() => store.get() !== null);
+      await guest.host.createScript(other.projectId, "第3話");
+      assert.equal(guest.workspace().at.scriptId, "第3話");
+      await guest.host.createProject("made far away");
+      const made = guest.workspace().at.projectId;
+      await until(() => access.get()!.projects.some(({ id }) => id === made));
+
+      await host.run(`grant 0 ${JSON.stringify(grant)}`);
+      await until(() => workspace.get() === null && store.get() === null);
+      assert.equal(guest.host.state.get(), "online");
+      await guest.go(other);
+      await host.run("revoke");
+      await refused(guest);
+    }));
 
   test("a changed or repeated frame ends the connection and changes nothing", () =>
     withHost(2, async (host, start) => {

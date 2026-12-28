@@ -2,7 +2,7 @@ import type { Panel } from "@viiiv/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { build } from "vite";
 
-import { ipc, manager } from "../src/ipc";
+import { ipc, manager, scriptIpc, type News, type ScriptIpc } from "../src/ipc";
 
 const tauri = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri, Channel: vi.fn() }));
@@ -12,27 +12,34 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const texts = async () => (await ipc.window(0, 10)).rows.map((row) => row.text);
+async function newScript(name: string) {
+  await ipc.createScript(name);
+  return scriptIpc(name);
+}
 
 test("the development Host edits, searches, undoes and redoes outside Tauri", async () => {
-  await ipc.openScript("test");
-  const first = await ipc.insertRow(null, "line", "a");
-  const last = await ipc.insertRow(null, "line", "c");
-  await ipc.insertRow(first, "line", "b");
-  const writer = ipc.writer();
-  await writer.setText(last, "d", 0);
-  await writer.act(last, "viiiv.plain-speaker", "話者 A", 0);
+  const script = await newScript("test");
+  const texts = async () => (await script.window(0, 10)).rows.map((row) => row.text);
+  const speaker = async (row: number) => {
+    const node = nodeOf(await script.panel(row), "viiiv.plain-speaker", "text");
+    return node?.kind === "text" ? node.text : undefined;
+  };
+  const first = await script.insertRow(null, "line", "a");
+  const last = await script.insertRow(null, "line", "c");
+  await script.insertRow(first, "line", "b");
+  await script.setText(last, "d", 0);
+  await script.act(last, "viiiv.plain-speaker", "話者 A", 0);
   expect(await speaker(last)).toBe("話者 A");
-  await writer.act(last, "viiiv.plain-speaker", "clear", 0);
-  await ipc.deleteRow(first, 0);
-  await ipc.flush();
+  await script.act(last, "viiiv.plain-speaker", "clear", 0);
+  await script.deleteRow(first, 0);
+  await script.flush();
   expect(await texts()).toEqual(["b", "d"]);
-  expect(await ipc.search("d")).toEqual([{ index: 1, id: last, text: "d" }]);
-  await expect(ipc.deleteRow(first, 0)).rejects.toBe(`row ${first} does not exist`);
+  expect(await script.search("d")).toEqual([{ index: 1, id: last, text: "d" }]);
+  await expect(script.deleteRow(first, 0)).rejects.toBe(`row ${first} does not exist`);
 
-  for (let step = 0; step < 7; step++) await ipc.undo();
+  for (let step = 0; step < 7; step++) await script.undo();
   expect(await texts()).toEqual([]);
-  for (let step = 0; step < 7; step++) await ipc.redo();
+  for (let step = 0; step < 7; step++) await script.redo();
   expect(await texts()).toEqual(["b", "d"]);
   expect(await speaker(last)).toBe("話者なし");
   expect(tauri).not.toHaveBeenCalled();
@@ -41,22 +48,17 @@ test("the development Host edits, searches, undoes and redoes outside Tauri", as
 const nodeOf = (panel: Panel | null, plugin: string, kind: string) =>
   panel?.plugins.find((shown) => shown.plugin === plugin)?.tree?.find((node) => node.kind === kind);
 
-async function speaker(row: number) {
-  const node = nodeOf(await ipc.panel(row), "viiiv.plain-speaker", "text");
-  return node?.kind === "text" ? node.text : undefined;
-}
-
-const settle = async (run: () => Promise<void>) => {
-  const changed = new Promise<void>((resolve) => void ipc.watch(resolve));
+const settle = async (script: ScriptIpc, run: () => Promise<void>) => {
+  const changed = new Promise<News>((resolve) => void script.open(resolve));
   await run();
   await changed;
 };
 
 test("the development Host runs a voice plugin only while it is approved", async () => {
   const id = "viiiv.voicevox";
-  await ipc.openScript("voice");
-  const row = await ipc.insertRow(null, "line", "あい");
-  const { act, setSlot } = ipc.writer();
+  const script = await newScript("voice");
+  const row = await script.insertRow(null, "line", "あい");
+  const { act, setSlot } = script;
   const { offers } = await ipc.store();
   await manager.install(offers.find((offer) => offer.id === id)!);
   await expect(act(row, id, "speakers", 0)).rejects.toBe("capability not approved");
@@ -64,36 +66,52 @@ test("the development Host runs a voice plugin only while it is approved", async
   await manager.approve(id, pending);
   await expect(manager.setOrigin(id, "engine", "https://a")).rejects.toContain("http://");
 
-  await settle(() => act(row, id, "speakers", 0));
-  await settle(() => setSlot(row, id, "style", "1", 0));
+  await settle(script, () => act(row, id, "speakers", 0));
+  await settle(script, () => setSlot(row, id, "style", "1", 0));
   await setSlot(row, id, "pitch", [3, 6], 0);
-  expect(nodeOf(await ipc.panel(row), id, "canvas")).toMatchObject({ values: [3, 6] });
-  expect(nodeOf(await ipc.panel(row), id, "audio")).toMatchObject({ isReady: false });
-  await settle(() => act(row, id, "synthesize", 0));
-  const audio = nodeOf(await ipc.panel(row), id, "audio");
+  expect(nodeOf(await script.panel(row), id, "canvas")).toMatchObject({ values: [3, 6] });
+  expect(nodeOf(await script.panel(row), id, "audio")).toMatchObject({ isReady: false });
+  await settle(script, () => act(row, id, "synthesize", 0));
+  const audio = nodeOf(await script.panel(row), id, "audio");
   if (audio?.kind !== "audio") throw new Error("no audio");
   expect(audio.isReady).toBe(true);
-  expect((await ipc.artifact(id, audio.artifact)).byteLength).toBeGreaterThan(44);
+  expect((await script.artifact(id, audio.artifact)).byteLength).toBeGreaterThan(44);
   await manager.revoke(id);
   await expect(act(row, id, "speakers", 0)).rejects.toBe("capability not approved");
 });
 
-test("demo:N opens N rows and reopening keeps them but drops the history", async () => {
-  await ipc.openScript("demo:50000");
-  expect((await ipc.window(49_999, 100)).rows).toMatchObject([{ id: 50_000 }]);
-  await ipc.deleteRow(1, 0);
-  await ipc.openScript("");
-  await ipc.openScript("demo:50000");
-  await ipc.undo();
-  expect((await ipc.window(0, 0)).total).toBe(49_999);
-  await ipc.redo();
-  expect((await ipc.window(0, 0)).total).toBe(49_999);
+test("Scripts of the development Host are apart and stay", async () => {
+  const large = scriptIpc("demo-50000");
+  expect((await large.window(49_999, 100)).rows).toMatchObject([{ id: 50_000 }]);
+  await large.deleteRow(1, 0);
+  const sample = scriptIpc("default");
+  expect((await sample.window(0, 0)).total).toBe(4);
+  expect(await sample.people()).toHaveLength(1);
+  expect(await large.people()).toEqual([]);
+  await sample.undo();
+  expect((await large.window(0, 0)).total).toBe(49_999);
+  await large.undo();
+  expect((await large.window(0, 0)).total).toBe(50_000);
+  await expect(scriptIpc("../a").window(0, 1)).rejects.toBe("the Script does not exist");
+  await expect(ipc.createScript("../a")).rejects.toContain("folder");
+});
+
+const names = async () => (await ipc.projects()).map(({ name }) => name);
+
+test("a Project of the development Host can be made, registered and taken off", async () => {
+  const before = await names();
+  await ipc.createProject("New one");
+  const id = await ipc.registerProject("/somewhere/kept");
+  expect(await names()).toEqual([...before, "New one", "kept"]);
+  await expect(ipc.registerProject("kept")).rejects.toContain("full path");
+  await ipc.unregisterProject(id);
+  expect(await names()).toEqual([...before, "New one"]);
 });
 
 test("inside Tauri every command goes to the Host", async () => {
   vi.stubGlobal("__TAURI_INTERNALS__", {});
-  await ipc.undo();
-  expect(tauri).toHaveBeenCalledWith("undo", undefined);
+  await scriptIpc("a").undo();
+  expect(tauri).toHaveBeenCalledWith("undo", { script: "a" });
 });
 
 test("a production build leaves the development Host out", async () => {
@@ -109,5 +127,5 @@ test("a production build leaves the development Host out", async () => {
     .map((file) => ("code" in file ? file.code : ""))
     .join("");
   expect(code).toContain("open_script");
-  expect(code).not.toContain("no script is open");
+  expect(code).not.toContain("the Script does not exist");
 }, 30_000);

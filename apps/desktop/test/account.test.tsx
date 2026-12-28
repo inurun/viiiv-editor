@@ -30,7 +30,7 @@ beforeAll(async () => {
     createRoot(container).render(
       <QueryClientProvider client={client}>
         <AccountSettings />
-        <RemoteSettings />
+        <RemoteSettings projects={[]} />
       </QueryClientProvider>,
     ),
   );
