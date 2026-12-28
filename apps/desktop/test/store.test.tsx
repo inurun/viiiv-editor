@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { COMMAND_WARNING } from "@viiiv/client";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
@@ -87,6 +88,11 @@ test("a third-party plugin is installed only after a warning", async () => {
   await press("ストア外から入れる", outside());
   await press("ストア外から入れる（実行）", outside());
   await shows("第三者・ストア外");
+  const asked = section("com.example.sideloaded");
+  expect(asked.textContent).toContain("外部プログラムを実行する：ffmpeg");
+  expect(asked.querySelector('[role="alert"]')!.textContent).toBe(COMMAND_WARNING);
+  await press("許可する", asked);
+  await vi.waitFor(() => expect(asked.textContent).not.toContain(COMMAND_WARNING));
 });
 
 const app = () => section("viiiv 本体");

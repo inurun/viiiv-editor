@@ -1,11 +1,13 @@
 import {
   APP_UPDATE_NOTE,
   byTier,
+  COMMAND_WARNING,
   describe,
   describeApp,
   describeCatalog,
   describeMove,
   REMOVAL_NOTE,
+  runsCommand,
   THIRD_PARTY_WARNING,
   TIERS,
   tierOf,
@@ -203,6 +205,11 @@ export function Approval({ plugin, manager }: { plugin: Plugin; manager: Manager
       {plugin.pending.map((capability) => (
         <Text key={JSON.stringify(capability)}>・{describe(capability, plugin.endpoints)}</Text>
       ))}
+      {runsCommand(plugin.pending) && (
+        <Text accessibilityRole="alert" style={styles.warning}>
+          {COMMAND_WARNING}
+        </Text>
+      )}
       <Button
         disabled={approve.isPending}
         onPress={() => approve.run(() => manager.approve(plugin.id, plugin.pending))}
@@ -298,4 +305,5 @@ const styles = StyleSheet.create({
   actions: { flexDirection: "row", flexWrap: "wrap" },
   approval: { gap: 4, padding: 8, borderWidth: 1, borderColor: "#c80" },
   input: { borderWidth: 1, borderColor: "#ccc", padding: 8 },
+  warning: { color: "crimson", fontWeight: "bold" },
 });

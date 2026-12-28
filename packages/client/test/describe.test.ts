@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { describe } from "../src/describe.ts";
+import { describe, runsCommand } from "../src/describe.ts";
 import { byTier, tierOf, type Capability, type Offer, type Tier } from "../src/store.ts";
 
-test("a command is shown with every argument and its folder", () => {
+test("a command is shown with every argument and stands out", () => {
   const command: Capability = {
     "run-command": {
       name: "encode",
@@ -15,8 +15,10 @@ test("a command is shown with every argument and its folder", () => {
   };
   assert.equal(
     describe(command, []),
-    'Project 内の Plugin 専用フォルダで実行する：ffmpeg "-i x" <フォルダ内のファイル> <"wav" か "mp3">',
+    '外部プログラムを実行する：ffmpeg "-i x" <Project 内の Plugin 専用フォルダのファイル> <"wav" か "mp3">',
   );
+  assert.equal(runsCommand([{ "read-ext": "pitch" }, command]), true);
+  assert.equal(runsCommand([{ "read-ext": "pitch" }]), false);
 });
 
 test("a server that a person changed is shown with the declared one", () => {

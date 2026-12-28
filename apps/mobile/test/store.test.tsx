@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import {
+  COMMAND_WARNING,
   createValue,
   REMOVAL_NOTE,
   THIRD_PARTY_WARNING,
+  type Capability,
   type Offer,
   type Plugin,
 } from "@viiiv/client";
@@ -37,10 +39,16 @@ const plugin = (id: string, changed: Partial<Plugin>): Plugin => ({
   ...changed,
 });
 
+const encodes: Capability = {
+  "run-command": { name: "encode", program: "ffmpeg", args: ["path"], folder: "artifacts" },
+};
 const plain = plugin("plain", { tier: "built-in" });
 const store = createValue<Store | null>({
   app: { version: "0.0.0", state: "available", release: { version: "0.1.0", notes: "" } },
-  plugins: [plain, plugin("asks", { pending: [{ "read-ext": "pitch" }], movedTo: "official" })],
+  plugins: [
+    plain,
+    plugin("asks", { pending: [{ "read-ext": "pitch" }, encodes], movedTo: "official" }),
+  ],
   offers: [offer("official", "official"), offer("third", "third-party")],
   catalog: { state: "unread" },
 });
@@ -95,8 +103,9 @@ test("the store asks for the catalog when a person opens it", async () => {
 });
 
 test("exactly the shown capabilities are approved", async () => {
+  expect(container.textContent).toContain(COMMAND_WARNING);
   await press("許可する");
-  expect(manager.approve).toHaveBeenCalledWith("asks", [{ "read-ext": "pitch" }]);
+  expect(manager.approve).toHaveBeenCalledWith("asks", [{ "read-ext": "pitch" }, encodes]);
 });
 
 test("only a plugin of a third party is installed after a warning", async () => {

@@ -59,7 +59,14 @@ fn a_plugin_that_cannot_be_trusted_is_not_installed() {
         inspect("describe-loop"),
         Err(Error::Failed(Failure::Timeout))
     ));
-    for flaw in ["claims-built-in", "official-id", "foreign-server", "shell"] {
+    for flaw in [
+        "claims-built-in",
+        "official-id",
+        "foreign-server",
+        "shell",
+        "interpreter",
+        "hidden-text",
+    ] {
         assert!(matches!(inspect(flaw), Err(Error::InvalidManifest(_))));
     }
 }

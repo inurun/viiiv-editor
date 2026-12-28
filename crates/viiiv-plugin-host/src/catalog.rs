@@ -9,6 +9,7 @@ use crate::cache::WasmHash;
 use crate::error::{Error, Result};
 use crate::manifest::{Manifest, PluginId, Tier};
 use crate::runtime::MAX_WASM_BYTES;
+use crate::text::is_shown;
 
 const FORMAT: u32 = 1;
 const MAX_CATALOG_BYTES: u64 = 1 << 20;
@@ -56,9 +57,6 @@ impl TryFrom<Unchecked> for Entry {
             sha256,
         } = entry;
         tier.check(&id)?;
-        let is_shown = |text: &str, max: usize| {
-            text.chars().count() <= max && !text.contains(|c: char| c.is_control())
-        };
         if name.is_empty()
             || !is_shown(&name, MAX_NAME_CHARS)
             || !is_shown(&description, MAX_DESCRIPTION_CHARS)
@@ -201,6 +199,9 @@ mod tests {
             ("version", json!("1")),
             ("name", json!("")),
             ("name", json!("a\u{1b}[31m")),
+            ("name", json!("Official\u{202e}")),
+            ("name", json!("\u{200b}")),
+            ("description", json!("a\u{2066}b")),
             ("description", json!("a".repeat(501))),
             ("url", json!("http://127.0.0.1:1/test.wasm")),
             ("url", json!("file:///test.wasm")),

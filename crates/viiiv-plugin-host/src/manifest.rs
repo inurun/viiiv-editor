@@ -9,6 +9,7 @@ use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
 use crate::folder::is_portable_name;
 use crate::http::{Endpoint, Origin, Route};
+use crate::text::is_shown;
 
 const OFFICIAL_PREFIX: &str = "viiiv.";
 
@@ -35,6 +36,63 @@ const SHELLS: [&str; 21] = [
     "xonsh",
     "zsh",
 ];
+
+/// They run whatever is in the file that they are given. Versions such as `python3.12` count as well.
+const INTERPRETERS: [&str; 45] = [
+    "awk",
+    "bun",
+    "cscript",
+    "deno",
+    "dotnet",
+    "elixir",
+    "erl",
+    "escript",
+    "gawk",
+    "groovy",
+    "guile",
+    "irb",
+    "java",
+    "javaw",
+    "jruby",
+    "jshell",
+    "julia",
+    "lua",
+    "luajit",
+    "mawk",
+    "mshta",
+    "nawk",
+    "node",
+    "nodejs",
+    "npx",
+    "osascript",
+    "perl",
+    "php",
+    "py",
+    "pypy",
+    "python",
+    "pythonw",
+    "pyw",
+    "racket",
+    "rscript",
+    "ruby",
+    "rubyw",
+    "rundll32",
+    "scala",
+    "tclsh",
+    "ts-node",
+    "tsx",
+    "uv",
+    "wish",
+    "wscript",
+];
+
+/// A person has to be able to read all that is approved.
+const MAX_CAPABILITIES: usize = 32;
+const MAX_ROUTES: usize = 32;
+const MAX_ARGUMENTS: usize = 64;
+const MAX_CHOICES: usize = 64;
+const MAX_ARGUMENT_CHARS: usize = 500;
+const MAX_NAME_BYTES: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -119,6 +177,43 @@ pub struct Command {
     pub program: String,
     pub args: Vec<Argument>,
     pub folder: Folder,
+}
+
+impl Command {
+    fn check(&self) -> Result<()> {
+        let Self {
+            name,
+            program,
+            args,
+            ..
+        } = self;
+        let invalid = |what: String| Err(Error::InvalidManifest(what));
+        if !is_bare_name(name) {
+            return invalid(format!("command name {name:?}"));
+        }
+        if !is_bare_name(program) || is_shell(program) {
+            return invalid(format!("program {program:?}"));
+        }
+        if args.len() > MAX_ARGUMENTS || !args.iter().all(Argument::is_readable) {
+            return invalid(format!("arguments of {name:?}"));
+        }
+        // The plugin could write the file first, so it would run code that nobody has approved.
+        if args.contains(&Argument::Path) && is_interpreter(program) {
+            return invalid(format!("{program:?} would run any file"));
+        }
+        Ok(())
+    }
+}
+
+impl Argument {
+    fn is_readable(&self) -> bool {
+        let is_shown = |text: &String| is_shown(text, MAX_ARGUMENT_CHARS);
+        match self {
+            Self::Literal(text) => is_shown(text),
+            Self::Choice(texts) => texts.len() <= MAX_CHOICES && texts.iter().all(is_shown),
+            Self::Path => true,
+        }
+    }
 }
 
 /// An approval covers exactly one declaration, so a plugin that changes it must be approved again.
@@ -208,13 +303,14 @@ impl TryFrom<Unchecked> for Manifest {
             capabilities,
         } = manifest;
         tier.check(&id)?;
+        if capabilities.len() > MAX_CAPABILITIES {
+            return Err(Error::InvalidManifest("too many capabilities".to_owned()));
+        }
         let mut names = HashSet::new();
-        for Command { name, program, .. } in capabilities.iter().filter_map(Capability::command) {
-            if !is_bare_name(name) || !names.insert(name) {
-                return Err(Error::InvalidManifest(format!("command name {name:?}")));
-            }
-            if !is_bare_name(program) || is_shell(program) {
-                return Err(Error::InvalidManifest(format!("program {program:?}")));
+        for command in capabilities.iter().filter_map(Capability::command) {
+            command.check()?;
+            if !names.insert(&command.name) {
+                return Err(Error::InvalidManifest(format!("{:?} twice", command.name)));
             }
         }
         let mut names = HashSet::new();
@@ -230,7 +326,7 @@ impl TryFrom<Unchecked> for Manifest {
             if !origin.is_loopback() {
                 return Err(Error::InvalidManifest(format!("origin {origin}")));
             }
-            if routes.is_empty() || !routes.iter().all(Route::is_valid) {
+            if !(1..=MAX_ROUTES).contains(&routes.len()) || !routes.iter().all(Route::is_valid) {
                 return Err(Error::InvalidManifest(format!("routes of {name:?}")));
             }
         }
@@ -307,18 +403,29 @@ fn namespace(name: String) -> Result<Namespace> {
 
 /// Windows ignores dots at the end, which would hide the extension from `is_shell`.
 fn is_bare_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+    name.len() <= MAX_NAME_BYTES
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && !name.ends_with('.')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
+fn stem(program: &str) -> String {
+    let program = program.to_ascii_lowercase();
+    program.strip_suffix(".exe").unwrap_or(&program).to_owned()
+}
+
 /// Windows runs `.bat` and `.cmd` files through a shell.
 fn is_shell(program: &str) -> bool {
-    let program = program.to_ascii_lowercase();
-    let name = program.strip_suffix(".exe").unwrap_or(&program);
-    SHELLS.contains(&name) || name.ends_with(".bat") || name.ends_with(".cmd")
+    let name = stem(program);
+    SHELLS.contains(&&*name) || name.ends_with(".bat") || name.ends_with(".cmd")
+}
+
+fn is_interpreter(program: &str) -> bool {
+    let name = stem(program);
+    let is_version = |c: char| c.is_ascii_digit() || "-_.".contains(c);
+    INTERPRETERS.contains(&name.trim_end_matches(is_version))
 }
 
 #[cfg(test)]
@@ -374,6 +481,74 @@ mod tests {
         ] {
             assert!(Manifest::try_from(declared(program)).is_err(), "{program}");
         }
+    }
+
+    fn declared_with(program: &str, args: Vec<api::Argument>) -> Result<Manifest> {
+        let mut manifest = declared(program);
+        if let api::Capability::RunCommand(command) = &mut manifest.capabilities[0] {
+            command.args = args;
+        }
+        Manifest::try_from(manifest)
+    }
+
+    #[test]
+    fn an_interpreter_never_gets_a_file_of_the_plugin() {
+        for program in [
+            "python",
+            "python3",
+            "python3.12",
+            "Python3.exe",
+            "pypy3",
+            "node",
+            "perl5.34",
+            "ruby",
+            "osascript",
+            "lua5.4",
+            "java",
+        ] {
+            let literal = || api::Argument::Literal("--version".into());
+            assert!(declared_with(program, vec![literal()]).is_ok(), "{program}");
+            let args = vec![literal(), api::Argument::Path];
+            assert!(declared_with(program, args).is_err(), "{program}");
+        }
+        for program in ["ffmpeg", "ffmpeg7", "sox", "nodegraph"] {
+            let args = vec![api::Argument::Path];
+            assert!(declared_with(program, args).is_ok(), "{program}");
+        }
+    }
+
+    #[test]
+    fn everything_that_is_approved_can_be_read() {
+        let literal = |text: &str| vec![api::Argument::Literal(text.into())];
+        let choice = |text: &str| vec![api::Argument::Choice(vec!["a".into(), text.into()])];
+        for text in ["", "-i x", "日本語", &"あ".repeat(MAX_ARGUMENT_CHARS)] {
+            assert!(declared_with("ffmpeg", literal(text)).is_ok(), "{text}");
+            assert!(declared_with("ffmpeg", choice(text)).is_ok(), "{text}");
+        }
+        for text in [
+            "safe\u{202e}cod.exe",
+            "a\u{200b}b",
+            "a\nb",
+            &"a".repeat(MAX_ARGUMENT_CHARS + 1),
+        ] {
+            assert!(declared_with("ffmpeg", literal(text)).is_err(), "{text:?}");
+            assert!(declared_with("ffmpeg", choice(text)).is_err(), "{text:?}");
+        }
+        let many = |count| (0..count).flat_map(|_| literal("a")).collect();
+        assert!(declared_with("ffmpeg", many(MAX_ARGUMENTS)).is_ok());
+        assert!(declared_with("ffmpeg", many(MAX_ARGUMENTS + 1)).is_err());
+        let choices = vec![api::Argument::Choice(vec!["a".into(); MAX_CHOICES + 1])];
+        assert!(declared_with("ffmpeg", choices).is_err());
+        assert!(Manifest::try_from(declared(&"a".repeat(MAX_NAME_BYTES + 1))).is_err());
+
+        let reads = |count| {
+            let mut manifest = declared("ffmpeg");
+            let read = |n| api::Capability::ReadExt(format!("ns{n}"));
+            manifest.capabilities = (0..count).map(read).collect();
+            Manifest::try_from(manifest)
+        };
+        assert!(reads(MAX_CAPABILITIES).is_ok());
+        assert!(reads(MAX_CAPABILITIES + 1).is_err());
     }
 
     #[test]

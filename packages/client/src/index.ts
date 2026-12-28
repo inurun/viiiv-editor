@@ -7,7 +7,7 @@ export {
   type SignIn,
 } from "./account.ts";
 export { useAudio } from "./audio.ts";
-export { describe } from "./describe.ts";
+export { COMMAND_WARNING, describe, runsCommand } from "./describe.ts";
 export { createEdits } from "./edits.ts";
 export { useIsSelected, useRow, useSelected, useSlot, useValue, useView } from "./hooks.ts";
 export {

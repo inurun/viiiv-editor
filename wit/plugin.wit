@@ -62,8 +62,9 @@ interface api {
   /// The program sees only the environment variables it needs to start, such as `PATH`.
   record command {
     name: string,
-    /// A bare program name without a path.
+    /// A bare program name without a path. Shells are refused, and interpreters such as `python3` if `args` has a `path`.
     program: string,
+    /// Texts must not hold control or invisible characters.
     args: list<argument>,
     folder: folder,
   }

@@ -15,6 +15,7 @@ mod registry;
 mod runtime;
 mod sandbox;
 mod settings;
+mod text;
 mod ui;
 
 mod bindings {

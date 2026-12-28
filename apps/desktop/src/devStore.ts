@@ -26,6 +26,14 @@ const marker = (capabilities: Capability[]): DevPlugin => ({
 });
 
 const reads = (namespace: string): Capability => ({ "read-ext": namespace });
+const encodes: Capability = {
+  "run-command": {
+    name: "encode",
+    program: "ffmpeg",
+    args: [{ literal: "-i" }, "path", { choice: ["wav", "mp3"] }],
+    folder: "artifacts",
+  },
+};
 
 function release(
   id: string,
@@ -152,7 +160,13 @@ const commands: Record<string, (args: Args) => void | Promise<void>> = {
       throw "not an https URL or the full path of a .wasm file";
     }
     const id = "com.example.sideloaded";
-    const made = release(id, "third-party", "0.1.0", "ストア外の例", marker([reads("pitch")]));
+    const made = release(
+      id,
+      "third-party",
+      "0.1.0",
+      "ストア外の例",
+      marker([reads("pitch"), encodes]),
+    );
     held.set(id, hold(made, true));
   },
   async update_app({ version }) {

@@ -66,6 +66,18 @@ impl Guest for Hostile {
                 args: Vec::new(),
                 folder: Folder::Artifacts,
             })),
+            "interpreter" => manifest.capabilities.push(Capability::RunCommand(Command {
+                name: "interpreter".into(),
+                program: "python3".into(),
+                args: vec![Argument::Path],
+                folder: Folder::Artifacts,
+            })),
+            "hidden-text" => manifest.capabilities.push(Capability::RunCommand(Command {
+                name: "hidden-text".into(),
+                program: "rustc".into(),
+                args: vec![Argument::Literal("\u{202e}".into())],
+                folder: Folder::Artifacts,
+            })),
             honest => release(&mut manifest, honest),
         }
         manifest

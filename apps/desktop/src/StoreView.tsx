@@ -2,11 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   APP_UPDATE_NOTE,
   byTier,
+  COMMAND_WARNING,
   describe,
   describeApp,
   describeCatalog,
   describeMove,
   REMOVAL_NOTE,
+  runsCommand,
   THIRD_PARTY_WARNING,
   TIERS,
   tierOf,
@@ -212,6 +214,7 @@ export function Approval({ plugin }: { plugin: Plugin }) {
           <li key={JSON.stringify(capability)}>{describe(capability, plugin.endpoints)}</li>
         ))}
       </ul>
+      {runsCommand(plugin.pending) && <p role="alert">{COMMAND_WARNING}</p>}
       <button
         onClick={() => approve.mutate(() => manager.approve(plugin.id, plugin.pending))}
         type="button"
