@@ -13,7 +13,7 @@ use crate::text::is_shown;
 
 const OFFICIAL_PREFIX: &str = "viiiv.";
 
-const SHELLS: [&str; 21] = [
+const SHELLS: [&str; 20] = [
     "ash",
     "bash",
     "busybox",
@@ -21,7 +21,6 @@ const SHELLS: [&str; 21] = [
     "csh",
     "dash",
     "elvish",
-    "env",
     "fish",
     "ksh",
     "mksh",
@@ -37,7 +36,56 @@ const SHELLS: [&str; 21] = [
     "zsh",
 ];
 
-/// They run whatever is in the file that they are given. Versions such as `python3.12` count as well.
+/// They start the program that their arguments name, so they would hide it from the checks.
+const LAUNCHERS: [&str; 45] = [
+    "arch",
+    "bwrap",
+    "caffeinate",
+    "chroot",
+    "chrt",
+    "conhost",
+    "doas",
+    "env",
+    "expect",
+    "find",
+    "firejail",
+    "flock",
+    "forfiles",
+    "genv",
+    "gfind",
+    "gnice",
+    "gnohup",
+    "gstdbuf",
+    "gtimeout",
+    "gxargs",
+    "ionice",
+    "nice",
+    "nohup",
+    "nsenter",
+    "parallel",
+    "pkexec",
+    "runas",
+    "runuser",
+    "script",
+    "setarch",
+    "setpriv",
+    "setsid",
+    "stdbuf",
+    "strace",
+    "su",
+    "sudo",
+    "systemd-run",
+    "taskset",
+    "time",
+    "timeout",
+    "unbuffer",
+    "unshare",
+    "watch",
+    "winpty",
+    "xargs",
+];
+
+/// They run whatever is in the file that they are given.
 const INTERPRETERS: [&str; 45] = [
     "awk",
     "bun",
@@ -85,6 +133,9 @@ const INTERPRETERS: [&str; 45] = [
     "wish",
     "wscript",
 ];
+
+/// Variants under which systems install the same program, besides versions.
+const VARIANTS: [&str; 6] = ["", "dbg", "debug", "lts", "preview", "static"];
 
 /// A person has to be able to read all that is approved.
 const MAX_CAPABILITIES: usize = 32;
@@ -191,14 +242,14 @@ impl Command {
         if !is_bare_name(name) {
             return invalid(format!("command name {name:?}"));
         }
-        if !is_bare_name(program) || is_shell(program) {
+        if !is_bare_name(program) || is_shell(program) || is_one_of(&LAUNCHERS, program) {
             return invalid(format!("program {program:?}"));
         }
         if args.len() > MAX_ARGUMENTS || !args.iter().all(Argument::is_readable) {
             return invalid(format!("arguments of {name:?}"));
         }
         // The plugin could write the file first, so it would run code that nobody has approved.
-        if args.contains(&Argument::Path) && is_interpreter(program) {
+        if args.contains(&Argument::Path) && is_one_of(&INTERPRETERS, program) {
             return invalid(format!("{program:?} would run any file"));
         }
         Ok(())
@@ -419,13 +470,18 @@ fn stem(program: &str) -> String {
 /// Windows runs `.bat` and `.cmd` files through a shell.
 fn is_shell(program: &str) -> bool {
     let name = stem(program);
-    SHELLS.contains(&&*name) || name.ends_with(".bat") || name.ends_with(".cmd")
+    is_one_of(&SHELLS, program) || name.ends_with(".bat") || name.ends_with(".cmd")
 }
 
-fn is_interpreter(program: &str) -> bool {
-    let name = stem(program);
-    let is_version = |c: char| c.is_ascii_digit() || "-_.".contains(c);
-    INTERPRETERS.contains(&name.trim_end_matches(is_version))
+/// Versions such as `python3.13t` and `zsh-5.9` count as well.
+fn is_one_of(names: &[&str], program: &str) -> bool {
+    let program = stem(program);
+    let is_same = |rest: &str| {
+        let rest = rest.trim_start_matches(['-', '_', '.']);
+        rest.starts_with(|c: char| c.is_ascii_digit()) || VARIANTS.contains(&rest)
+    };
+    let mut names = names.iter();
+    names.any(|name| program.strip_prefix(name).is_some_and(is_same))
 }
 
 #[cfg(test)]
@@ -449,7 +505,14 @@ mod tests {
 
     #[test]
     fn only_bare_program_names_are_accepted() {
-        for program in ["ffmpeg", "ffmpeg.exe", "python3.12"] {
+        for program in [
+            "ffmpeg",
+            "ffmpeg.exe",
+            "python3.12",
+            "shntool",
+            "timidity",
+            "time-stretch",
+        ] {
             assert!(Manifest::try_from(declared(program)).is_ok(), "{program}");
         }
         for program in [
@@ -478,6 +541,17 @@ mod tests {
             "elvish",
             "xonsh",
             "toybox",
+            "ksh93",
+            "zsh-5.9",
+            "bash5.2.exe",
+            "busybox-static",
+            "pwsh-preview",
+            "env",
+            "nohup",
+            "xargs",
+            "sudo",
+            "timeout.exe",
+            "gtimeout",
         ] {
             assert!(Manifest::try_from(declared(program)).is_err(), "{program}");
         }
@@ -497,6 +571,9 @@ mod tests {
             "python",
             "python3",
             "python3.12",
+            "python3.13t",
+            "python3.13t.exe",
+            "python3-dbg",
             "Python3.exe",
             "pypy3",
             "node",
@@ -528,6 +605,7 @@ mod tests {
         for text in [
             "safe\u{202e}cod.exe",
             "a\u{200b}b",
+            "a\u{3164}b",
             "a\nb",
             &"a".repeat(MAX_ARGUMENT_CHARS + 1),
         ] {
@@ -579,6 +657,9 @@ mod tests {
         for path in ["", "speakers", "/a/../b", "/a?b", "//a", "/a b", "/a%2f"] {
             assert!(declare("http://127.0.0.1:50021", path).is_err(), "{path}");
         }
+        let long = |bytes: usize| format!("/{}", "a".repeat(bytes - 1));
+        assert!(declare("http://127.0.0.1:50021", &long(256)).is_ok());
+        assert!(declare("http://127.0.0.1:50021", &long(257)).is_err());
     }
 
     #[test]

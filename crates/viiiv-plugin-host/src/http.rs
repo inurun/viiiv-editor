@@ -10,6 +10,7 @@ use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
 use crate::folder::{Place, is_inner_path, is_made, replace, resolve};
 
+const MAX_PATH_BYTES: usize = 256;
 const MAX_BODY_BYTES: u64 = 4 << 20;
 const MAX_SAVED_BYTES: u64 = 64 << 20;
 const MAX_REASON_CHARS: usize = 300;
@@ -93,7 +94,8 @@ impl Route {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
         };
         let path = self.path.strip_prefix('/');
-        path.is_some_and(|path| path.is_empty() || path.split('/').all(is_segment))
+        self.path.len() <= MAX_PATH_BYTES
+            && path.is_some_and(|path| path.is_empty() || path.split('/').all(is_segment))
     }
 }
 
