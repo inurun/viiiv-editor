@@ -9,4 +9,4 @@ mod store;
 mod wire;
 
 pub use link::Link;
-pub use remote::{DeviceView, OfferView, Remote, RemoteView};
+pub use remote::{DeviceView, OFFICIAL_RELAY, OfferView, Remote, RemoteView};

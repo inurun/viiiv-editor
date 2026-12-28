@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use viiiv_core::{Body, ClientId, Field, Handled, Outcome, RowId, Ver};
-use viiiv_host::{Desk, Reported, RowView, Session, Window};
+use viiiv_host::{Account, Desk, Reported, RowView, Session, Window};
 use viiiv_plugin_host::{Event, Origin, PluginId};
 
 use crate::channel::{Channel, Content, fragments};
@@ -109,6 +109,7 @@ impl Guest {
     /// `device` tells the clients of one device from those of all others. `salt` hides the folder of the script.
     pub(crate) fn start(
         desk: Arc<Desk>,
+        account: Arc<Account>,
         outlet: Outlet,
         device: String,
         ledger: Arc<Mutex<Ledger>>,
@@ -121,6 +122,7 @@ impl Guest {
         let is_stale = Arc::new(AtomicBool::new(false));
         let stage = Stage {
             desk,
+            account,
             outlet,
             salt,
             row: Mutex::default(),
@@ -199,6 +201,7 @@ impl Guest {
 
 struct Stage {
     desk: Arc<Desk>,
+    account: Arc<Account>,
     outlet: Outlet,
     salt: Secret,
     /// The row that the device has selected.
@@ -211,6 +214,16 @@ impl Stage {
         hasher.update(self.salt.as_bytes());
         hasher.update(session.dir().as_os_str().as_encoded_bytes());
         encode(&hasher.finalize()[..16])
+    }
+
+    /// Sends nothing if the device has the same already.
+    fn send_new(&self, shown: &mut Vec<u8>, message: &ToDevice) {
+        if let Ok(json) = serde_json::to_vec(message)
+            && json != *shown
+        {
+            self.outlet.send_all(Content::Json, &json);
+            *shown = json;
+        }
     }
 
     fn row(&self) -> Option<RowId> {
@@ -552,12 +565,18 @@ impl Plugins {
     }
 }
 
-/// Manages the plugins and the app for the device.
+/// Manages the plugins, the app and the account for the device.
 struct Keeper {
     stage: Arc<Stage>,
     guest: Weak<()>,
-    /// Nothing until the device asks for the store.
-    shown: Option<Vec<u8>>,
+    /// Nothing until the device asks for the store. The account comes with it.
+    shown: Option<Kept>,
+}
+
+#[derive(Default)]
+struct Kept {
+    store: Vec<u8>,
+    account: Vec<u8>,
 }
 
 impl Keeper {
@@ -568,7 +587,7 @@ impl Keeper {
             }
             match errand {
                 Errand::Watch => {
-                    self.shown = Some(Vec::new());
+                    self.shown = Some(Kept::default());
                     self.update();
                 }
                 Errand::Changed => self.update(),
@@ -589,19 +608,28 @@ impl Keeper {
         let Some(shown) = &mut self.shown else {
             return;
         };
-        let store = self.stage.desk.store();
-        let message = store.map(|store| serde_json::to_vec(&ToDevice::Store { store }));
-        if let Ok(Ok(json)) = message
-            && json != *shown
-        {
-            self.stage.outlet.send_all(Content::Json, &json);
-            *shown = json;
+        let account = self.stage.account.view();
+        let account = ToDevice::Account { account };
+        self.stage.send_new(&mut shown.account, &account);
+        if let Ok(store) = self.stage.desk.store() {
+            let store = ToDevice::Store { store };
+            self.stage.send_new(&mut shown.store, &store);
         }
     }
 
     fn manage(&self, action: Manage) -> Reported<()> {
         let desk = &self.stage.desk;
+        let account = &self.stage.account;
         match action {
+            Manage::StartEmail { email } => account.start_email(&email),
+            Manage::VerifyEmail { code } => account.verify_email(&code),
+            Manage::StartGoogle => account.start_google(),
+            Manage::CancelSignIn => {
+                account.cancel_sign_in();
+                Ok(())
+            }
+            Manage::RefreshAccount => account.refresh(),
+            Manage::SignOut => account.sign_out(),
             Manage::Refresh => desk.refresh_store(),
             Manage::Install { plugin, sha256 } => {
                 desk.install_plugin(&plugin, sha256, || self.is_wanted())

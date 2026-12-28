@@ -1,4 +1,4 @@
-import type { Capability, Manager } from "@viiiv/client";
+import type { AccountManager, Capability, Manager } from "@viiiv/client";
 
 type Action =
   | { type: "refresh" }
@@ -8,7 +8,10 @@ type Action =
   | { type: "enable"; plugin: string; isEnabled: boolean }
   | { type: "approve"; plugin: string; shown: Capability[] }
   | { type: "setOrigin"; plugin: string; endpoint: string; origin: string | null }
-  | { type: "updateApp"; version: string };
+  | { type: "updateApp"; version: string }
+  | { type: "startEmail"; email: string }
+  | { type: "verifyEmail"; code: string }
+  | { type: "startGoogle" | "cancelSignIn" | "refreshAccount" | "signOut" };
 
 type Waiting = { resolve: () => void; reject: (reason: string) => void };
 
@@ -41,8 +44,18 @@ export function createManager(send: (message: unknown) => void, isOnline: () => 
     updateApp: (version) => run({ type: "updateApp", version }),
   };
 
+  const accountManager: AccountManager = {
+    startEmail: (email) => run({ type: "startEmail", email }),
+    verifyEmail: (code) => run({ type: "verifyEmail", code }),
+    startGoogle: () => run({ type: "startGoogle" }),
+    cancelSignIn: () => run({ type: "cancelSignIn" }),
+    refresh: () => run({ type: "refreshAccount" }),
+    signOut: () => run({ type: "signOut" }),
+  };
+
   return {
     manager,
+    accountManager,
     receive(id: number, error: string | null) {
       const found = waiting.get(id);
       waiting.delete(id);

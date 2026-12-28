@@ -1,11 +1,12 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use viiiv_host::save_private;
 
 const KEY_BYTES: usize = 32;
 
@@ -88,12 +89,42 @@ pub(crate) struct Device {
     pub(crate) name: String,
 }
 
+/// The word instead of an address, so that the address of the official relay can change.
+const OFFICIAL: &str = "official";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub(crate) enum Relay {
+    /// Lets in only a Host with an account.
+    Official,
+    Own(String),
+}
+
+impl From<String> for Relay {
+    fn from(text: String) -> Self {
+        if text == OFFICIAL {
+            Self::Official
+        } else {
+            Self::Own(text)
+        }
+    }
+}
+
+impl From<Relay> for String {
+    fn from(relay: Relay) -> Self {
+        match relay {
+            Relay::Official => OFFICIAL.to_owned(),
+            Relay::Own(address) => address,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Settings {
     pub(crate) keys: KeyPair,
     /// Proves to the relay that this is the Host of its room.
     pub(crate) room_secret: Secret,
-    pub(crate) relay: Option<String>,
+    pub(crate) relay: Option<Relay>,
     pub(crate) devices: Vec<Device>,
 }
 
@@ -145,14 +176,7 @@ impl Store {
     }
 
     fn save(&self, settings: &Settings) -> io::Result<()> {
-        let folder = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        fs::create_dir_all(folder)?;
-        // Only the user of this PC can read a file made this way.
-        let mut file = tempfile::NamedTempFile::new_in(folder)?;
-        file.write_all(&serde_json::to_vec_pretty(settings)?)?;
-        file.as_file().sync_all()?;
-        file.persist(&self.path)?;
-        Ok(())
+        save_private(&self.path, &serde_json::to_vec_pretty(settings)?)
     }
 }
 

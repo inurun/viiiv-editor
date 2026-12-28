@@ -5,15 +5,15 @@
 //! Every line on stdin is a command that is answered with one line of JSON.
 
 use std::error::Error;
-use std::io::{Write, stdin, stdout};
+use std::io::{ErrorKind, Write, stdin, stdout};
 use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use viiiv_core::{ClientId, Durability, Edit, Kind, NewRow, RowId, Script, Ver};
-use viiiv_host::{Desk, default_script};
+use viiiv_host::{Account, Desk, OFFICIAL_CLOUD, default_script};
 use viiiv_plugin_host::{Origin, PluginId};
-use viiiv_remote::Remote;
+use viiiv_remote::{OFFICIAL_RELAY, Remote};
 
 const HELP: &str = "\
 offer                 make a pairing code
@@ -25,8 +25,15 @@ rows <start> <count>  show rows
 text <row> <text>     change a row as the desktop does
 store                 show the plugins and the offers
 voicevox [origin]     install and approve the VOICEVOX plugin
+account               show the account
+email <address>       ask for a code to sign in
+code <code>           sign in with the code
+refresh               ask for the current plan
+sign-out              forget the account
 
-VIIIV_CATALOG_URL names another catalog than the one of the last release.";
+The relay may be `official`, which needs an account.
+VIIIV_CATALOG_URL names another catalog than the one of the last release.
+VIIIV_API_URL and VIIIV_RELAY_URL name another cloud and official relay.";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -48,10 +55,15 @@ fn main() -> Result<()> {
     }
     let desk = Arc::new(desk);
     desk.open(&desktop(), "")?;
-    let remote = Remote::start(desk.clone(), dir)?;
+    let named = |name, official: &str| std::env::var(name).unwrap_or(official.to_owned());
+    let cloud = named("VIIIV_API_URL", OFFICIAL_CLOUD);
+    let no_browser = |_: &str| Err(ErrorKind::Unsupported.into());
+    let account = Account::open(dir, &cloud, Box::new(no_browser))?;
+    let official = named("VIIIV_RELAY_URL", OFFICIAL_RELAY);
+    let remote = Remote::start(desk.clone(), account.clone(), &official, dir)?;
     remote.set_relay(Some(relay.clone()))?;
     for line in stdin().lines() {
-        let answer = run(&desk, &remote, line?.trim());
+        let answer = run(&desk, &account, &remote, line?.trim());
         let answer = answer.unwrap_or_else(|error| json!({ "error": error.to_string() }));
         writeln!(stdout(), "{answer}")?;
     }
@@ -75,7 +87,7 @@ fn fill(dir: &Path, rows: usize) -> Result<()> {
     Ok(())
 }
 
-fn run(desk: &Desk, remote: &Remote, line: &str) -> Result<Value> {
+fn run(desk: &Desk, account: &Account, remote: &Remote, line: &str) -> Result<Value> {
     let (command, rest) = line.split_once(' ').unwrap_or((line, ""));
     match command {
         "offer" => remote.offer()?,
@@ -100,6 +112,11 @@ fn run(desk: &Desk, remote: &Remote, line: &str) -> Result<Value> {
                 session.set_text(&desktop(), row, text, Ver::MAX)
             })?;
         }
+        "account" => return Ok(serde_json::to_value(account.view())?),
+        "email" => account.start_email(rest)?,
+        "code" => account.verify_email(rest)?,
+        "refresh" => account.refresh()?,
+        "sign-out" => account.sign_out()?,
         "store" => return Ok(serde_json::to_value(desk.store()?)?),
         "voicevox" => {
             let id = PluginId::try_from("viiiv.voicevox".to_owned())?;

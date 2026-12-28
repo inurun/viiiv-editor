@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser;
 mod log;
 mod update;
 
@@ -11,12 +12,15 @@ use tauri::async_runtime::spawn_blocking;
 use tauri::ipc::{Channel, Response};
 use tauri::{Manager, State};
 use viiiv_core::{ClientId, Kind, RowId, Ver};
-use viiiv_host::{App, Desk, Match, Panel, Reported, Store, Window};
+use viiiv_host::{
+    Account, AccountView, App, Desk, Match, OFFICIAL_CLOUD, Panel, Reported, Store, Window,
+};
 use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, WasmHash};
-use viiiv_remote::{Remote, RemoteView};
+use viiiv_remote::{OFFICIAL_RELAY, Remote, RemoteView};
 
 type Managed<'a> = State<'a, Arc<Desk>>;
 type Connected<'a> = State<'a, Arc<Remote>>;
+type SignedIn<'a> = State<'a, Arc<Account>>;
 
 /// The window of this app among the clients of the Host.
 static WINDOW: LazyLock<ClientId> = LazyLock::new(|| "desktop".to_owned().into());
@@ -238,6 +242,64 @@ fn revoke_device(remote: Connected, id: String) -> Reported<()> {
     remote.revoke(&id)
 }
 
+#[tauri::command(async)]
+fn account(account: SignedIn) -> AccountView {
+    account.view()
+}
+
+#[tauri::command(async)]
+fn watch_account(account: SignedIn, changed: Channel<()>) {
+    account.watch("window", move || {
+        let _ = changed.send(());
+    });
+}
+
+/// The cloud must not take the threads that answer the other commands.
+async fn ask(
+    account: SignedIn<'_>,
+    ask: impl FnOnce(&Arc<Account>) -> Reported<()> + Send + 'static,
+) -> Reported<()> {
+    let account = account.inner().clone();
+    let done = spawn_blocking(move || ask(&account)).await;
+    done.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn start_email(account: SignedIn<'_>, email: String) -> Reported<()> {
+    ask(account, move |account| account.start_email(&email)).await
+}
+
+#[tauri::command]
+async fn verify_email(account: SignedIn<'_>, code: String) -> Reported<()> {
+    ask(account, move |account| account.verify_email(&code)).await
+}
+
+#[tauri::command]
+async fn start_google(account: SignedIn<'_>) -> Reported<()> {
+    ask(account, Account::start_google).await
+}
+
+#[tauri::command(async)]
+fn cancel_sign_in(account: SignedIn) {
+    account.cancel_sign_in();
+}
+
+#[tauri::command]
+async fn refresh_account(account: SignedIn<'_>) -> Reported<()> {
+    ask(account, |account| account.refresh()).await
+}
+
+#[tauri::command]
+async fn sign_out(account: SignedIn<'_>) -> Reported<()> {
+    ask(account, |account| account.sign_out()).await
+}
+
+/// A release asks only the official servers, because they get the tokens of the account.
+fn server(name: &str, official: &str) -> String {
+    let other = cfg!(debug_assertions).then(|| std::env::var(name).ok());
+    other.flatten().unwrap_or_else(|| official.to_owned())
+}
+
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -258,7 +320,11 @@ fn main() -> tauri::Result<()> {
                 desk = desk.with_catalog(catalog);
             }
             let desk = Arc::new(desk);
-            app.manage(Remote::start(desk.clone(), &dir)?);
+            let cloud = server("VIIIV_API_URL", OFFICIAL_CLOUD);
+            let account = Account::open(&dir, &cloud, Box::new(browser::open))?;
+            let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
+            app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
+            app.manage(account);
             app.manage(desk);
             Ok(())
         })
@@ -294,7 +360,15 @@ fn main() -> tauri::Result<()> {
             set_relay,
             offer_pairing,
             cancel_pairing,
-            revoke_device
+            revoke_device,
+            account,
+            watch_account,
+            start_email,
+            verify_email,
+            start_google,
+            cancel_sign_in,
+            refresh_account,
+            sign_out
         ])
         .run(tauri::generate_context!())
 }

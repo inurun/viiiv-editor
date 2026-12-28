@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
-use viiiv_host::{Desk, Reported};
+use viiiv_host::{Account, Desk, Reported};
 
 use crate::guest::{Guest, Ledger, Outlet};
-use crate::link::{self, Link};
+use crate::link::{self, Link, Route};
 use crate::pairing::{Offer, room};
-use crate::store::{Device, DeviceKey, KeyPair, Secret, Settings, Store, encode};
+use crate::store::{Device, DeviceKey, KeyPair, Relay, Secret, Settings, Store, encode};
+
+pub const OFFICIAL_RELAY: &str = "wss://viiiv-relay.inurun.workers.dev";
 
 const MAX_NAME_CHARS: usize = 50;
 
@@ -33,6 +35,7 @@ pub struct OfferView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteView {
+    /// An address, or `official`.
     pub relay: Option<String>,
     pub link: Link,
     pub devices: Vec<DeviceView>,
@@ -47,6 +50,8 @@ struct State {
     /// A device has one guest at most. The number tells it from an earlier one.
     guests: HashMap<DeviceKey, (u64, Guest)>,
     ledgers: HashMap<DeviceKey, Arc<Mutex<Ledger>>>,
+    /// Whose account the link uses.
+    user: Option<String>,
 }
 
 type Watcher = Box<dyn Fn() + Send>;
@@ -54,26 +59,42 @@ type Watcher = Box<dyn Fn() + Send>;
 /// The devices that may work on what is open on this PC.
 pub struct Remote {
     desk: Arc<Desk>,
+    account: Arc<Account>,
+    /// The address of the official relay.
+    official: String,
     state: Mutex<State>,
-    relay: watch::Sender<Option<String>>,
+    relay: watch::Sender<Option<Relay>>,
     dismissed: mpsc::UnboundedSender<DeviceKey>,
     watcher: Mutex<Watcher>,
 }
 
 impl Remote {
+    /// `official` is the address of the relay that gets the token of the account.
     /// `dir` is the folder for data of this app on this PC.
-    pub fn start(desk: Arc<Desk>, dir: &Path) -> io::Result<Arc<Self>> {
+    pub fn start(
+        desk: Arc<Desk>,
+        account: Arc<Account>,
+        official: &str,
+        dir: &Path,
+    ) -> io::Result<Arc<Self>> {
+        let official = link::parse(official).map_err(io::Error::other)?;
+        if !link::is_private(&official) {
+            return Err(io::Error::other("the official relay needs wss"));
+        }
         let store = Store::open(dir.join("remote.json"))?;
         let (relay, relays) = watch::channel(store.settings().relay.clone());
         let (dismissed, dismissals) = mpsc::unbounded_channel();
         let remote = Arc::new(Self {
             desk: desk.clone(),
+            account: account.clone(),
+            official,
             state: Mutex::new(State {
                 store,
                 link: Link::Off,
                 offer: None,
                 guests: HashMap::new(),
                 ledgers: HashMap::new(),
+                user: account.user_id(),
             }),
             relay,
             dismissed,
@@ -89,13 +110,33 @@ impl Remote {
         let watched = Arc::downgrade(&remote);
         desk.watch_store("remote", move || {
             if let Some(remote) = watched.upgrade() {
-                let state = remote.state();
-                let guests = state.guests.values();
-                guests.for_each(|(_, guest)| guest.store_changed());
+                remote.tell_guests();
+            }
+        });
+        let watched = Arc::downgrade(&remote);
+        account.watch("remote", move || {
+            if let Some(remote) = watched.upgrade() {
+                remote.account_changed();
             }
         });
         link::start(Arc::downgrade(&remote), relays, dismissals)?;
         Ok(remote)
+    }
+
+    fn tell_guests(&self) {
+        let state = self.state();
+        let guests = state.guests.values();
+        guests.for_each(|(_, guest)| guest.store_changed());
+    }
+
+    fn account_changed(&self) {
+        let user = self.account.user_id();
+        let is_other = std::mem::replace(&mut self.state().user, user.clone()) != user;
+        if is_other && *self.relay.borrow() == Some(Relay::Official) {
+            // The link starts again with the same relay.
+            self.relay.send_modify(|_| {});
+        }
+        self.tell_guests();
     }
 
     /// `changed` runs whenever the view may have changed. A later watcher replaces this one.
@@ -119,7 +160,7 @@ impl Remote {
         };
         let open = offer.as_ref().filter(|offer| offer.device.is_none());
         RemoteView {
-            relay: store.settings().relay.clone(),
+            relay: store.settings().relay.clone().map(String::from),
             link: link.clone(),
             devices: store.settings().devices.iter().map(view).collect(),
             offer: open.and_then(|offer| {
@@ -133,7 +174,17 @@ impl Remote {
 
     /// Nothing turns the connection off. Devices know the relay only from their pairing code.
     pub fn set_relay(&self, relay: Option<String>) -> Reported<()> {
-        let relay = relay.map(|relay| link::parse(&relay)).transpose()?;
+        let parse = |relay: String| match Relay::from(relay.trim().to_owned()) {
+            Relay::Official => Ok(Relay::Official),
+            Relay::Own(address) => link::parse(&address).map(|address| {
+                if address == self.official {
+                    Relay::Official
+                } else {
+                    Relay::Own(address)
+                }
+            }),
+        };
+        let relay = relay.map(parse).transpose()?;
         self.change(|state| {
             state.offer = None;
             state
@@ -149,11 +200,8 @@ impl Remote {
     pub fn offer(&self) -> Reported<()> {
         self.change(|state| {
             let settings = state.store.settings();
-            let relay = settings
-                .relay
-                .as_deref()
-                .ok_or(io::ErrorKind::NotConnected)?;
-            state.offer = Some(Offer::new(settings, relay)?);
+            let relay = settings.relay.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+            state.offer = Some(Offer::new(settings, self.address(relay))?);
             Ok(())
         })
     }
@@ -189,12 +237,22 @@ impl Remote {
         self.state().store.settings().keys.clone()
     }
 
-    /// The name of the room and what proves that it is ours.
-    pub(crate) fn room(&self) -> (String, String) {
+    fn address<'a>(&'a self, relay: &'a Relay) -> &'a str {
+        match relay {
+            Relay::Official => &self.official,
+            Relay::Own(address) => address,
+        }
+    }
+
+    pub(crate) fn route(&self, relay: &Relay) -> Route {
         let state = self.state();
         let settings = state.store.settings();
-        let secret = encode(settings.room_secret.as_bytes());
-        (encode(&room(settings)), secret)
+        Route {
+            relay: self.address(relay).to_owned(),
+            room: encode(&room(settings)),
+            secret: encode(settings.room_secret.as_bytes()),
+            account: (*relay == Relay::Official).then(|| self.account.clone()),
+        }
     }
 
     pub(crate) fn offered(&self) -> Option<Secret> {
@@ -241,7 +299,14 @@ impl Remote {
         }
         let ledger = state.ledgers.entry(device).or_default().clone();
         let salt = state.store.settings().room_secret.clone();
-        let guest = Guest::start(self.desk.clone(), outlet, device.id(), ledger, salt);
+        let guest = Guest::start(
+            self.desk.clone(),
+            self.account.clone(),
+            outlet,
+            device.id(),
+            ledger,
+            salt,
+        );
         state.guests.insert(device, (number, guest));
         drop(state);
         info!(

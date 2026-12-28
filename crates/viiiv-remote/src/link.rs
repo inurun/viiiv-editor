@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -10,16 +11,17 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, interval, sleep, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
+use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL};
+use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode, Uri};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
+use viiiv_host::{Account, NoToken, Token};
 
 use crate::channel::{Assembly, Channel, Greeting, Refused, accept};
 use crate::guest::Outlet;
 use crate::remote::Remote;
-use crate::store::{DeviceKey, Secret};
+use crate::store::{DeviceKey, Relay, Secret};
 use crate::wire::{FromDevice, Hello};
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
@@ -45,6 +47,8 @@ pub enum Link {
     Off,
     Connecting,
     Online,
+    /// The official relay needs an account.
+    SignedOut,
     Failed(String),
 }
 
@@ -55,6 +59,7 @@ impl Link {
             Self::Off => "off",
             Self::Connecting => "connecting",
             Self::Online => "online",
+            Self::SignedOut => "signedOut",
             Self::Failed(_) => "failed",
         }
     }
@@ -70,6 +75,16 @@ pub(crate) fn parse(relay: &str) -> Result<String, String> {
         return Err(invalid());
     }
     Ok(relay.to_owned())
+}
+
+/// Whether nobody on the way can read what is sent there.
+pub(crate) fn is_private(relay: &str) -> bool {
+    let address = relay.parse::<Uri>();
+    address.is_ok_and(|address| {
+        let host = address.host().unwrap_or_default().trim_matches(['[', ']']);
+        let is_here = host.parse().is_ok_and(|ip: IpAddr| ip.is_loopback());
+        address.scheme_str() == Some("wss") || is_here
+    })
 }
 
 fn frame(kind: u8, connection: u32, payload: &[u8]) -> Message {
@@ -98,15 +113,24 @@ impl Frames {
 const TOO_LARGE: u16 = 1009;
 const TIMEOUT: u16 = 4408;
 const REPLACED: u16 = 4409;
+const TOO_MANY: u16 = 4429;
+
+/// The names that the relay knows from `relay/src/auth.ts`.
+const PROTOCOL: &str = "viiiv.relay.v1";
+const TOKEN_PREFIX: &str = "viiiv.jwt.";
 
 const NO_ANSWER: &str = "the relay does not answer";
 const REPLACED_ERROR: &str =
     "another viiiv on this PC took over the relay. Set the relay again to take it back";
 
+const TOO_MANY_ERROR: &str = "the relay has no room left for this account";
+const REFUSED_ERROR: &str = "the relay did not accept the account";
+
 /// How a connection to the relay ended.
 enum End {
     Unreachable(String),
     Lost(String),
+    SignedOut,
     /// Coming back by itself would throw the other Host out, which would do the same.
     Replaced,
 }
@@ -115,6 +139,8 @@ impl End {
     fn closed(code: Option<u16>) -> Self {
         Self::Lost(match code {
             Some(REPLACED) => return Self::Replaced,
+            // Trying again at once would only make it worse.
+            Some(TOO_MANY) => return Self::Unreachable(TOO_MANY_ERROR.to_owned()),
             Some(TIMEOUT) => "the relay heard nothing for too long".to_owned(),
             Some(TOO_LARGE) => "the relay refused a frame that is too large".to_owned(),
             Some(code) => format!("the relay closed the connection ({code})"),
@@ -126,7 +152,7 @@ impl End {
 /// Runs until the last `Arc` of the remote is dropped.
 pub(crate) fn start(
     remote: Weak<Remote>,
-    mut relays: watch::Receiver<Option<String>>,
+    mut relays: watch::Receiver<Option<Relay>>,
     mut dismissals: mpsc::UnboundedReceiver<DeviceKey>,
 ) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -135,6 +161,7 @@ pub(crate) fn start(
     std::thread::spawn(move || {
         runtime.block_on(async {
             let mut retry = MIN_RETRY;
+            let mut can_renew = true;
             loop {
                 let relay = relays.borrow_and_update().clone();
                 let Some(current) = remote.upgrade() else {
@@ -153,7 +180,7 @@ pub(crate) fn start(
                     remote: remote.clone(),
                     peers: HashMap::new(),
                 };
-                let room = current.room();
+                let route = current.route(&relay);
                 drop(current);
                 tokio::select! {
                     changed = relays.changed() => {
@@ -163,7 +190,7 @@ pub(crate) fn start(
                         retry = MIN_RETRY;
                         continue;
                     }
-                    end = session.run(&relay, room, &mut dismissals) => {
+                    end = session.run(route, &mut can_renew, &mut dismissals) => {
                         let Some(current) = remote.upgrade() else {
                             return;
                         };
@@ -173,8 +200,11 @@ pub(crate) fn start(
                                 retry = MIN_RETRY;
                                 error
                             }
-                            End::Replaced => {
-                                current.set_link(Link::Failed(REPLACED_ERROR.to_owned()));
+                            waiting @ (End::Replaced | End::SignedOut) => {
+                                current.set_link(match waiting {
+                                    End::SignedOut => Link::SignedOut,
+                                    _ => Link::Failed(REPLACED_ERROR.to_owned()),
+                                });
                                 drop(current);
                                 if relays.changed().await.is_err() {
                                     return;
@@ -219,6 +249,66 @@ struct Secured {
     assembly: Assembly,
 }
 
+/// Where the room is and what opens it.
+pub(crate) struct Route {
+    pub(crate) relay: String,
+    pub(crate) room: String,
+    pub(crate) secret: String,
+    /// Only for the official relay. No other may see a token.
+    pub(crate) account: Option<Arc<Account>>,
+}
+
+impl Route {
+    async fn token(&self) -> Result<Option<Token>, End> {
+        match self.account.clone() {
+            Some(account) => ask(move || account.token()).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// `can_renew` keeps a relay that accepts no token at all from using up the refreshes.
+    async fn open(&self, can_renew: &mut bool) -> Result<Socket, End> {
+        let token = self.token().await?;
+        let error = match timeout(CONNECT_LIMIT, connect(self, token.as_ref())).await {
+            Ok(Ok(socket)) => {
+                *can_renew = true;
+                return Ok(socket);
+            }
+            Ok(Err(Error::Http(response))) => match response.status() {
+                StatusCode::TOO_MANY_REQUESTS => TOO_MANY_ERROR.to_owned(),
+                StatusCode::UNAUTHORIZED => {
+                    if let (Some(account), Some(token), true) =
+                        (self.account.clone(), token, *can_renew)
+                    {
+                        *can_renew = false;
+                        ask(move || account.renew(&token)).await?;
+                    }
+                    REFUSED_ERROR.to_owned()
+                }
+                status => format!("the relay answered {status}"),
+            },
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => NO_ANSWER.to_owned(),
+        };
+        Err(End::Unreachable(error))
+    }
+}
+
+/// The account may have to wait for the cloud.
+async fn ask(
+    token: impl FnOnce() -> Result<Token, NoToken> + Send + 'static,
+) -> Result<Token, End> {
+    let asked = tokio::task::spawn_blocking(token).await;
+    match asked {
+        Ok(Ok(token)) => Ok(token),
+        Ok(Err(NoToken::SignedOut)) => Err(End::SignedOut),
+        Ok(Err(NoToken::Unavailable(code))) => Err(End::Unreachable(format!(
+            "the account cannot be used now ({code})"
+        ))),
+        Err(error) => Err(End::Unreachable(error.to_string())),
+    }
+}
+
 /// One connection to the relay.
 struct Session {
     remote: Weak<Remote>,
@@ -237,14 +327,13 @@ impl Session {
     /// Runs until the connection ends.
     async fn run(
         mut self,
-        relay: &str,
-        room: (String, String),
+        route: Route,
+        can_renew: &mut bool,
         dismissals: &mut mpsc::UnboundedReceiver<DeviceKey>,
     ) -> End {
-        let mut socket = match timeout(CONNECT_LIMIT, connect(relay, room)).await {
-            Ok(Ok(socket)) => socket,
-            Ok(Err(error)) => return End::Unreachable(error.to_string()),
-            Err(_) => return End::Unreachable(NO_ANSWER.to_owned()),
+        let mut socket = match route.open(can_renew).await {
+            Ok(socket) => socket,
+            Err(end) => return end,
         };
         let Some(remote) = self.remote.upgrade() else {
             return End::Lost(String::new());
@@ -441,10 +530,26 @@ impl Secured {
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-async fn connect(relay: &str, (room, secret): (String, String)) -> Result<Socket, Error> {
+fn hidden(value: &str) -> Result<HeaderValue, Error> {
+    let mut value = HeaderValue::from_str(value)?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+async fn connect(route: &Route, token: Option<&Token>) -> Result<Socket, Error> {
+    let Route {
+        relay,
+        room,
+        secret,
+        ..
+    } = route;
     let mut request = format!("{relay}/host/{room}").into_client_request()?;
-    let secret = HeaderValue::from_str(&format!("Bearer {secret}"))?;
-    request.headers_mut().insert(AUTHORIZATION, secret);
+    let headers = request.headers_mut();
+    headers.insert(AUTHORIZATION, hidden(&format!("Bearer {secret}"))?);
+    if let Some(token) = token {
+        let offer = format!("{PROTOCOL}, {TOKEN_PREFIX}{}", token.expose());
+        headers.insert(SEC_WEBSOCKET_PROTOCOL, hidden(&offer)?);
+    }
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_FRAME_BYTES))
         .max_frame_size(Some(MAX_FRAME_BYTES));

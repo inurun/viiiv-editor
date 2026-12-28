@@ -22,7 +22,7 @@ async function withHost(
   run: (host: Host, start: (wire?: Wire) => Promise<Phone>) => Promise<void>,
   catalog?: string,
 ) {
-  const host = await startHost(relay.url, rows, catalog);
+  const host = await startHost(relay.url, rows, catalog ? { VIIIV_CATALOG_URL: catalog } : {});
   const phones: Phone[] = [];
   try {
     await run(host, async (wire) => {

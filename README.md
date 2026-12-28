@@ -49,6 +49,8 @@ pnpm --filter @viiiv/relay dev
 
 A Host offers its token as the WebSocket subprotocol `viiiv.jwt.<token>` next to `viiiv.relay.v1`, and only to the official Relay. The address of another Relay is set in the desktop client and needs no account.
 
+Debug builds of the desktop client read `VIIIV_API_URL` and `VIIIV_RELAY_URL` to try another cloud and official Relay.
+
 ## Releases
 
 The app reads two assets of the latest release on GitHub. Without them, everything except the store and the updates works.

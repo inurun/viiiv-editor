@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, NewRow, RowId, Ver};
-use viiiv_host::{Panel, RowView, Store};
+use viiiv_host::{AccountView, Panel, RowView, Store};
 use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, WasmHash};
 
 /// The first message, which also proves that the device is not a copy of an earlier one.
@@ -31,7 +31,8 @@ pub(crate) enum FromDevice {
         path: String,
         offset: u64,
     },
-    /// Asks for the store now and after every change. It is answered with `ToDevice::Store`.
+    /// Asks for the store and the account now and after every change.
+    /// It is answered with `ToDevice::Store` and `ToDevice::Account`.
     WatchStore,
     /// It is answered with `ToDevice::Managed`. The device never sends it again by itself.
     Manage {
@@ -40,7 +41,7 @@ pub(crate) enum FromDevice {
     },
 }
 
-/// Changes the plugins or the app, whichever script is open.
+/// Changes the plugins, the app or the account, whichever script is open.
 #[derive(Deserialize)]
 #[serde(
     tag = "type",
@@ -82,6 +83,17 @@ pub(crate) enum Manage {
     UpdateApp {
         version: String,
     },
+    StartEmail {
+        email: String,
+    },
+    VerifyEmail {
+        code: String,
+    },
+    /// The browser opens on the PC of the Host.
+    StartGoogle,
+    CancelSignIn,
+    RefreshAccount,
+    SignOut,
 }
 
 #[derive(Deserialize)]
@@ -201,6 +213,9 @@ pub(crate) enum ToDevice<'a> {
     },
     Store {
         store: Store,
+    },
+    Account {
+        account: AccountView,
     },
     /// Follows the store that the action changed.
     Managed {

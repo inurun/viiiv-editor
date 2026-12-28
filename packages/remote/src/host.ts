@@ -1,4 +1,4 @@
-import { createValue, type Store } from "@viiiv/client";
+import { createValue, type Account, type Store } from "@viiiv/client";
 import type { Slots } from "@viiiv/ui-tree";
 
 import { createArtifacts } from "./artifacts.ts";
@@ -25,6 +25,7 @@ type Message =
   | ReplyMessage
   | { type: "artifactFailed"; id: number; error: string }
   | { type: "store"; store: Store }
+  | { type: "account"; account: Account }
   | { type: "managed"; id: number; error: string | null };
 
 export type RemoteHost = ReturnType<typeof connectHost>;
@@ -50,6 +51,7 @@ export function connectHost({
   const state = createValue<LinkState>("connecting");
   const workspace = createValue<Workspace | null>(null);
   const store = createValue<Store | null>(null);
+  const account = createValue<Account | null>(null);
   let script: Script | null = null;
   let shows: Shows = createShows();
 
@@ -108,6 +110,9 @@ export function connectHost({
       case "store":
         store.set(message.store);
         return;
+      case "account":
+        account.set(message.account);
+        return;
       case "managed":
         management.receive(message.id, message.error);
     }
@@ -146,7 +151,10 @@ export function connectHost({
     workspace,
     // Null until the Host has told about it.
     store,
+    // Null until the Host has told about it, which an older one never does.
+    account,
     manager: management.manager,
+    accountManager: management.accountManager,
     wake: link.wake,
     stop() {
       link.stop();

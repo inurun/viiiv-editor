@@ -10,9 +10,25 @@ use crate::store::KeyPair;
 
 const WAIT: Duration = Duration::from_secs(20);
 
+/// Nothing answers there.
+const NOWHERE: &str = "ws://127.0.0.1:1";
+const NO_CLOUD: &str = "http://127.0.0.1:1";
+
+fn sign_in(dir: &TempDir) {
+    let session = json!({
+        "user": { "id": "1", "email": "person@example.com", "plan": "pro" },
+        "access_token": "secret.access.token",
+        "access_expires_at": u32::MAX,
+        "refresh_token": "secret-refresh-token",
+        "refresh_expires_at": u32::MAX,
+    });
+    std::fs::write(dir.path().join("account.json"), session.to_string()).unwrap();
+}
+
 struct Host {
     dir: TempDir,
     desk: Arc<Desk>,
+    account: Arc<Account>,
     remote: Arc<Remote>,
     session: Session,
     queue: mpsc::Sender<Message>,
@@ -40,6 +56,10 @@ impl Host {
     }
 
     fn open(dir: TempDir, rows: usize) -> Self {
+        Self::open_with(dir, rows, NOWHERE)
+    }
+
+    fn open_with(dir: TempDir, rows: usize, official: &str) -> Self {
         let desk = Arc::new(Desk::new(dir.path().to_owned()));
         desk.open(&desktop(), "").unwrap();
         for at in 0..rows {
@@ -49,7 +69,8 @@ impl Host {
             })
             .unwrap();
         }
-        let remote = Remote::start(desk.clone(), dir.path()).unwrap();
+        let account = Account::open(dir.path(), NO_CLOUD, Box::new(|_| Ok(()))).unwrap();
+        let remote = Remote::start(desk.clone(), account.clone(), official, dir.path()).unwrap();
         let (queue, waiting) = mpsc::channel(MAX_WAITING_FRAMES);
         Self {
             session: Session {
@@ -58,6 +79,7 @@ impl Host {
             },
             dir,
             desk,
+            account,
             remote,
             queue,
             waiting,
@@ -91,7 +113,7 @@ impl Host {
     fn code(&self) -> Secret {
         // Nothing connects, because nothing listens there.
         self.remote
-            .set_relay(Some("ws://127.0.0.1:1".to_owned()))
+            .set_relay(Some("ws://127.0.0.1:2".to_owned()))
             .unwrap();
         self.remote.offer().unwrap();
         self.remote.offered().unwrap()
@@ -189,6 +211,18 @@ impl Host {
     fn text(&self, row: u64) -> String {
         let row = self.desk.with(|session| session.row(RowId(row)));
         row.unwrap().unwrap().text.into()
+    }
+
+    fn until_link(&self, is_done: impl Fn(&Link) -> bool) -> Link {
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            let link = self.remote.view().link;
+            if is_done(&link) {
+                return link;
+            }
+            assert!(std::time::Instant::now() < deadline, "{link:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn device_count(&self) -> usize {
@@ -474,4 +508,117 @@ fn a_device_that_is_not_paired_manages_nothing() {
     assert!(host.connect(&device, None).is_none());
     let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
     assert_eq!(store["plugins"][0]["isEnabled"], true);
+}
+
+/// Refuses every connection with `status` and tells what it was asked.
+fn refusing(status: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}", listener.local_addr().unwrap());
+    let (asked, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut head = Vec::new();
+            let mut part = [0; 4096];
+            while !head.ends_with(b"\r\n\r\n") {
+                let length = stream.read(&mut part).unwrap();
+                head.extend_from_slice(&part[..length]);
+            }
+            let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+            stream.write_all(answer.as_bytes()).unwrap();
+            if asked.send(String::from_utf8(head).unwrap()).is_err() {
+                return;
+            }
+        }
+    });
+    (address, heard)
+}
+
+#[test]
+fn only_the_official_relay_gets_the_token() {
+    let (official, asked) = refusing("429 Too Many Requests");
+    let (own, asked_own) = refusing("500 Oops");
+    let dir = tempfile::tempdir().unwrap();
+    sign_in(&dir);
+    let host = Host::open_with(dir, 0, &official);
+    host.remote.set_relay(Some(own.clone())).unwrap();
+    let request = asked_own.recv_timeout(WAIT).unwrap();
+    assert!(!request.contains("secret."), "{request}");
+    assert_eq!(host.remote.view().relay, Some(own));
+
+    // The address of the official relay means the same as its name.
+    for relay in ["official", &official] {
+        host.remote.set_relay(Some(relay.to_owned())).unwrap();
+        assert_eq!(host.remote.view().relay.as_deref(), Some("official"));
+        let request = asked.recv_timeout(WAIT).unwrap();
+        let (line, headers) = request.split_once("\r\n").unwrap();
+        assert!(!line.contains("secret"), "{line}");
+        assert!(headers.contains("viiiv.relay.v1, viiiv.jwt.secret.access.token"));
+    }
+    let failed = host.until_link(|link| matches!(link, Link::Failed(_)));
+    assert_eq!(failed, Link::Failed(TOO_MANY_ERROR.to_owned()));
+}
+
+#[test]
+fn the_official_relay_waits_for_an_account_and_ends_with_it() {
+    let (official, asked) = refusing("503 Down");
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open_with(dir, 0, &official);
+    host.remote.set_relay(Some("official".to_owned())).unwrap();
+    host.until_link(|link| *link == Link::SignedOut);
+    assert!(asked.try_recv().is_err());
+    let own = "ws://127.0.0.1:2".to_owned();
+    host.remote.set_relay(Some(own)).unwrap();
+    host.until_link(|link| matches!(link, Link::Failed(_)));
+
+    let dir = tempfile::tempdir().unwrap();
+    sign_in(&dir);
+    let host = Host::open_with(dir, 0, &official);
+    host.remote.set_relay(Some("official".to_owned())).unwrap();
+    asked.recv_timeout(WAIT).unwrap();
+    host.account.sign_out().unwrap();
+    host.until_link(|link| *link == Link::SignedOut);
+}
+
+#[test]
+fn the_official_relay_needs_a_private_connection() {
+    for (relay, expected) in [
+        ("wss://relay.example.com", true),
+        ("ws://127.0.0.1:8787", true),
+        ("ws://[::1]:8787", true),
+        ("ws://relay.example.com", false),
+        ("ws://127.0.0.1.example.com", false),
+        ("ws://192.168.0.2:8787", false),
+    ] {
+        assert_eq!(is_private(relay), expected, "{relay}");
+    }
+    assert!(is_private(crate::OFFICIAL_RELAY));
+}
+
+#[test]
+fn a_device_sees_the_account_but_no_token() {
+    let dir = tempfile::tempdir().unwrap();
+    sign_in(&dir);
+    let mut host = Host::open(dir, 1);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    host.tell(&phone, &json!({ "type": "watchStore" }));
+    let (first, _) = host.hear(&phone);
+    let account = json!({
+        "plan": "pro",
+        "email": "person@example.com",
+        "signIn": null,
+        "problem": null,
+    });
+    assert_eq!(first, json!({ "type": "account", "account": account }));
+
+    host.tell(&phone, &manage(1, &json!({ "type": "signOut" })));
+    let account = host.hear_a(&phone, "account")["account"].clone();
+    assert_eq!(account["plan"], "none");
+    assert_eq!(host.hear_a(&phone, "managed")["error"], Value::Null);
+    let start = json!({ "type": "startEmail", "email": "person@example.com" });
+    host.tell(&phone, &manage(2, &start));
+    assert_eq!(host.hear_a(&phone, "managed")["error"], "offline");
 }

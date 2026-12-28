@@ -1,3 +1,11 @@
+export {
+  describeProblem,
+  PLANS,
+  SIGN_OUT_NOTE,
+  type Account,
+  type AccountManager,
+  type SignIn,
+} from "./account.ts";
 export { useAudio } from "./audio.ts";
 export { describe } from "./describe.ts";
 export { createEdits } from "./edits.ts";

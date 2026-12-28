@@ -24,13 +24,13 @@ type Window = { total: number; rows: { id: number; text: string }[] };
 const NOWHERE = "http://127.0.0.1:1/plugins.json";
 
 // The real Host in its own process, without a window.
-export async function startHost(relay: string, rows: number, catalog = NOWHERE) {
+export async function startHost(relay: string, rows: number, env: NodeJS.ProcessEnv = {}) {
   const dir = await mkdtemp(join(tmpdir(), "viiiv-e2e-"));
 
   async function launch() {
     const child = spawn(HOST, [relay, dir, `${rows}`], {
       stdio: ["pipe", "pipe", "inherit"],
-      env: { ...process.env, VIIIV_CATALOG_URL: catalog },
+      env: { ...process.env, VIIIV_CATALOG_URL: NOWHERE, ...env },
     });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     let last: Promise<unknown> = Promise.resolve();
@@ -51,7 +51,7 @@ export async function startHost(relay: string, rows: number, catalog = NOWHERE) 
       await ended;
     };
     const view = () => run<View>("view");
-    await until(async () => (await view()).link.state === "online");
+    await until(async () => ["online", "signedOut"].includes((await view()).link.state));
     return { run, stop, view };
   }
 

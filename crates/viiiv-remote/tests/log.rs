@@ -3,9 +3,9 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tracing_subscriber::fmt::MakeWriter;
-use viiiv_host::Desk;
+use viiiv_host::{Account, Desk};
 use viiiv_remote::Remote;
 
 #[derive(Clone, Default)]
@@ -36,7 +36,7 @@ impl MakeWriter<'_> for Log {
 }
 
 #[test]
-fn neither_keys_nor_pairing_codes_nor_the_relay_are_logged() {
+fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
     let log = Log::default();
     let subscriber = tracing_subscriber::fmt()
         .json()
@@ -47,10 +47,18 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_are_logged() {
 
     let dir = tempfile::tempdir().unwrap();
     let desk = Arc::new(Desk::new(dir.path().to_owned()));
-    let remote = Remote::start(desk, dir.path()).unwrap();
-    remote
-        .set_relay(Some("ws://127.0.0.1:1".to_owned()))
-        .unwrap();
+    let account = json!({
+        "user": { "id": "private-id", "email": "private@example.com", "plan": "pro" },
+        "access_token": "private.access.token",
+        "access_expires_at": u32::MAX,
+        "refresh_token": "private-refresh-token",
+        "refresh_expires_at": u32::MAX,
+    });
+    fs::write(dir.path().join("account.json"), account.to_string()).unwrap();
+    let account = Account::open(dir.path(), "http://127.0.0.1:1", Box::new(|_| Ok(()))).unwrap();
+    let relay = "ws://127.0.0.1:1";
+    let remote = Remote::start(desk, account.clone(), relay, dir.path()).unwrap();
+    remote.set_relay(Some("official".to_owned())).unwrap();
     remote.offer().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !log.text().contains(r#""state":"failed""#) {
@@ -58,11 +66,19 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_are_logged() {
         std::thread::sleep(Duration::from_millis(5));
     }
 
+    assert!(account.refresh().is_err());
+    let token = account.token().ok().unwrap();
+    assert!(account.renew(&token).is_err());
+    account.sign_out().unwrap();
+    assert!(account.start_email("private@example.com").is_err());
+
     let code = remote.view().offer.unwrap().code;
     let settings = fs::read(dir.path().join("remote.json")).unwrap();
     let settings: Value = serde_json::from_slice(&settings).unwrap();
     let log = log.text();
     assert!(log.contains("relay changed"));
+    assert!(log.contains("signed out"));
+    assert!(!log.contains("private"), "{log}");
     for private in [
         code.as_str(),
         code.strip_prefix("viiiv1:").unwrap(),
