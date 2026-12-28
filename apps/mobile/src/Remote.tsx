@@ -2,6 +2,7 @@ import { useValue } from "@viiiv/client";
 import type { RemoteHost } from "@viiiv/remote";
 import { Alert, Button, StyleSheet, Text, View } from "react-native";
 
+import { AccountButton } from "./AccountView";
 import { forget } from "./connection";
 import { Editor } from "./Editor";
 import { StoreButton } from "./StoreView";
@@ -28,6 +29,7 @@ export function Remote({ host }: { host: RemoteHost }) {
         <Text accessibilityLiveRegion="polite" style={styles.state}>
           {STATES[state]}
         </Text>
+        <AccountButton host={host} isOnline={state === "online"} />
         <StoreButton host={host} isOnline={state === "online"} />
         <Button onPress={state === "refused" ? forget : confirm} title="Pairing を解除" />
       </View>

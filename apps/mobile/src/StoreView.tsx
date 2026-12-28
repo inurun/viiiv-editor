@@ -18,46 +18,12 @@ import {
 } from "@viiiv/client";
 import type { RemoteHost } from "@viiiv/remote";
 import { useState } from "react";
-import {
-  Alert,
-  Button,
-  Modal,
-  Platform,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { Button, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+
+import { confirm, Failure, useAction } from "./action";
+import { Sheet } from "./Sheet";
 
 export type StoreAccess = Pick<RemoteHost, "store" | "manager">;
-
-function useAction() {
-  const [isPending, setIsPending] = useState(false);
-  const [error, setError] = useState("");
-  function run(action: () => Promise<void>) {
-    setIsPending(true);
-    setError("");
-    action()
-      .catch((reason) => setError(String(reason)))
-      .finally(() => setIsPending(false));
-  }
-  return { isPending, error, run };
-}
-
-const Failure = ({ error }: { error: string }) =>
-  error !== "" && (
-    <Text accessibilityRole="alert" style={styles.error}>
-      {error}
-    </Text>
-  );
-
-// Tells what is about to happen before it does.
-const confirm = (label: string, note: string, run: () => void) =>
-  Alert.alert(label, note, [
-    { text: "やめる", style: "cancel" },
-    { text: label, style: "destructive", onPress: run },
-  ]);
 
 export function StoreButton({ host, isOnline }: { host: StoreAccess; isOnline: boolean }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -78,20 +44,9 @@ export function StoreButton({ host, isOnline }: { host: StoreAccess; isOnline: b
         onPress={open}
         title={count > 0 ? `Plugin（許可待ち ${count}）` : "Plugin"}
       />
-      <Modal
-        animationType="slide"
-        onRequestClose={() => setIsOpen(false)}
-        presentationStyle="pageSheet"
-        visible={isOpen}
-      >
-        <View style={styles.header}>
-          <Text accessibilityRole="header" style={styles.title}>
-            Plugin ストアと更新
-          </Text>
-          <Button onPress={() => setIsOpen(false)} title="閉じる" />
-        </View>
+      <Sheet close={() => setIsOpen(false)} isOpen={isOpen} title="Plugin ストアと更新">
         <StoreView host={host} isOnline={isOnline} />
-      </Modal>
+      </Sheet>
     </>
   );
 }
@@ -333,14 +288,6 @@ function Origin({ endpoint, set }: { endpoint: Endpoint; set: (origin: string | 
 }
 
 const styles = StyleSheet.create({
-  header: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    padding: 16,
-    // The sheet covers the whole screen on Android.
-    paddingTop: Platform.OS === "android" ? 48 : 16,
-  },
   store: { gap: 16, paddingHorizontal: 8, paddingBottom: 32 },
   old: { opacity: 0.5 },
   title: { fontSize: 16, fontWeight: "bold" },
@@ -351,5 +298,4 @@ const styles = StyleSheet.create({
   actions: { flexDirection: "row", flexWrap: "wrap" },
   approval: { gap: 4, padding: 8, borderWidth: 1, borderColor: "#c80" },
   input: { borderWidth: 1, borderColor: "#ccc", padding: 8 },
-  error: { color: "crimson" },
 });
