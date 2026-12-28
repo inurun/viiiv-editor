@@ -262,7 +262,8 @@ impl Access {
                 let (capability, command) =
                     self.declared(&call.command, Capability::command, is_named)?;
                 let place = self.place(command.folder);
-                let call = CommandCall::new(command, call.values, place)?;
+                let call =
+                    CommandCall::new(command, call.values, place, self.folders.work.clone())?;
                 (capability, Task::Command(call))
             }
             api::Task::SendHttp(call) => {

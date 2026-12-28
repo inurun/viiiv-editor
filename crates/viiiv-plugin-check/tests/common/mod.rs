@@ -121,6 +121,7 @@ impl Fixture {
         let folders = Folders {
             project: self.dir.path().to_owned(),
             plugin_data: self.dir.path().join("data"),
+            work: self.dir.path().join("work"),
         };
         let grant = Grant {
             approved: approved.clone(),

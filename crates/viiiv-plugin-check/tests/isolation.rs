@@ -49,6 +49,7 @@ fn an_unresponsive_plugin_delays_neither_the_host_nor_the_others() {
             let folders = viiiv_plugin_host::Folders {
                 project: dir.clone(),
                 plugin_data: dir.clone(),
+                work: dir.clone(),
             };
             f.runtime
                 .load(installed, Grant::default(), folders)

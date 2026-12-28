@@ -269,6 +269,7 @@ fn damaged_code_is_compiled_again() {
     let folders = viiiv_plugin_host::Folders {
         project: f.dir.path().to_owned(),
         plugin_data: f.dir.path().to_owned(),
+        work: f.dir.path().to_owned(),
     };
     let error = f.runtime.load(&installed, Grant::default(), folders);
     assert!(matches!(error, Err(Error::InvalidComponent(_))));

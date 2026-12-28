@@ -47,6 +47,7 @@ pub fn check(component: &Path, source: Tier) -> Result<Report> {
     let folders = Folders {
         project: dir.to_owned(),
         plugin_data: dir.join("data"),
+        work: dir.join("work"),
     };
     let mut check = Check {
         plugin: runtime.load(&installed, Grant::default(), folders.clone())?,

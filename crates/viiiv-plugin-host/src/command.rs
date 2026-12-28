@@ -1,7 +1,11 @@
+use std::fs;
 use std::io::{self, Read};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
 
 use crate::error::{Error, Result};
 use crate::folder::{Place, is_inner_path, resolve};
@@ -31,6 +35,7 @@ pub(crate) struct CommandCall {
     program: String,
     args: Vec<Value>,
     place: Place,
+    work: PathBuf,
 }
 
 #[derive(Debug)]
@@ -40,7 +45,12 @@ enum Value {
 }
 
 impl CommandCall {
-    pub(crate) fn new(command: &Command, values: Vec<String>, place: Place) -> Result<Self> {
+    pub(crate) fn new(
+        command: &Command,
+        values: Vec<String>,
+        place: Place,
+        work: PathBuf,
+    ) -> Result<Self> {
         let mut values = values.into_iter();
         let mut args = Vec::with_capacity(command.args.len());
         for argument in &command.args {
@@ -63,13 +73,19 @@ impl CommandCall {
             program: command.program.clone(),
             args,
             place,
+            work,
         })
     }
 
     /// Blocks until the program exits or `limit` passes. Returns its standard output.
     pub(crate) fn run(&self, limit: Duration) -> std::result::Result<String, String> {
         let deadline = Instant::now() + limit;
-        let mut child = self.spawn().map_err(|error| error.to_string())?;
+        let start = || {
+            let folder = self.start_folder()?;
+            let child = self.spawn(&folder)?;
+            Ok((folder, child))
+        };
+        let (_folder, mut child) = start().map_err(|error: io::Error| error.to_string())?;
         let result = finish(&mut child, deadline);
         if result.is_err() {
             let _ = child.kill();
@@ -78,7 +94,13 @@ impl CommandCall {
         result
     }
 
-    fn spawn(&self) -> io::Result<Child> {
+    /// Many programs load settings or code from where they start, so nobody can have put anything there.
+    fn start_folder(&self) -> io::Result<TempDir> {
+        fs::create_dir_all(&self.work)?;
+        tempfile::tempdir_in(&self.work)
+    }
+
+    fn spawn(&self, start: &TempDir) -> io::Result<Child> {
         let folder = self.place.create()?;
         let mut command = std::process::Command::new(&self.program);
         for arg in &self.args {
@@ -93,7 +115,7 @@ impl CommandCall {
         command
             .env_clear()
             .envs(environment)
-            .current_dir(&folder)
+            .current_dir(start)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -148,7 +170,8 @@ mod tests {
             folder: Folder::Artifacts,
         };
         let values = values.iter().map(|value| (*value).to_owned()).collect();
-        CommandCall::new(&command, values, Place::new("/data".into(), Vec::new()))
+        let place = Place::new("/data".into(), Vec::new());
+        CommandCall::new(&command, values, place, "/work".into())
     }
 
     #[test]
@@ -175,14 +198,18 @@ mod tests {
     fn run(
         program: &str,
         args: Vec<Value>,
-        folder: std::path::PathBuf,
+        folder: PathBuf,
     ) -> std::result::Result<String, String> {
+        let work = tempfile::tempdir().unwrap();
         let call = CommandCall {
             program: program.into(),
             args,
             place: Place::new(folder, Vec::new()),
+            work: work.path().join("work"),
         };
-        call.run(Duration::from_millis(300))
+        let result = call.run(Duration::from_millis(300));
+        assert_eq!(fs::read_dir(&call.work).unwrap().count(), 0);
+        result
     }
 
     #[cfg(unix)]
@@ -191,6 +218,23 @@ mod tests {
         let args = vec![Value::Text("$HOME `id`; *".into())];
         let output = run("echo", args, std::env::temp_dir());
         assert_eq!(output.unwrap(), "$HOME `id`; *\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_starts_in_an_empty_folder_and_gets_the_full_path_of_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("a.txt"), "content").unwrap();
+        let run = |program, args| run(program, args, folder.path().to_owned());
+        assert_eq!(run("ls", vec![Value::Text("-A".into())]).unwrap(), "");
+        let path = || vec![Value::Path("a.txt".into())];
+        assert_eq!(run("cat", path()).unwrap(), "content");
+        let full = folder.path().join("a.txt");
+        assert_eq!(
+            run("echo", path()).unwrap().trim_end(),
+            full.to_str().unwrap()
+        );
+        assert!(run("cat", vec![Value::Text("a.txt".into())]).is_err());
     }
 
     #[cfg(unix)]

@@ -58,7 +58,7 @@ interface api {
     post,
   }
 
-  /// The Host starts `program` without a shell, in `folder`, with one argument per entry of `args`.
+  /// The Host starts `program` without a shell, in a new and empty folder, with one argument per entry of `args`.
   /// The program sees only the environment variables it needs to start, such as `PATH`.
   record command {
     name: string,
@@ -71,7 +71,7 @@ interface api {
   variant argument {
     literal(string),
     choice(list<string>),
-    /// A relative path that stays inside `folder`, with `/` as the separator and names that Windows accepts.
+    /// The program gets the full path. The plugin gives a relative one that stays inside `folder`, with `/` as the separator and names that Windows accepts.
     path,
   }
 

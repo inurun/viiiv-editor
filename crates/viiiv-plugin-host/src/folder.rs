@@ -9,11 +9,13 @@ pub(crate) const TEMPORARY: &str = "tmp";
 const ARTIFACTS: &str = "artifacts";
 const WINDOWS_DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
 
-/// Both paths must be absolute. `plugin_data` belongs to one plugin and holds no Persisted data.
+/// All paths must be absolute. `plugin_data` belongs to one plugin and holds no Persisted data.
 #[derive(Clone, Debug)]
 pub struct Folders {
     pub project: PathBuf,
     pub plugin_data: PathBuf,
+    /// Programs start in new folders in here. No plugin may name a file in it or above it.
+    pub work: PathBuf,
 }
 
 impl Folders {

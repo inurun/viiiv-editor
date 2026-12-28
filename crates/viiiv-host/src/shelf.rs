@@ -421,6 +421,7 @@ impl Shelf {
         let folders = Folders {
             project,
             plugin_data: self.data_of(id),
+            work: self.dir.join("work"),
         };
         let grant = state.settings.grant(manifest);
         self.runtime.load(installed, grant, folders)
