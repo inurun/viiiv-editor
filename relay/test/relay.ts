@@ -1,14 +1,25 @@
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 
 import { createTestHarness } from "wrangler";
 
-export async function startRelay(vars: Record<string, number> = {}) {
-  const server = createTestHarness({
-    root: `${import.meta.dirname}/..`,
-    workers: [{ configPath: "wrangler.jsonc", vars }],
-  });
+// What `cf build` makes of cloudflare.config.ts, which the harness cannot read itself.
+const BUILT = `${import.meta.dirname}/../.cloudflare/output/v1/workers/default`;
+
+export async function startRelay(vars: Record<string, number | string> = {}) {
+  const built = JSON.parse(await readFile(`${BUILT}/worker.config.json`, "utf8"));
+  const config = {
+    name: built.name,
+    main: `bundle/${built.manifest.mainModule}`,
+    no_bundle: true,
+    compatibility_date: built.compatibilityDate,
+    compatibility_flags: built.compatibilityFlags,
+    exports: built.exports,
+    vars: { SILENCE_LIMIT_MS: built.env.SILENCE_LIMIT_MS.value, ...vars },
+  };
+  const server = createTestHarness({ root: BUILT, workers: [{ config }] });
   const { url } = await server.listen();
   return { url: url.origin.replace(/^http/, "ws"), close: () => server.close() };
 }

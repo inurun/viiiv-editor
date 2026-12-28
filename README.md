@@ -38,6 +38,17 @@ pnpm --filter @viiiv/relay dev
 
 `cargo run -p viiiv-remote --example host -- ws://127.0.0.1:8787 <data-dir> 50000` is a Host without a window. `pnpm --filter @viiiv/relay test:e2e` tests the Host, the Relay and the mobile client together.
 
+## Relay
+
+`pnpm --filter @viiiv/relay run deploy` puts the Relay on your Cloudflare account with [`cf`](https://developers.cloudflare.com/cf/). As it is, anybody who knows its address can use it. These variables, read when it is built, limit it to Hosts with an account:
+
+| Variable | Contents |
+| --- | --- |
+| `AUTH_JWKS_URL` | JWKS with the Ed25519 keys that sign the tokens. Turns the check on |
+| `AUTH_ISSUER`, `AUTH_AUDIENCE` | Expected `iss` and `aud`. Optional |
+
+A Host offers its token as the WebSocket subprotocol `viiiv.jwt.<token>` next to `viiiv.relay.v1`, and only to the official Relay. The address of another Relay is set in the desktop client and needs no account.
+
 ## Releases
 
 The app reads two assets of the latest release on GitHub. Without them, everything except the store and the updates works.
