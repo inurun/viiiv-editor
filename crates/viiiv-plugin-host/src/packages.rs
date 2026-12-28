@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::WasmHash;
 use crate::error::Result;
-use crate::folder::replace;
+use crate::folder::{TEMPORARY, replace};
 use crate::manifest::{PluginId, Tier};
 
 const INDEX: &str = "installed.json";
@@ -72,12 +72,13 @@ impl Packages {
         self.save(index)
     }
 
-    /// Deletes files that no installed plugin uses. No file may be on its way into the index.
+    /// Deletes files that no installed plugin uses, also what an interrupted write left. No file may be on its way into the index.
     pub fn sweep(&self) -> io::Result<()> {
         let used: Vec<_> = self.index.values().map(|p| self.path(p.sha256)).collect();
         for file in fs::read_dir(&self.dir)? {
             let path = file?.path();
-            if path.extension().is_some_and(|e| e == EXTENSION) && !used.contains(&path) {
+            let is_ours = |extension| extension == EXTENSION || extension == TEMPORARY;
+            if path.extension().is_some_and(is_ours) && !used.contains(&path) {
                 fs::remove_file(path)?;
             }
         }
@@ -120,10 +121,12 @@ mod tests {
             source: Source::Catalog,
             sha256,
         };
+        let half = new.with_added_extension("1-1.tmp");
+        fs::write(&half, "ne").unwrap();
         let mut packages = open();
         packages.put(id.clone(), package).unwrap();
         packages.sweep().unwrap();
-        assert!(!old.exists() && new.exists());
+        assert!(!old.exists() && !half.exists() && new.exists());
         assert_eq!(open().get(&id), Some(&package));
 
         packages.remove(&id).unwrap();

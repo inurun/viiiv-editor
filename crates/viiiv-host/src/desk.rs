@@ -241,15 +241,21 @@ impl Desk {
     }
 
     /// Installs or updates a plugin that the store offers with this hash. Takes as long as the download.
-    pub fn install_plugin(&self, id: &PluginId, sha256: WasmHash) -> Reported<()> {
+    /// Nothing is installed if `is_wanted` says no after it.
+    pub fn install_plugin(
+        &self,
+        id: &PluginId,
+        sha256: WasmHash,
+        is_wanted: impl Fn() -> bool,
+    ) -> Reported<()> {
         let shelf = self.shelf()?;
-        self.after_change(shelf.install(id, sha256, |id| self.unload(id)))
+        self.after_change(shelf.install(id, sha256, is_wanted, |id| self.unload(id)))
     }
 
     /// Installs a plugin that nobody checked from a URL or a file on this PC.
-    pub fn sideload_plugin(&self, from: &str) -> Reported<()> {
+    pub fn sideload_plugin(&self, from: &str, is_wanted: impl Fn() -> bool) -> Reported<()> {
         let shelf = self.shelf()?;
-        self.after_change(shelf.sideload(from, |id| self.unload(id)))
+        self.after_change(shelf.sideload(from, is_wanted, |id| self.unload(id)))
     }
 
     pub fn remove_plugin(&self, id: &PluginId) -> Reported<()> {
@@ -288,11 +294,11 @@ impl Desk {
         }
     }
 
+    /// Tells it after a failure too, since a part may be done.
     fn after_change(&self, changed: viiiv_plugin_host::Result<()>) -> Reported<()> {
-        changed.map_err(|error| error.to_string())?;
         self.store_changed();
         self.changed(None);
-        Ok(())
+        changed.map_err(|error| error.to_string())
     }
 
     /// Nothing if the row does not exist.
@@ -559,7 +565,7 @@ impl Desk {
 
     fn shelf(&self) -> Reported<&Shelf> {
         let open = || {
-            let address = Address::parse(&self.catalog);
+            let address = Address::parse_for_development(&self.catalog);
             let shelf = address.and_then(|address| Shelf::open(self.dir.join("plugins"), address));
             shelf.map_err(|error| error.to_string())
         };

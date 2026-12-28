@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::manifest::{Folder, PluginId};
 
+pub(crate) const TEMPORARY: &str = "tmp";
 const ARTIFACTS: &str = "artifacts";
 const WINDOWS_DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
 
@@ -139,7 +140,8 @@ pub(crate) fn resolve(folder: &Path, path: &str) -> io::Result<PathBuf> {
 pub(crate) fn replace(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let temporary = path.with_added_extension(format!("{}-{count}.tmp", std::process::id()));
+    let temporary =
+        path.with_added_extension(format!("{}-{count}.{TEMPORARY}", std::process::id()));
     let write = || {
         let mut file = File::create(&temporary)?;
         parts.iter().try_for_each(|part| file.write_all(part))?;

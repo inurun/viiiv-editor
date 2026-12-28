@@ -47,9 +47,9 @@ The app reads two assets of the latest release on GitHub. Without them, everythi
 | `plugins.json` | Catalog: `{ "format": 1, "plugins": [{ "id", "version", "tier", "name", "description", "url", "sha256" }] }`. `url` is the packed `.wasm`, absolute or relative to the catalog |
 | `latest.json` | [Manifest of the Tauri updater](https://v2.tauri.app/plugin/updater/#static-json-file) |
 
-App updates stay off until `plugins.updater.pubkey` in [`tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) is set. The private key never goes into this repository.
+App updates stay off until `plugins.updater.pubkey` in [`tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) is set. The private key never goes into this repository. A release with updates also needs `bundle.createUpdaterArtifacts`, which stays off until the key exists.
 
-Debug builds of the desktop client read `VIIIV_CATALOG_URL`, `VIIIV_UPDATE_URL` and `VIIIV_UPDATE_PUBKEY` to try other sources, such as `http://127.0.0.1:8000/plugins.json`.
+Debug builds of the desktop client read `VIIIV_CATALOG_URL`, `VIIIV_UPDATE_URL` and `VIIIV_UPDATE_PUBKEY` to try other sources, such as `http://127.0.0.1:8000/plugins.json`. Plugins are sideloaded from `http` on this PC only while the catalog is there too.
 
 ## License
 

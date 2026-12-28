@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -117,6 +117,11 @@ impl Runtime {
                 limits,
             }),
         })
+    }
+
+    /// Deletes the cache of every plugin that is not in `used`.
+    pub fn sweep(&self, used: &[WasmHash]) -> io::Result<()> {
+        self.cache.sweep(used)
     }
 
     /// `source` is where the file came from. A plugin cannot claim another tier.

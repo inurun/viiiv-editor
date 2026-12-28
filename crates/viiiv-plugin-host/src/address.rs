@@ -8,33 +8,49 @@ use crate::error::{Error, Result};
 
 const MAX_REDIRECTS: usize = 5;
 
-/// Where a catalog or a plugin may be downloaded from: `https`, or `http` on this PC for development.
+/// Where a catalog or a plugin may be downloaded from: `https` on another PC.
+/// Only a catalog for development may be on this PC. Then everything may be.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address(Url);
 
 impl Address {
     pub fn parse(text: &str) -> Result<Self> {
-        let url = Url::parse(text.trim()).map_err(|_| refused("not a URL"))?;
-        Self::check(url)
+        Self::check(url_of(text)?, false)
     }
 
-    /// Where `reference` leads from here. It never leaves `https`, so no server can point the Host at this PC.
+    /// Also accepts `http` on this PC.
+    pub fn parse_for_development(text: &str) -> Result<Self> {
+        Self::check(url_of(text)?, true)
+    }
+
+    pub fn is_for_development(&self) -> bool {
+        self.0.scheme() == "http"
+    }
+
+    /// Where `reference` leads from here. No server elsewhere can point the Host at this PC.
     pub(crate) fn follow(&self, reference: &str) -> Result<Self> {
         let url = self.0.join(reference).map_err(|_| refused("not a URL"))?;
-        if self.0.scheme() == "https" && url.scheme() != "https" {
-            return Err(refused("leads away from https"));
-        }
-        Self::check(url)
+        Self::check(url, self.is_for_development())
     }
 
-    fn check(url: Url) -> Result<Self> {
-        let is_loopback = match url.host() {
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            Some(Host::Domain(_)) | None => false,
+    fn check(url: Url, is_for_development: bool) -> Result<Self> {
+        let is_here = match url.host() {
+            Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+            Some(Host::Ipv6(ip)) => {
+                let ip = ip.to_canonical();
+                ip.is_loopback() || ip.is_unspecified()
+            }
+            Some(Host::Domain(name)) => {
+                let name = name.trim_end_matches('.');
+                name == "localhost" || name.ends_with(".localhost")
+            }
+            None => false,
         };
-        if url.scheme() != "https" && !(url.scheme() == "http" && is_loopback) {
-            return Err(refused("not https"));
+        match url.scheme() {
+            "http" if is_for_development && is_here => {}
+            "https" if !is_here => {}
+            "https" => return Err(refused("on this PC")),
+            _ => return Err(refused("not https")),
         }
         if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
             return Err(refused("contains a user name, a password or a fragment"));
@@ -90,6 +106,10 @@ impl Address {
     }
 }
 
+fn url_of(text: &str) -> Result<Url> {
+    Url::parse(text.trim()).map_err(|_| refused("not a URL"))
+}
+
 fn refused(reason: &str) -> Error {
     Error::Download(format!("refused: {reason}"))
 }
@@ -114,7 +134,7 @@ mod tests {
                 stream.write_all(response.as_bytes()).unwrap();
             }
         });
-        Address::parse(&address).unwrap()
+        Address::parse_for_development(&address).unwrap()
     }
 
     fn redirect(location: &str) -> String {
@@ -129,19 +149,24 @@ mod tests {
     }
 
     #[test]
-    fn only_https_and_this_pc_are_accepted() {
-        for address in [
-            "https://example.com/a.wasm",
-            "http://127.0.0.1:1/a",
-            "http://[::1]:1/a",
-        ] {
-            assert!(Address::parse(address).is_ok(), "{address}");
+    fn only_https_is_accepted_and_this_pc_only_for_development() {
+        let https = "https://example.com/a.wasm";
+        assert!(Address::parse(https).is_ok());
+        assert!(Address::parse_for_development(https).is_ok());
+        for address in ["http://127.0.0.1:1/a", "http://[::1]:1/a"] {
+            assert!(Address::parse(address).is_err(), "{address}");
+            assert!(Address::parse_for_development(address).is_ok(), "{address}");
         }
         for address in [
             "",
             "a.wasm",
             "http://example.com/a.wasm",
-            "http://localhost:1/a",
+            "https://localhost:1/a",
+            "https://a.localhost./a",
+            "https://127.0.0.1:1/a",
+            "https://0.0.0.0:1/a",
+            "https://[::1]:1/a",
+            "https://[::ffff:127.0.0.1]:1/a",
             "http://192.168.0.2/a",
             "http://127.0.0.1.example.com/a",
             "file:///etc/passwd",
@@ -152,6 +177,8 @@ mod tests {
             "https://example.com/a#b",
         ] {
             assert!(Address::parse(address).is_err(), "{address}");
+            let parsed = Address::parse_for_development(address);
+            assert!(parsed.is_err(), "{address}");
         }
     }
 
@@ -161,7 +188,12 @@ mod tests {
         let next = https.follow("b.wasm").unwrap();
         assert_eq!(next.0.as_str(), "https://example.com/a/b.wasm");
         assert!(https.follow("https://other.example/b").is_ok());
-        for reference in ["http://127.0.0.1:1/b", "http://example.com/b", "file:///b"] {
+        for reference in [
+            "http://127.0.0.1:1/b",
+            "https://127.0.0.1:1/b",
+            "http://example.com/b",
+            "file:///b",
+        ] {
             assert!(https.follow(reference).is_err(), "{reference}");
         }
     }

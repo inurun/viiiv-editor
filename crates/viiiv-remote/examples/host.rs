@@ -106,7 +106,8 @@ fn run(desk: &Desk, remote: &Remote, line: &str) -> Result<Value> {
             let store = serde_json::to_value(desk.store()?)?;
             let mut offers = store["offers"].as_array().into_iter().flatten();
             if let Some(offer) = offers.find(|offer| offer["id"] == id.as_str()) {
-                desk.install_plugin(&id, serde_json::from_value(offer["sha256"].clone())?)?;
+                let sha256 = serde_json::from_value(offer["sha256"].clone())?;
+                desk.install_plugin(&id, sha256, || true)?;
             }
             desk.decide(&id, |settings, manifest| {
                 settings.approve(manifest, &manifest.capabilities)

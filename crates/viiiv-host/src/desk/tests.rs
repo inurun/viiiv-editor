@@ -157,7 +157,9 @@ impl Client {
     fn install(&self) {
         let sha256 = self.find("offers")["sha256"].clone();
         let sha256 = serde_json::from_value(sha256).unwrap();
-        self.desk.install_plugin(&self.voicevox, sha256).unwrap();
+        self.desk
+            .install_plugin(&self.voicevox, sha256, || true)
+            .unwrap();
     }
 
     fn set_enabled(&self, is_enabled: bool) {

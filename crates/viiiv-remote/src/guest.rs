@@ -101,7 +101,7 @@ pub(crate) struct Guest {
     inputs: Sender<Input>,
     is_stale: Arc<AtomicBool>,
     errands: Sender<Errand>,
-    /// Errands that wait are dropped with the guest, since a revoked device must not install anything.
+    /// Errands that wait or download are dropped with the guest, since a revoked device must not install anything.
     _presence: Arc<()>,
 }
 
@@ -563,7 +563,7 @@ struct Keeper {
 impl Keeper {
     fn run(mut self, errands: &Receiver<Errand>) {
         while let Ok(errand) = errands.recv() {
-            if self.guest.strong_count() == 0 {
+            if !self.is_wanted() {
                 return;
             }
             match errand {
@@ -579,6 +579,10 @@ impl Keeper {
                 }
             }
         }
+    }
+
+    fn is_wanted(&self) -> bool {
+        self.guest.strong_count() > 0
     }
 
     fn update(&mut self) {
@@ -599,8 +603,10 @@ impl Keeper {
         let desk = &self.stage.desk;
         match action {
             Manage::Refresh => desk.refresh_store(),
-            Manage::Install { plugin, sha256 } => desk.install_plugin(&plugin, sha256),
-            Manage::Sideload { from } => desk.sideload_plugin(&from),
+            Manage::Install { plugin, sha256 } => {
+                desk.install_plugin(&plugin, sha256, || self.is_wanted())
+            }
+            Manage::Sideload { from } => desk.sideload_plugin(&from, || self.is_wanted()),
             Manage::Remove { plugin } => desk.remove_plugin(&plugin),
             Manage::Enable { plugin, is_enabled } => desk.decide(&plugin, |settings, manifest| {
                 settings.set_enabled(manifest, is_enabled)

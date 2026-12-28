@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -176,7 +177,7 @@ impl Host {
     fn install(&self, offer: &Value) -> Result<(), String> {
         let plugin = id(offer["id"].as_str().expect("an offer"));
         let sha256 = serde_json::from_value(offer["sha256"].clone()).unwrap();
-        self.desk.install_plugin(&plugin, sha256)
+        self.desk.install_plugin(&plugin, sha256, || true)
     }
 
     fn approve(&self) {
@@ -346,7 +347,7 @@ fn an_official_name_needs_an_official_source() {
         host.server.put(&url, wasm(release));
         let url = format!("{}{url}", host.server.origin);
         for from in [path.to_str().unwrap(), &url] {
-            assert!(host.desk.sideload_plugin(from).is_err(), "{from}");
+            assert!(host.desk.sideload_plugin(from, || true).is_err(), "{from}");
         }
     }
     let extra = wasm("extra");
@@ -380,7 +381,7 @@ fn a_plugin_from_another_source_inherits_no_approval() {
     let path = host.dir.path().join("plugin.wasm");
     let sideload = |host: &Host, release: &str| {
         fs::write(&path, wasm(release)).unwrap();
-        host.desk.sideload_plugin(path.to_str().unwrap())
+        host.desk.sideload_plugin(path.to_str().unwrap(), || true)
     };
     sideload(&host, "none").unwrap();
     let plugin = host.plugin();
@@ -400,9 +401,11 @@ fn a_plugin_from_another_source_inherits_no_approval() {
 
     host.server.release("verified-v3", "verified", "0.3.0");
     assert_eq!(host.offer(), Value::Null, "another tier is no update");
+    assert_eq!(host.plugin()["movedTo"], "verified", "but it is told");
     host.desk.remove_plugin(&id(PLUGIN)).unwrap();
     host.install(&host.offer()).unwrap();
     assert_eq!(host.plugin()["tier"], "verified");
+    assert_eq!(host.plugin()["movedTo"], Value::Null);
     assert_eq!(host.plugin()["approved"], json!([]));
     for release in ["none", "same-namespace"] {
         let error = sideload(&host, release).unwrap_err();
@@ -421,17 +424,102 @@ fn only_files_and_addresses_that_are_safe_to_ask_are_sideloaded() {
         "",
         "plugin.wasm",
         "../plugin.wasm",
-        "//server/share/plugin.wasm",
-        r"\\server\share\plugin.wasm",
         "http://192.0.2.1/plugin.wasm",
         "file:///plugin.wasm",
         "https://user:password@example.com/plugin.wasm",
         folder.to_str().unwrap(),
         text.to_str().unwrap(),
     ] {
-        assert!(host.desk.sideload_plugin(from).is_err(), "{from}");
+        assert!(host.desk.sideload_plugin(from, || true).is_err(), "{from}");
+    }
+    for from in [
+        "//server/share/plugin.wasm",
+        r"\\server\share\plugin.wasm",
+        r"/\server\share\plugin.wasm",
+        r"\/server\share\plugin.wasm",
+        r"\\?\UNC\server\share\plugin.wasm",
+    ] {
+        let error = host.desk.sideload_plugin(from, || true).unwrap_err();
+        assert!(error.contains("not an https URL or"), "{from}: {error}");
     }
     assert_eq!(host.store()["plugins"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn nothing_on_this_pc_is_asked_unless_the_catalog_is_there_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = Desk::new(dir.path().to_owned());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for address in ["http://127.0.0.1", "https://127.0.0.1", "https://localhost"] {
+        let from = format!("{address}:{port}/delete-all?x=1");
+        let error = desk.sideload_plugin(&from, || true).unwrap_err();
+        assert!(error.contains("refused: "), "{from}: {error}");
+    }
+    let asked = listener.accept().unwrap_err();
+    assert_eq!(asked.kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn a_plugin_that_is_not_wanted_after_the_download_is_not_installed() {
+    let host = Host::start();
+    host.server.release("none", "third-party", "0.1.0");
+    let sha256 = serde_json::from_value(host.offer()["sha256"].clone()).unwrap();
+    let is_asked = Cell::new(false);
+    let gone = || {
+        is_asked.set(true);
+        false
+    };
+    assert!(host.desk.install_plugin(&id(PLUGIN), sha256, gone).is_err());
+    assert!(is_asked.take());
+    let from = format!("{}/0.1.0.wasm", host.server.origin);
+    assert!(host.desk.sideload_plugin(&from, gone).is_err());
+    assert!(is_asked.take());
+    assert_eq!(host.plugin(), Value::Null);
+    assert!(host.packages().is_empty());
+}
+
+#[test]
+fn a_removal_that_fails_halfway_leaves_no_running_plugin_with_old_approvals() {
+    let host = Host::start();
+    host.server.release("verified", "verified", "0.1.0");
+    host.install(&host.offer()).unwrap();
+    host.approve();
+    let row = host.insert("a");
+    host.insert("b");
+    host.write(row).unwrap();
+    // A file in the place of the folder cannot be deleted as one.
+    let data = host.dir.path().join("plugins/data").join(PLUGIN);
+    let _ = fs::remove_dir_all(&data);
+    fs::create_dir_all(data.parent().unwrap()).unwrap();
+    fs::write(&data, "").unwrap();
+    assert!(host.desk.remove_plugin(&id(PLUGIN)).is_err());
+    assert_eq!(host.plugin()["approved"], json!([]));
+    assert!(host.write(row).is_err());
+
+    fs::remove_file(&data).unwrap();
+    host.desk.remove_plugin(&id(PLUGIN)).unwrap();
+    assert_eq!(host.plugin(), Value::Null);
+}
+
+#[test]
+fn removed_plugins_leave_nothing_in_the_cache() {
+    let host = Host::start();
+    let cache = || {
+        let files = fs::read_dir(host.dir.path().join("plugins/cache")).unwrap();
+        files
+            .map(|file| file.unwrap().path())
+            .collect::<BTreeSet<_>>()
+    };
+    host.store();
+    let before = cache();
+    assert!(!before.is_empty(), "the bundled plugins stay");
+    host.server.release("verified", "verified", "0.1.0");
+    host.install(&host.offer()).unwrap();
+    assert!(cache().len() > before.len());
+    host.desk.remove_plugin(&id(PLUGIN)).unwrap();
+    assert_eq!(cache(), before);
 }
 
 #[test]

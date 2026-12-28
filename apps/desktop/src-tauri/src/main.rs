@@ -138,12 +138,15 @@ async fn refresh_store(desk: Managed<'_>) -> Reported<()> {
 
 #[tauri::command]
 async fn install_plugin(desk: Managed<'_>, plugin: PluginId, sha256: WasmHash) -> Reported<()> {
-    run(desk, move |desk| desk.install_plugin(&plugin, sha256)).await
+    run(desk, move |desk| {
+        desk.install_plugin(&plugin, sha256, || true)
+    })
+    .await
 }
 
 #[tauri::command]
 async fn sideload_plugin(desk: Managed<'_>, from: String) -> Reported<()> {
-    run(desk, move |desk| desk.sideload_plugin(&from)).await
+    run(desk, move |desk| desk.sideload_plugin(&from, || true)).await
 }
 
 #[tauri::command]

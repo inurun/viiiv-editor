@@ -124,8 +124,14 @@ export async function startEngine() {
 // Offers one release of the test plugin, which is in crates/viiiv-plugin-check/tests/hostile.
 export async function startCatalog() {
   const files = new Map<string, string | Buffer>();
-  const server = createServer(({ url }, response) => {
+  let asked: (() => void) | undefined;
+  let released: Promise<void> = Promise.resolve();
+  const server = createServer(async ({ url }, response) => {
     const body = files.get(url!);
+    if (url!.endsWith(".wasm")) {
+      asked?.();
+      await released;
+    }
     response.writeHead(body === undefined ? 404 : 200).end(body);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -154,6 +160,15 @@ export async function startCatalog() {
       files.set(`/${version}.wasm`, wasm);
       files.set("/plugins.json", JSON.stringify({ format: 1, plugins: [plugin] }));
       return `${origin}/${version}.wasm`;
+    },
+    // Holds plugins back from now on. `isAsked` ends when the Host wants one.
+    hold() {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const isAsked = new Promise<void>((tell) => {
+        asked = tell;
+      });
+      released = promise;
+      return { isAsked, release: resolve };
     },
     break: (version: string) => files.set(`/${version}.wasm`, "something else"),
     close: () => server.close(),

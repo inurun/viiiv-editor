@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::fs;
@@ -108,6 +109,22 @@ impl Cache {
             .map_err(|error| io::Error::other(error.to_string()))?;
         let digest = WasmHash::of(&code).0;
         Ok(replace(&self.path(hash, "cwasm"), &[&digest, &code])?)
+    }
+
+    /// Deletes what belongs to no plugin in `used` or to another wasmtime version.
+    pub(crate) fn sweep(&self, used: &[WasmHash]) -> io::Result<()> {
+        let extensions = ["json", "cwasm"];
+        let used = used.iter();
+        let used: HashSet<_> = used
+            .flat_map(|hash| extensions.map(|extension| self.path(*hash, extension)))
+            .collect();
+        for file in fs::read_dir(&self.dir)? {
+            let path = file?.path();
+            if !used.contains(&path) {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
     }
 
     fn path(&self, hash: WasmHash, extension: &str) -> PathBuf {

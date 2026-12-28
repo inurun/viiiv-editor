@@ -225,6 +225,39 @@ describe("one Host", { concurrency: false }, () => {
     }
   });
 
+  test("a phone that is revoked during a download installs nothing", async () => {
+    const catalog = await startCatalog();
+    const manage = async (host: Host, start: () => Promise<Phone>) => {
+      const phone = await start();
+      const { manager, store } = phone.host;
+      await catalog.release("verified", "0.1.0");
+      await manager.refresh();
+      const offer = () => store.get()?.offers.find(({ tier }) => tier === "verified");
+      await until(() => offer() !== undefined);
+      const { isAsked, release } = catalog.hold();
+      const installing = fails(manager.install(offer()!), /./);
+      await isAsked;
+      await host.run("revoke");
+      release();
+      await installing;
+      const other = await start();
+      // The next install waits for the first to end.
+      await until(
+        () => other.host.store.get()?.offers.some(({ tier }) => tier === "official") === true,
+      );
+      const { offers } = other.host.store.get()!;
+      await other.host.manager.install(offers.find(({ tier }) => tier === "official")!);
+      await until(() => other.host.store.get()!.plugins.length > 1);
+      const ids = other.host.store.get()!.plugins.map(({ id }) => id);
+      assert.deepEqual(ids, ["viiiv.plain-speaker", VOICEVOX]);
+    };
+    try {
+      await withHost(1, manage, catalog.url);
+    } finally {
+      catalog.close();
+    }
+  });
+
   test("a changed or repeated frame ends the connection and changes nothing", () =>
     withHost(2, async (host, start) => {
       const phone = await start();

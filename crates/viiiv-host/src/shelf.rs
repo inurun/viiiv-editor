@@ -68,6 +68,8 @@ pub struct PluginView {
     pending: BTreeSet<Capability>,
     endpoints: Vec<EndpointView>,
     update: Option<OfferView>,
+    /// The store has this plugin in another tier, so it is no update.
+    moved_to: Option<Tier>,
 }
 
 #[derive(Serialize)]
@@ -172,25 +174,27 @@ impl Shelf {
             catalog: None,
             catalog_state: CatalogState::Unread,
         };
-        Ok(Self {
+        let shelf = Self {
             dir,
             address,
             runtime,
             bundled,
             installing: Mutex::default(),
             state: Mutex::new(state),
-        })
+        };
+        shelf.sweep(&shelf.state());
+        Ok(shelf)
     }
 
     pub(crate) fn view(&self) -> StoreView {
         let state = self.state();
         let offers = self.offers(&state);
-        let update_of = |manifest: &Manifest| {
+        let offer_of = |manifest: &Manifest| {
             let mut offers = offers.iter();
-            offers.find(|offer| is_update(offer, manifest)).copied()
+            offers.find(|offer| offer.id == manifest.id).copied()
         };
         let manifests = state.registry.iter().map(Installed::manifest);
-        let plugins = manifests.map(|manifest| state.view(manifest, update_of(manifest)));
+        let plugins = manifests.map(|manifest| state.view(manifest, offer_of(manifest)));
         let is_new = |offer: &&&Entry| state.registry.get(&offer.id).is_none();
         StoreView {
             plugins: plugins.collect(),
@@ -237,11 +241,12 @@ impl Shelf {
         };
     }
 
-    /// Installs or updates what the person saw as an offer.
+    /// Installs or updates what the person saw as an offer. `is_wanted` is asked after the download.
     pub(crate) fn install(
         &self,
         id: &PluginId,
         sha256: WasmHash,
+        is_wanted: impl Fn() -> bool,
         unload: impl FnOnce(&PluginId),
     ) -> Result<()> {
         let state = self.state();
@@ -259,15 +264,29 @@ impl Shelf {
                 .ok_or_else(|| refused("no catalog"))?
                 .download(&entry)?,
         };
-        let check = |manifest: &Manifest| entry.describes(manifest);
+        let check = |manifest: &Manifest| {
+            entry.describes(manifest)?;
+            still(&is_wanted)
+        };
         self.put(&wasm, entry.tier, Source::Catalog, check, unload)
     }
 
     /// Installs a plugin that nobody vouches for from a URL or a file on this PC.
-    pub(crate) fn sideload(&self, from: &str, unload: impl FnOnce(&PluginId)) -> Result<()> {
+    pub(crate) fn sideload(
+        &self,
+        from: &str,
+        is_wanted: impl Fn() -> bool,
+        unload: impl FnOnce(&PluginId),
+    ) -> Result<()> {
         let from = from.trim();
         let wasm = if from.contains("://") {
-            download(&Address::parse(from)?)?
+            // Otherwise a paired device could use the services of this PC.
+            let address = if self.address.is_for_development() {
+                Address::parse_for_development(from)?
+            } else {
+                Address::parse(from)?
+            };
+            download(&address)?
         } else {
             read_wasm(&sideload_path(from)?)?
         };
@@ -275,7 +294,7 @@ impl Shelf {
             &wasm,
             Tier::ThirdParty,
             Source::Sideload,
-            |_| Ok(()),
+            |_| still(&is_wanted),
             unload,
         )
     }
@@ -313,7 +332,12 @@ impl Shelf {
             if is_update {
                 state.settings.carry_over(&manifest)?;
             } else {
-                self.forget(&mut state.settings, &id)?;
+                state.settings.forget(&id)?;
+            }
+            // What is loaded still has the old approvals.
+            unload(&id);
+            if !is_update {
+                self.forget_data(&id)?;
             }
             let package = Package {
                 tier,
@@ -322,7 +346,6 @@ impl Shelf {
             };
             state.packages.put(id.clone(), package)?;
             state.registry.put(installed)?;
-            unload(&id);
             if !is_update {
                 state.settings.set_enabled(&manifest, true)?;
             }
@@ -333,7 +356,7 @@ impl Shelf {
         if let Err(error) = &result {
             warn!(?tier, ?source, error = error.kind(), "plugin not installed");
         }
-        let _ = self.state().packages.sweep();
+        self.sweep(&self.state());
         result
     }
 
@@ -347,22 +370,32 @@ impl Shelf {
         if tier == Tier::BuiltIn {
             return Err(refused("a built-in plugin can only be disabled"));
         }
-        self.forget(&mut state.settings, id)?;
+        state.settings.forget(id)?;
+        // What is loaded still has the old approvals.
+        unload(id);
+        self.forget_data(id)?;
         state.packages.remove(id)?;
         state.registry.remove(id);
-        unload(id);
-        let _ = state.packages.sweep();
+        self.sweep(state);
         info!(plugin = id.as_str(), ?tier, "plugin removed");
         Ok(())
     }
 
     /// Plugin Data goes too, because another plugin may take the same id later.
-    fn forget(&self, settings: &mut Settings, id: &PluginId) -> Result<()> {
-        settings.forget(id)?;
+    fn forget_data(&self, id: &PluginId) -> Result<()> {
         match fs::remove_dir_all(self.data_of(id)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
         }
+    }
+
+    /// Files that stay after a failure cost only space until the next time.
+    fn sweep(&self, state: &State) {
+        let bundled = self.bundled.iter().map(|bundled| bundled.entry.sha256);
+        let installed = state.packages.iter().map(|(_, package)| package.sha256);
+        let used: Vec<_> = bundled.chain(installed).collect();
+        let _ = state.packages.sweep();
+        let _ = self.runtime.sweep(&used);
     }
 
     fn data_of(&self, id: &PluginId) -> PathBuf {
@@ -426,7 +459,7 @@ impl State {
         package.is_some_and(|package| package.source == Source::Sideload)
     }
 
-    fn view(&self, manifest: &Manifest, update: Option<&Entry>) -> PluginView {
+    fn view(&self, manifest: &Manifest, offer: Option<&Entry>) -> PluginView {
         let grant = self.settings.grant(manifest);
         let endpoints = manifest.capabilities.iter().filter_map(|c| match c {
             Capability::ConnectHttp(endpoint) => Some(endpoint),
@@ -450,14 +483,19 @@ impl State {
                         .clone(),
                 })
                 .collect(),
-            update: update.map(OfferView::from),
+            moved_to: offer
+                .map(|offer| offer.tier)
+                .filter(|tier| *tier != manifest.tier),
+            update: offer
+                .filter(|offer| is_update(offer, manifest))
+                .map(OfferView::from),
             approved: grant.approved,
         }
     }
 }
 
 fn is_update(offer: &Entry, manifest: &Manifest) -> bool {
-    (&offer.id, offer.tier) == (&manifest.id, manifest.tier) && offer.version > manifest.version
+    offer.tier == manifest.tier && offer.version > manifest.version
 }
 
 /// A file that was changed since it was installed is not run.
@@ -480,11 +518,18 @@ fn reopen(
 /// Even looking at a path of another PC would send it the credentials of this user on Windows.
 fn sideload_path(text: &str) -> Result<PathBuf> {
     let path = PathBuf::from(text);
-    let is_remote = text.starts_with(r"\\") || text.starts_with("//");
+    // Windows takes any mix of both separators for the start of such a path.
+    let is_remote = text.chars().take_while(|c| matches!(c, '/' | '\\')).count() > 1;
     if path.is_absolute() && !is_remote && path.extension().is_some_and(|e| e == "wasm") {
         return Ok(path);
     }
     Err(refused("not an https URL or the full path of a .wasm file"))
+}
+
+fn still(is_wanted: impl Fn() -> bool) -> Result<()> {
+    is_wanted()
+        .then_some(())
+        .ok_or_else(|| refused("the device that asked is gone"))
 }
 
 fn refused(reason: &str) -> Error {
