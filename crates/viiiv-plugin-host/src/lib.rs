@@ -25,7 +25,7 @@ mod bindings {
     });
 }
 
-pub use address::Address;
+pub use address::{Address, agent};
 pub use cache::WasmHash;
 pub use catalog::{Catalog, Entry, download};
 pub use error::{Error, Failure, Result};

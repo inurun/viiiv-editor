@@ -8,8 +8,8 @@ use crate::error::{Error, Result};
 
 const MAX_REDIRECTS: usize = 5;
 
-/// Where a catalog or a plugin may be downloaded from: `https` on another PC.
-/// Only a catalog for development may be on this PC. Then everything may be.
+/// Where the Host itself may ask: `https` on another PC.
+/// Only a server for development may be on this PC. What it names may be there too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address(Url);
 
@@ -58,6 +58,10 @@ impl Address {
         Ok(Self(url))
     }
 
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
     pub(crate) fn names_wasm(&self) -> bool {
         self.0.path().ends_with(".wasm")
     }
@@ -68,21 +72,7 @@ impl Address {
             ureq::Error::BodyExceedsLimit(_) => refused("too large"),
             error => Error::Download(error.to_string()),
         };
-        #[allow(
-            deprecated,
-            reason = "the relay connection uses ring as well, and the other provider needs a C toolchain"
-        )]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = TlsConfig::builder().unversioned_rustls_crypto_provider(provider);
-        let config = ureq::Agent::config_builder()
-            .tls_config(tls.build())
-            .proxy(None)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_global(Some(limit))
-            .user_agent("viiiv")
-            .build();
-        let agent = ureq::Agent::new_with_config(config);
+        let agent = agent(limit);
         let mut address = self.clone();
         for _ in 0..=MAX_REDIRECTS {
             let mut response = agent.get(address.0.as_str()).call().map_err(failed)?;
@@ -104,6 +94,25 @@ impl Address {
         }
         Err(refused("too many redirects"))
     }
+}
+
+/// Sends the requests of the Host itself. Neither a proxy nor a redirect leads them elsewhere.
+pub fn agent(limit: Duration) -> ureq::Agent {
+    #[allow(
+        deprecated,
+        reason = "the relay connection uses ring as well, and the other provider needs a C toolchain"
+    )]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = TlsConfig::builder().unversioned_rustls_crypto_provider(provider);
+    let config = ureq::Agent::config_builder()
+        .tls_config(tls.build())
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(limit))
+        .user_agent("viiiv")
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
 fn url_of(text: &str) -> Result<Url> {
