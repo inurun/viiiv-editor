@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -11,17 +11,22 @@ use viiiv_core::{Body, ClientId, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{Account, Desk, Reported, RowView, Session, Window};
 use viiiv_plugin_host::{Event, Origin, PluginId};
 
-use crate::channel::{Channel, Content, fragments};
+use crate::channel::{Channel, Content, Refused, fragments};
 use crate::link::Frames;
 use crate::store::{Secret, encode};
 use crate::wire::{FromDevice, Manage, Request, ToDevice, Work, artifact_header};
 
 const ARTIFACT_PART_BYTES: u64 = 48 << 10;
 const MAX_CLIENT_CHARS: usize = 64;
+/// A device that has more to say is cut off. It sends again what was not answered.
+const MAX_WAITING_INPUTS: usize = 256;
+const MAX_WAITING_TASKS: usize = 64;
+const MAX_WAITING_ERRANDS: usize = 32;
 
 const CONFLICT: &str = "another device changed this first";
 const NOTHING_TO_REPLAY: &str = "nothing to undo or redo";
 const OTHER_SCRIPT: &str = "another script was opened";
+const REVOKED: &str = "the device is not paired anymore";
 const UNKNOWN_OUTCOME: &str = "the Host restarted before it could tell the outcome";
 
 /// Sends messages to one device. `turn` keeps frames in the order in which they are sealed.
@@ -70,6 +75,28 @@ impl Ledger {
     }
 }
 
+/// What all connections of one paired device share, also those that are gone but still finish something.
+#[derive(Default)]
+pub(crate) struct Standing {
+    ledger: Mutex<Ledger>,
+    is_revoked: AtomicBool,
+}
+
+impl Standing {
+    /// Everything that the device has sent and that has not begun is thrown away.
+    pub(crate) fn revoke(&self) {
+        self.is_revoked.store(true, Ordering::Release);
+    }
+
+    fn is_revoked(&self) -> bool {
+        self.is_revoked.load(Ordering::Acquire)
+    }
+
+    fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Reports a failure if it is dropped before the plugin is done.
 struct Promise(Finished);
 
@@ -87,20 +114,50 @@ enum Input {
     },
     Request(Request),
     Task(Task),
-    Changed,
+    Wake,
 }
 
 enum Errand {
     Watch,
-    Changed,
+    Wake,
     Manage(u32, Manage),
 }
 
-/// One connection of a paired device. It ends when this is dropped, but finishes what it has accepted.
+/// Tells a worker that something changed. However often that happens, only one message waits in its queue.
+/// The worker looks at the flag after every message, so nothing is lost if the queue is full.
+#[derive(Clone, Default)]
+struct Stale(Arc<Flags>);
+
+#[derive(Default)]
+struct Flags {
+    is_stale: AtomicBool,
+    is_waking: AtomicBool,
+}
+
+impl Stale {
+    fn mark<T>(&self, queue: &SyncSender<T>, wake: T) {
+        self.0.is_stale.store(true, Ordering::Release);
+        if !self.0.is_waking.swap(true, Ordering::AcqRel) && queue.try_send(wake).is_err() {
+            self.0.is_waking.store(false, Ordering::Release);
+        }
+    }
+
+    fn woke(&self) {
+        self.0.is_waking.swap(false, Ordering::AcqRel);
+    }
+
+    fn take(&self) -> bool {
+        self.0.is_stale.swap(false, Ordering::AcqRel)
+    }
+}
+
+/// One connection of a paired device. It ends when this is dropped, but finishes what it has accepted,
+/// unless the device is revoked.
 pub(crate) struct Guest {
-    inputs: Sender<Input>,
-    is_stale: Arc<AtomicBool>,
-    errands: Sender<Errand>,
+    inputs: SyncSender<Input>,
+    has_stale_rows: Stale,
+    errands: SyncSender<Errand>,
+    has_stale_store: Stale,
     /// Errands that wait or download are dropped with the guest, since a revoked device must not install anything.
     _presence: Arc<()>,
 }
@@ -112,37 +169,42 @@ impl Guest {
         account: Arc<Account>,
         outlet: Outlet,
         device: String,
-        ledger: Arc<Mutex<Ledger>>,
+        standing: Arc<Standing>,
         salt: Secret,
     ) -> Self {
-        let (inputs, received) = mpsc::channel();
-        let (tasks, queue) = mpsc::channel();
+        let (inputs, received) = mpsc::sync_channel(MAX_WAITING_INPUTS);
+        let (tasks, queue) = mpsc::sync_channel(MAX_WAITING_TASKS);
         let presence = Arc::new(());
-        let (errands, chores) = mpsc::channel();
-        let is_stale = Arc::new(AtomicBool::new(false));
+        let (errands, chores) = mpsc::sync_channel(MAX_WAITING_ERRANDS);
+        let has_stale_rows = Stale::default();
+        let has_stale_store = Stale::default();
+        let has_stale_panel = Stale::default();
         let stage = Stage {
             desk,
             account,
             outlet,
             salt,
+            standing,
             row: Mutex::default(),
         };
         let stage = Arc::new(stage);
         let plugins = Plugins {
             stage: stage.clone(),
+            is_stale: has_stale_panel.clone(),
             shown: None,
         };
         let keeper = Keeper {
             stage: stage.clone(),
             guest: Arc::downgrade(&presence),
+            is_stale: has_stale_store.clone(),
             shown: None,
         };
         let rows = Rows {
             stage,
             tasks,
             device,
-            ledger,
-            is_stale: is_stale.clone(),
+            is_stale: has_stale_rows.clone(),
+            has_stale_panel,
             range: (0, 0),
             shows: 0,
             script: None,
@@ -155,13 +217,14 @@ impl Guest {
         std::thread::spawn(move || keeper.run(&chores));
         Self {
             inputs,
-            is_stale,
+            has_stale_rows,
             errands,
+            has_stale_store,
             _presence: presence,
         }
     }
 
-    pub(crate) fn receive(&self, message: FromDevice) {
+    pub(crate) fn receive(&self, message: FromDevice) -> Result<(), Refused> {
         let input = match message {
             FromDevice::Show { start, count, row } => Input::Show { start, count, row },
             FromDevice::Request(request) => Input::Request(request),
@@ -181,21 +244,19 @@ impl Guest {
                 return self.run_errand(Errand::Manage(id, action));
             }
         };
-        let _ = self.inputs.send(input);
+        self.inputs.try_send(input).map_err(|_| Refused)
     }
 
-    fn run_errand(&self, errand: Errand) {
-        let _ = self.errands.send(errand);
+    fn run_errand(&self, errand: Errand) -> Result<(), Refused> {
+        self.errands.try_send(errand).map_err(|_| Refused)
     }
 
     pub(crate) fn store_changed(&self) {
-        self.run_errand(Errand::Changed);
+        self.has_stale_store.mark(&self.errands, Errand::Wake);
     }
 
     pub(crate) fn changed(&self) {
-        if !self.is_stale.swap(true, Ordering::AcqRel) {
-            let _ = self.inputs.send(Input::Changed);
-        }
+        self.has_stale_rows.mark(&self.inputs, Input::Wake);
     }
 }
 
@@ -204,6 +265,7 @@ struct Stage {
     account: Arc<Account>,
     outlet: Outlet,
     salt: Secret,
+    standing: Arc<Standing>,
     /// The row that the device has selected.
     row: Mutex<Option<RowId>>,
 }
@@ -242,10 +304,10 @@ struct Shown {
 /// Commits what the person does and keeps the rows of the device up to date.
 struct Rows {
     stage: Arc<Stage>,
-    tasks: Sender<Task>,
+    tasks: SyncSender<Task>,
     device: String,
-    ledger: Arc<Mutex<Ledger>>,
-    is_stale: Arc<AtomicBool>,
+    is_stale: Stale,
+    has_stale_panel: Stale,
     range: (usize, usize),
     shows: u64,
     script: Option<String>,
@@ -255,12 +317,11 @@ struct Rows {
 impl Rows {
     fn run(mut self, inputs: &Receiver<Input>) {
         while let Ok(input) = inputs.recv() {
+            if self.stage.standing.is_revoked() {
+                return;
+            }
             match input {
-                Input::Changed => {
-                    self.is_stale.store(false, Ordering::Release);
-                    self.update(false);
-                    let _ = self.tasks.send(Task::Render);
-                }
+                Input::Wake => self.is_stale.woke(),
                 Input::Show { start, count, row } => {
                     self.range = (start, count);
                     self.shows += 1;
@@ -270,13 +331,17 @@ impl Rows {
                     drop(selected);
                     self.update(true);
                     if is_new_row {
-                        let _ = self.tasks.send(Task::Render);
+                        self.has_stale_panel.mark(&self.tasks, Task::Wake);
                     }
                 }
                 Input::Request(request) => self.handle(request),
                 Input::Task(task) => {
                     let _ = self.tasks.send(task);
                 }
+            }
+            if self.is_stale.take() {
+                self.update(false);
+                self.has_stale_panel.mark(&self.tasks, Task::Wake);
             }
         }
     }
@@ -342,9 +407,8 @@ impl Rows {
             return;
         }
         let author = ClientId::from(format!("{}/{client}", self.device));
-        let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-        ledger.settle(&client, settled);
-        drop(ledger);
+        let standing = self.stage.standing.clone();
+        standing.ledger().settle(&client, settled);
 
         let (body, plugin) = match action.into() {
             Work::Commit(body) => (body, None),
@@ -364,6 +428,10 @@ impl Rows {
             body,
         };
         let handled = self.stage.desk.edit(&author, |session| {
+            // Other edits may have kept this one waiting.
+            if standing.is_revoked() {
+                return Err(REVOKED.to_owned());
+            }
             if self.stage.script_of(session) != script {
                 return Err(OTHER_SCRIPT.to_owned());
             }
@@ -373,9 +441,7 @@ impl Rows {
         let result = match (handled, plugin) {
             (Ok(Handled::RunEffect), Some((plugin, row, event))) => {
                 let finished = Finished::default();
-                let mut ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-                ledger.finished.insert(seq, finished.clone());
-                drop(ledger);
+                standing.ledger().finished.insert(seq, finished.clone());
                 let task = Task::Event {
                     promise: Promise(finished),
                     client,
@@ -390,9 +456,7 @@ impl Rows {
                 return;
             }
             (Ok(Handled::Answered(Outcome::Accepted)), Some(_)) => {
-                let ledger = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-                let finished = ledger.finished.get(&seq).cloned();
-                drop(ledger);
+                let finished = standing.ledger().finished.get(&seq).cloned();
                 if let Some(finished) = finished {
                     let _ = self.tasks.send(Task::Repeat {
                         finished,
@@ -434,7 +498,7 @@ enum Task {
         client: String,
         seq: u64,
     },
-    Render,
+    Wake,
     Artifact {
         id: u32,
         plugin: PluginId,
@@ -446,21 +510,19 @@ enum Task {
 /// Does everything that may wait for a plugin.
 struct Plugins {
     stage: Arc<Stage>,
+    is_stale: Stale,
     shown: Option<(RowId, Vec<u8>)>,
 }
 
 impl Plugins {
     fn run(mut self, tasks: &Receiver<Task>) {
         while let Ok(task) = tasks.recv() {
-            let mut waiting: Vec<_> = std::iter::once(task).chain(tasks.try_iter()).collect();
-            let last_render = waiting
-                .iter()
-                .rposition(|task| matches!(task, Task::Render));
-            for (at, task) in waiting.drain(..).enumerate() {
-                match task {
-                    Task::Render if Some(at) != last_render => {}
-                    task => self.perform(task),
-                }
+            if self.stage.standing.is_revoked() {
+                return;
+            }
+            self.perform(task);
+            if self.is_stale.take() {
+                self.render();
             }
         }
     }
@@ -489,7 +551,7 @@ impl Plugins {
                 let result = finished.wait().clone();
                 self.answer(&client, seq, result);
             }
-            Task::Render => self.render(),
+            Task::Wake => self.is_stale.woke(),
             Task::Artifact {
                 id,
                 plugin,
@@ -519,6 +581,7 @@ impl Plugins {
     }
 
     fn render(&mut self) {
+        self.is_stale.take();
         let Some(row) = self.stage.row() else {
             self.shown = None;
             return;
@@ -569,6 +632,7 @@ impl Plugins {
 struct Keeper {
     stage: Arc<Stage>,
     guest: Weak<()>,
+    is_stale: Stale,
     /// Nothing until the device asks for the store. The account comes with it.
     shown: Option<Kept>,
 }
@@ -590,12 +654,15 @@ impl Keeper {
                     self.shown = Some(Kept::default());
                     self.update();
                 }
-                Errand::Changed => self.update(),
+                Errand::Wake => self.is_stale.woke(),
                 Errand::Manage(id, action) => {
                     let error = self.manage(action).err();
                     self.update();
                     self.stage.outlet.send(&ToDevice::Managed { id, error });
                 }
+            }
+            if self.is_stale.take() {
+                self.update();
             }
         }
     }

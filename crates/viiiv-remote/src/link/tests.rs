@@ -314,6 +314,63 @@ fn a_code_pairs_one_device_which_stays_paired_until_it_is_revoked() {
 }
 
 #[test]
+fn what_a_revoked_device_has_sent_is_thrown_away() {
+    let mut host = Host::start(1);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let rows = host.show(&phone, None);
+    let id = host.remote.view().devices[0].id.clone();
+    let desk = host.desk.clone();
+    // Nothing can be edited meanwhile, so all of it waits, even after the connection is gone.
+    desk.with(|_| {
+        for seq in 1..=9 {
+            host.tell(&phone, &set_text(&rows, seq, 1, "revoked"));
+        }
+        host.send(phone.connection, CLOSED, &[]);
+        host.remote.revoke(&id).unwrap();
+    })
+    .unwrap();
+    drop(desk);
+    let host = host.restart();
+    assert_eq!(host.text(1), text_of(0));
+}
+
+#[test]
+fn a_device_that_sends_more_than_may_wait_is_cut_off_and_can_come_back() {
+    let mut host = Host::start(1);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let rows = host.show(&phone, None);
+    let desk = host.desk.clone();
+    let accepted = desk.with(|_| {
+        (1..1_000_u64)
+            .take_while(|seq| {
+                let text = seq.to_string();
+                host.tell(&phone, &set_text(&rows, *seq, 1, &text))
+                    .is_empty()
+            })
+            .count()
+    });
+    let accepted = accepted.unwrap();
+    assert!((200..300).contains(&accepted), "{accepted}");
+    assert!(!host.remote.view().devices[0].is_connected);
+
+    // What was accepted is still done, though nobody hears the replies.
+    let deadline = std::time::Instant::now() + WAIT;
+    while host.text(1) != accepted.to_string() {
+        assert!(std::time::Instant::now() < deadline, "{}", host.text(1));
+        let _ = host.waiting.try_recv();
+    }
+    let phone = host.connect(&device, None).unwrap();
+    let next = u64::try_from(accepted).unwrap() + 1;
+    host.tell(&phone, &set_text(&rows, next, 1, "back"));
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    assert_eq!(host.text(1), "back");
+}
+
+#[test]
 fn a_copied_greeting_or_frame_changes_nothing() {
     let mut host = Host::start(1);
     let device = KeyPair::random().unwrap();

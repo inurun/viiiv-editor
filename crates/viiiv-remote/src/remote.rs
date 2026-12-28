@@ -8,10 +8,12 @@ use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 use viiiv_host::{Account, Desk, Reported};
 
-use crate::guest::{Guest, Ledger, Outlet};
+use crate::channel::Refused;
+use crate::guest::{Guest, Outlet, Standing};
 use crate::link::{self, Link, Route};
 use crate::pairing::{Offer, room};
 use crate::store::{Device, DeviceKey, KeyPair, Relay, Secret, Settings, Store, encode};
+use crate::wire::FromDevice;
 
 pub const OFFICIAL_RELAY: &str = "wss://relay.viiiv.inurun.work";
 
@@ -49,7 +51,7 @@ struct State {
     offer: Option<Offer>,
     /// A device has one guest at most. The number tells it from an earlier one.
     guests: HashMap<DeviceKey, (u64, Guest)>,
-    ledgers: HashMap<DeviceKey, Arc<Mutex<Ledger>>>,
+    standings: HashMap<DeviceKey, Arc<Standing>>,
     /// Whose account the link uses.
     user: Option<String>,
 }
@@ -93,7 +95,7 @@ impl Remote {
                 link: Link::Off,
                 offer: None,
                 guests: HashMap::new(),
-                ledgers: HashMap::new(),
+                standings: HashMap::new(),
                 user: account.user_id(),
             }),
             relay,
@@ -226,7 +228,9 @@ impl Remote {
             state.store.change(keep)?;
             state.offer.take_if(|offer| offer.device == Some(key));
             state.guests.remove(&key);
-            state.ledgers.remove(&key);
+            if let Some(standing) = state.standings.remove(&key) {
+                standing.revoke();
+            }
             let _ = self.dismissed.send(key);
             info!("device revoked");
             Ok(())
@@ -297,14 +301,14 @@ impl Remote {
         if state.store.device(&device).is_none() {
             return false;
         }
-        let ledger = state.ledgers.entry(device).or_default().clone();
+        let standing = state.standings.entry(device).or_default().clone();
         let salt = state.store.settings().room_secret.clone();
         let guest = Guest::start(
             self.desk.clone(),
             self.account.clone(),
             outlet,
             device.id(),
-            ledger,
+            standing,
             salt,
         );
         state.guests.insert(device, (number, guest));
@@ -318,11 +322,18 @@ impl Remote {
         true
     }
 
-    pub(crate) fn with_guest(&self, number: u64, device: &DeviceKey, run: impl FnOnce(&Guest)) {
+    /// Fails if the device sends more than its guest may keep waiting. Does nothing for a guest that is gone.
+    pub(crate) fn receive(
+        &self,
+        number: u64,
+        device: &DeviceKey,
+        message: FromDevice,
+    ) -> Result<(), Refused> {
         let state = self.state();
         let guest = state.guests.get(device);
-        if let Some((_, guest)) = guest.filter(|(current, _)| *current == number) {
-            run(guest);
+        match guest.filter(|(current, _)| *current == number) {
+            Some((_, guest)) => guest.receive(message),
+            None => Ok(()),
         }
     }
 

@@ -473,15 +473,16 @@ impl Session {
                 }
             },
             Peer::Welcome(mut secured) => {
+                let number = connection.into();
                 let message = secured.read::<FromDevice>(payload);
-                if message.is_err() {
-                    remote.part(connection.into(), &secured.device);
+                let received = message.and_then(|message| match message {
+                    Some(message) => remote.receive(number, &secured.device, message),
+                    None => Ok(()),
+                });
+                if received.is_err() {
+                    remote.part(number, &secured.device);
                 }
-                if let Some(message) = message? {
-                    remote.with_guest(connection.into(), &secured.device, |guest| {
-                        guest.receive(message);
-                    });
-                }
+                received?;
                 Peer::Welcome(secured)
             }
         };
