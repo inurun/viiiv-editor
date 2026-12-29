@@ -1,14 +1,14 @@
 import { SURFACES, type Capability, type Row, type Surface, type Time } from "@viiiv/client";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
-const NO_FILES = "開発用の Host はファイルを書き出しません";
+const NO_FILES = "The development Host writes no files";
 const SAMPLE_RATE = 8_000;
 const MORA_SECONDS = 0.15;
 const ENGINE = "http://127.0.0.1:50021";
-const SPEAKERS = ["ナレーション", "話者 A", "話者 B", "話者 C"];
+const SPEAKERS = ["Narration", "Speaker A", "Speaker B", "Speaker C"];
 const STYLES = [
-  { value: "1", label: "開発用の声（低い）", base: 4.6 },
-  { value: "2", label: "開発用の声（高い）", base: 5.4 },
+  { value: "1", label: "Test voice (low)", base: 4.6 },
+  { value: "2", label: "Test voice (high)", base: 5.4 },
 ];
 
 // Each value belongs to one plugin, as ext does. The Script itself is the row 0.
@@ -92,10 +92,10 @@ export const speaker: DevPlugin = {
         stack("root", null, "column"),
         ...cast.flatMap((name, at) => [
           stack(`speaker:${at}`, "root", "row"),
-          field(`name:${at}`, `speaker:${at}`, "話者の名前", name, "名前"),
-          button(`remove:${at}`, `speaker:${at}`, "外す"),
+          field(`name:${at}`, `speaker:${at}`, "Speaker name", name, "Name"),
+          button(`remove:${at}`, `speaker:${at}`, "Remove"),
         ]),
-        button("add", "root", "話者を追加"),
+        button("add", "root", "Add speaker"),
       ];
     }
     const root = stack("root", null, "row");
@@ -111,7 +111,7 @@ export const speaker: DevPlugin = {
         parent: "root",
         kind: "toggle-group",
         slot: "speaker",
-        label: "話者",
+        label: "Speaker",
         values: cast.filter((name) => name === assigned),
         options: cast.map((name) => ({ value: name, label: name })),
         isMultiple: false,
@@ -120,12 +120,12 @@ export const speaker: DevPlugin = {
   },
   act(_, action, { settings }) {
     const cast = castOf(settings);
-    if (action === "add") return { ext: [...cast, `話者 ${cast.length + 1}`] };
+    if (action === "add") return { ext: [...cast, `Speaker ${cast.length + 1}`] };
     return { ext: cast.filter((_name, at) => action !== `remove:${at}`) };
   },
   setSlot(_, slot, value, { settings }) {
     if (slot === "speaker") return { ext: (value as string[] | null)?.[0] };
-    if (typeof value !== "string" || value.trim() === "") throw "名前を入力してください";
+    if (typeof value !== "string" || value.trim() === "") throw "Enter a name";
     return { ext: castOf(settings).map((name, at) => (slot === `name:${at}` ? value : name)) };
   },
 };
@@ -188,7 +188,7 @@ export const voicevox: DevPlugin = {
       id: "audio",
       parent,
       kind: "audio",
-      label: "再生",
+      label: "Play",
       artifact,
       action: voice?.text === line ? "synthesize" : "read",
       isReady: artifacts.has(artifact),
@@ -209,10 +209,10 @@ export const voicevox: DevPlugin = {
         options,
       });
     }
-    const list = hasSpeakers ? "話者一覧を更新" : "話者一覧を取得";
+    const list = hasSpeakers ? "Refresh voices" : "Load voices";
     nodes.push(button("speakers", "voice", list));
     if (!voice || line === "") return nodes;
-    if (voice.text !== line) return [...nodes, button("read", "root", "読みを取得")];
+    if (voice.text !== line) return [...nodes, button("read", "root", "Get reading")];
     const artifact = artifactOf(voice);
     nodes.push(
       {
@@ -229,7 +229,7 @@ export const voicevox: DevPlugin = {
       stack("controls", "root", "row"),
       audio(artifact, "controls"),
     );
-    if (voice.pitch) nodes.push(button("reset", "controls", "抑揚を戻す"));
+    if (voice.pitch) nodes.push(button("reset", "controls", "Reset intonation"));
     return nodes;
   },
   act(row, action) {
@@ -242,7 +242,7 @@ export const voicevox: DevPlugin = {
         },
       };
     }
-    if (!voice) throw "話者を選んでください";
+    if (!voice) throw "Choose a voice";
     if (action === "read") return { job: () => ({ ext: { style: voice.style, text: row.text } }) };
     if (action === "reset") return { ext: { style: voice.style, text: voice.text } };
     return {
@@ -276,8 +276,8 @@ export const timeline: DevPlugin = {
       .flatMap(({ id, text: line, time }) => [
         stack(`row:${id}`, "root", "row"),
         caption(`text:${id}`, `row:${id}`, line),
-        field(`startMs:${id}`, `row:${id}`, "始まり", seconds(time?.startMs), "秒"),
-        field(`endMs:${id}`, `row:${id}`, "終わり", seconds(time?.endMs), "秒"),
+        field(`startMs:${id}`, `row:${id}`, "Start", seconds(time?.startMs), "s"),
+        field(`endMs:${id}`, `row:${id}`, "End", seconds(time?.endMs), "s"),
       ]),
   ],
   act: () => ({}),
@@ -286,9 +286,9 @@ export const timeline: DevPlugin = {
     const { [end]: _old, ...time } =
       rows.find((row) => row.id === Number(id))?.time ?? ({} as Time);
     const ms = Math.round(Number(value) * 1_000);
-    if (Number.isNaN(ms)) throw "時刻は秒で入力してください";
+    if (Number.isNaN(ms)) throw "Enter a time in seconds";
     const next: Time = value ? { ...time, [end]: ms } : time;
-    if ((next.endMs ?? Infinity) < (next.startMs ?? 0)) throw "終わりが始まりより前になります";
+    if ((next.endMs ?? Infinity) < (next.startMs ?? 0)) throw "The end would come before the start";
     return { time: { row: Number(id), time: next } };
   },
 };
@@ -307,7 +307,7 @@ export const subtitle: DevPlugin = {
         parent: "root",
         kind: "toggle-group",
         slot: "format",
-        label: "形式",
+        label: "Format",
         values: [format],
         options: ["SRT", "VTT"].map((label) => ({ value: label.toLowerCase(), label })),
         isMultiple: false,
@@ -317,19 +317,19 @@ export const subtitle: DevPlugin = {
         parent: "root",
         kind: "switch",
         slot: "skip",
-        label: "時刻のない行を飛ばす",
+        label: "Skip lines without a time",
         value: skip,
       },
-      button("export", "root", "書き出す"),
+      button("export", "root", "Export"),
       field(
         "paste",
         "root",
-        "SRT / VTT の取り込み",
+        "Import SRT / VTT",
         draft ?? "",
-        "字幕ファイルの中身を貼り付ける",
+        "Paste the contents of a subtitle file",
         true,
       ),
-      ...(draft ? [button("import", "root", "台本の終わりに入れる")] : []),
+      ...(draft ? [button("import", "root", "Add to the end of the script")] : []),
     ];
   },
   act({ ext }, action) {
@@ -357,7 +357,7 @@ export const audioExport: DevPlugin = {
     const { gap = 0.3, skip = false } = (ext["viiiv.audio-export"] ?? {}) as AudioExport;
     return [
       stack("root", null, "column"),
-      caption("gap-label", "root", `行の間隔 ${gap.toFixed(1)} 秒`),
+      caption("gap-label", "root", `Gap between lines ${gap.toFixed(1)} s`),
       {
         id: "gap",
         parent: "root",
@@ -373,10 +373,10 @@ export const audioExport: DevPlugin = {
         parent: "root",
         kind: "switch",
         slot: "skip",
-        label: "音声のない行を飛ばす",
+        label: "Skip lines without audio",
         value: skip,
       },
-      button("export", "root", "WAV に書き出す"),
+      button("export", "root", "Export WAV"),
     ];
   },
   act: () => {
@@ -396,18 +396,16 @@ export const templates: DevPlugin = {
   surfaces: ["settings-page", "plugin-page"],
   render(_, { surface }) {
     const isSettings = surface === "settings-page";
-    const [action, label] = isSettings ? ["apply", "この台本に使う"] : ["remove", "削除"];
+    const [action, label] = isSettings ? ["apply", "Use in this script"] : ["remove", "Remove"];
     return [
       stack("root", null, "column"),
-      ...(saved.size === 0 ? [caption("empty", "root", "テンプレートはまだありません")] : []),
+      ...(saved.size === 0 ? [caption("empty", "root", "No templates yet")] : []),
       ...[...saved.keys()].flatMap((name) => [
         stack(`template:${name}`, "root", "row"),
         caption(`name:${name}`, `template:${name}`, name),
         button(`${action}:${name}`, `template:${name}`, label!),
       ]),
-      ...(isSettings
-        ? [field("save", "root", "この台本の設定をテンプレートに保存", "", "テンプレートの名前")]
-        : []),
+      ...(isSettings ? [field("save", "root", "Save as template", "", "Template name")] : []),
     ];
   },
   act(_, action) {
@@ -433,10 +431,10 @@ export const everywhere: DevPlugin = {
     ...(kind === "section" && surface.startsWith("line-")
       ? []
       : [
-          caption("text", "root", `例：${SURFACES[surface]}`),
+          caption("text", "root", `Example: ${SURFACES[surface]}`),
           ...(surface === "line-row"
             ? []
-            : [button("accept", "root", ext["com.example.everywhere"] ? "採用済み" : "採用")]),
+            : [button("accept", "root", ext["com.example.everywhere"] ? "Applied" : "Apply")]),
         ]),
   ],
   act: () => ({ ext: true }),

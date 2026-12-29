@@ -24,5 +24,5 @@ export function useAudio(
     act(node.action);
   }
 
-  return { label: node.isReady ? node.label : `作って${node.label}`, press };
+  return { label: node.isReady ? node.label : `Make and ${node.label.toLowerCase()}`, press };
 }

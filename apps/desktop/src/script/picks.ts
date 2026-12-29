@@ -6,13 +6,14 @@ type Keys = { shiftKey: boolean };
 // The rows that a person has marked to change together. Apart from the selection, which the others see.
 export function createPicks() {
   let picked: readonly number[] = [];
+  let marked: ReadonlySet<number> = new Set();
   let last: number | null = null;
   const rowListeners = createListeners<number>();
   const listeners = createListeners<null>();
 
   function set(next: readonly number[]) {
-    const [before, after] = [new Set(picked), new Set(next)];
-    picked = next;
+    const [before, after] = [marked, new Set(next)];
+    [picked, marked] = [next, after];
     for (const id of before) if (!after.has(id)) rowListeners.notify(id);
     for (const id of after) if (!before.has(id)) rowListeners.notify(id);
     listeners.notify(null);
@@ -21,7 +22,7 @@ export function createPicks() {
   return {
     all: () => picked,
     subscribe: (listener: () => void) => listeners.subscribe(null, listener),
-    has: (id: number) => picked.includes(id),
+    has: (id: number) => marked.has(id),
     subscribeRow: rowListeners.subscribe,
     // Shift reaches from the last one within `ids`, which are the loaded rows.
     press(id: number, { shiftKey }: Keys, ids: readonly number[]) {
@@ -31,7 +32,7 @@ export function createPicks() {
         const range = ids.slice(Math.min(from, to), Math.max(from, to) + 1);
         return set([...new Set([...picked, ...range])]);
       }
-      set(picked.includes(id) ? picked.filter((other) => other !== id) : [...picked, id]);
+      set(marked.has(id) ? picked.filter((other) => other !== id) : [...picked, id]);
     },
     // Those that are gone are not marked anymore.
     leave(gone: ReadonlySet<number>) {

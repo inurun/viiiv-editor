@@ -18,7 +18,7 @@ viiiv plugin pack <target>/wasm32-unknown-unknown/release/my_plugin.wasm my-plug
 viiiv plugin check my-plugin.wasm
 ```
 
-アプリでは、Plugin ストアの「ストア外から入れる」に `my-plugin.wasm` のフルパスを渡して試す。ストア外から入れるときは、`tier` を `ThirdParty` にしておく。
+アプリでは、Plugin ストアの「Install from file or URL」に `my-plugin.wasm` のフルパスを渡して試す。ストア外から入れるときは、`tier` を `ThirdParty` にしておく。
 
 ## 守ること
 

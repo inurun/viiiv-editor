@@ -25,11 +25,11 @@ export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean
   const { isSigningIn, problem } = account;
   // What a person has just done says more than what happened before.
   const shown = action.error ?? (action.isPending ? null : problem);
-  const browser = isElsewhere ? "相手の PC のブラウザ" : "ブラウザ";
+  const browser = isElsewhere ? "the browser of that PC" : "the browser";
 
   return (
-    <section aria-label="アカウント">
-      <h2>アカウント（{PLANS[account.plan]}）</h2>
+    <section aria-label="Account">
+      <h2>Account ({PLANS[account.plan]})</h2>
       {account.plan !== "none" ? (
         <>
           <p>{account.email}</p>
@@ -38,19 +38,19 @@ export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean
               disabled={action.isPending}
               onClick={() => action.mutate(accountManager.refresh)}
             >
-              プランを更新
+              Refresh plan
             </Button>
             <Button disabled={action.isPending} onClick={() => action.mutate(openAccountPage)}>
-              アカウントの画面を開く
+              Manage account
             </Button>
             <Confirm
               isBusy={action.isPending}
-              label="ログアウト"
+              label="Sign out"
               note={SIGN_OUT_NOTE}
               run={() => action.mutate(accountManager.signOut)}
             />
           </div>
-          <p className="note">全端末のログアウトやアカウントの削除は、ブラウザの画面で行います。</p>
+          <p className="note">Sign out everywhere or delete your account in the browser.</p>
         </>
       ) : isSigningIn ? (
         <Waiting accountManager={accountManager} action={action} browser={browser} />
@@ -59,7 +59,7 @@ export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean
           disabled={action.isPending}
           onClick={() => action.mutate(accountManager.startSignIn)}
         >
-          {browser}でログイン
+          Sign in with {browser}
         </Button>
       )}
       {shown !== null && <p role="alert">{describeProblem(shown)}</p>}
@@ -72,7 +72,7 @@ type WaitingProps = { action: Action; accountManager: AccountManager; browser: s
 function Waiting({ action, accountManager, browser }: WaitingProps) {
   return (
     <>
-      <p>{browser}でログインを続けてください。</p>
+      <p>Continue in {browser}.</p>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -81,16 +81,16 @@ function Waiting({ action, accountManager, browser }: WaitingProps) {
         }}
       >
         <p>{RETURN_NOTE}</p>
-        <TextField label="ログイン用の URL" name="url" required />
+        <TextField label="Sign-in URL" name="url" required />
         <Button disabled={action.isPending} type="submit">
-          ログイン
+          Sign in
         </Button>
       </form>
       <Button disabled={action.isPending} onClick={() => action.mutate(accountManager.startSignIn)}>
-        もう一度ブラウザを開く
+        Open the browser again
       </Button>
       <Button onClick={() => action.mutate(accountManager.cancelSignIn)} type="button">
-        やめる
+        Cancel
       </Button>
     </>
   );

@@ -1,7 +1,8 @@
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
-export type Tab = { id: string; label: string; content: ReactNode };
+// `group` stands above the first tab that has it.
+export type Tab = { id: string; label: string; group?: string; content: ReactNode };
 
 export const Tabs = ({
   label,
@@ -33,10 +34,15 @@ export const Tabs = ({
     <div className="bar">
       {top}
       <BaseTabs.List aria-label={label} className="list">
-        {tabs.map((tab) => (
-          <BaseTabs.Tab className="tab" key={tab.id} value={tab.id}>
-            {tab.label}
-          </BaseTabs.Tab>
+        {tabs.map((tab, at) => (
+          <Fragment key={tab.id}>
+            {tab.group && tab.group !== tabs[at - 1]?.group && (
+              <span className="group note">{tab.group}</span>
+            )}
+            <BaseTabs.Tab className="tab" value={tab.id}>
+              {tab.label}
+            </BaseTabs.Tab>
+          </Fragment>
         ))}
       </BaseTabs.List>
       {end}

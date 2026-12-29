@@ -29,7 +29,7 @@ export function Select({
   return (
     <BaseSelect.Root items={items} onValueChange={onChange} value={value}>
       <BaseSelect.Trigger aria-label={label} className="button plain select">
-        <BaseSelect.Value placeholder="選んでください" />
+        <BaseSelect.Value placeholder="Choose" />
         <BaseSelect.Icon>
           <CaretDownIcon />
         </BaseSelect.Icon>

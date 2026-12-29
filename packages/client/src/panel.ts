@@ -7,19 +7,19 @@ export type Kind = "line" | "section";
 export type Row = { id: number; kind: Kind; text: string; time?: Time };
 
 export const SURFACES = {
-  "speaker-picker": "話者",
-  "line-form": "台詞の入力",
-  "line-row": "行の印",
-  "line-popover": "提案と指摘",
-  inspector: "行",
-  drawer: "細かい調整",
-  "bottom-panel": "タイムライン",
-  "timeline-track": "トラック",
-  "mode-view": "別の見方",
-  "export-target": "書き出し",
-  "settings-page": "台本の設定",
+  "speaker-picker": "Speakers",
+  "line-form": "Line form",
+  "line-row": "Line marks",
+  "line-popover": "Suggestions",
+  inspector: "Inspector",
+  drawer: "Fine-tune",
+  "bottom-panel": "Timeline",
+  "timeline-track": "Tracks",
+  "mode-view": "Mode",
+  "export-target": "Export",
+  "settings-page": "Script settings",
   "plugin-page": "Plugin",
-  modal: "確認と選択",
+  modal: "Dialog",
 };
 export type Surface = keyof typeof SURFACES;
 

@@ -1,6 +1,9 @@
 import type { Project, Subject } from "./ipc";
 
 const DEFAULT = "default";
+const DAY_MS = 86_400_000;
+// A folder with this in its name has no Scripts yet.
+const PLAIN = "plain";
 
 const make = (
   id: string,
@@ -12,11 +15,18 @@ const make = (
   name,
   path,
   scripts,
+  openedMs: null,
+  isMissing: false,
 });
 
 let projects = [
-  make(DEFAULT, "既定の Project", [DEFAULT, "demo-50000"]),
-  make("drama", "開発用の Project", ["第1話", "第2話"]),
+  make(DEFAULT, "Default Project", [DEFAULT, "demo-50000"]),
+  { ...make("drama", "Test Project", ["Episode 1", "Episode 2"]), openedMs: Date.now() - DAY_MS },
+  {
+    ...make("moved", "Moved Project", [], "/somewhere/moved"),
+    openedMs: Date.now() - 9 * DAY_MS,
+    isMissing: true,
+  },
 ];
 let changed = () => {};
 
@@ -40,7 +50,14 @@ function add(id: string, name: string, path: string | null) {
   return id;
 }
 
-type Args = { name: string; path: string; project: string; script: string; changed: () => void };
+type Args = {
+  name: string;
+  path: string;
+  canMake: boolean;
+  project: string;
+  script: string;
+  changed: () => void;
+};
 
 const commands: Record<string, (args: Args) => unknown> = {
   projects() {
@@ -51,10 +68,19 @@ const commands: Record<string, (args: Args) => unknown> = {
     changed = args.changed;
   },
   create_project: ({ name }) => add(name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"), name, null),
-  register_project({ path }) {
+  register_project({ path, canMake }) {
     const name = path.split("/").at(-1) ?? "";
     if (!path.startsWith("/")) throw "not the full path of a folder";
+    if (name.includes(PLAIN) && !canMake) throw "this folder is not a Project yet";
     return add(name.toLowerCase(), name, path);
+  },
+  relocate_project({ project, path }) {
+    if (!path.startsWith("/")) throw "not the full path of a folder";
+    if (path.includes(PLAIN)) throw "this folder is not a Project yet";
+    projects = projects.map((it) =>
+      it.id === project ? { ...it, path, isMissing: false, scripts: [DEFAULT] } : it,
+    );
+    changed();
   },
   unregister_project({ project }) {
     projects = projects.filter(({ id }) => id !== project);
@@ -80,4 +106,8 @@ export function runProjects(command: string, args: Record<string, unknown> | und
   return run && Promise.resolve(run(args as Args)).then((result) => result ?? null);
 }
 
-export const subjectOfProject = (): Subject => ({ type: "project", id: shown() });
+export function subjectOfProject(): Subject {
+  const { id } = projectOf();
+  projects = projects.map((it) => (it.id === id ? { ...it, openedMs: Date.now() } : it));
+  return { type: "project", id };
+}

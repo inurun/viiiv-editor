@@ -37,61 +37,68 @@ beforeAll(async () => {
       <QueryClientProvider client={client}>
         <PluginsScreen isOnline query="" workspace={null} />
         <StoreScreen query="" />
-        <SettingsScreen back={() => {}} isElsewhere={false} shared={null} />
+        <SettingsScreen
+          back={() => {}}
+          isElsewhere={false}
+          isOnline
+          project={undefined}
+          shared={null}
+          workspace={null}
+        />
       </QueryClientProvider>,
     ),
   );
-  await act(() => vi.waitFor(() => expect(section("入っている Plugin")).not.toBeNull(), 3_000));
+  await act(() => vi.waitFor(() => expect(section("Installed Plugins")).not.toBeNull(), 3_000));
 });
 
 test("opening the store asks for the catalog and shows every tier", async () => {
-  await shows("一覧は最新です");
-  expect(section("入っている Plugin").textContent).toContain("プレーン話者");
-  for (const tier of ["公式", "確認済み", "第三者"]) {
+  await shows("Up to date");
+  expect(section("Installed Plugins").textContent).toContain("Plain Speaker");
+  for (const tier of ["Official", "Verified", "Third-party"]) {
     expect(section(tier).querySelectorAll("article").length).toBeGreaterThan(0);
   }
-  await press("公式");
-  expect(section("第三者")).toBeNull();
-  await press("すべて");
-  expect(section("第三者")).not.toBeNull();
+  await press("Official");
+  expect(section("Third-party")).toBeNull();
+  await press("All");
+  expect(section("Third-party")).not.toBeNull();
 });
 
 test("an update that asks for more is approved again before anything is granted", async () => {
-  await press("入れる", section("com.example.verified"));
-  const plugin = () => section("入っている Plugin").querySelector(`[aria-label*=verified]`)!;
+  await press("Install", section("com.example.verified"));
+  const plugin = () => section("Installed Plugins").querySelector(`[aria-label*=verified]`)!;
   // The access is asked for as soon as the plugin is there.
   await act(() => vi.waitFor(() => expect(dialog()).not.toBeNull()));
-  expect(plugin().textContent).toContain("許可が必要です");
-  expect(dialog().textContent).toContain("pitch のデータを読む");
-  await press("許可する", dialog());
-  await vi.waitFor(() => expect(plugin().textContent).not.toContain("許可が必要です"));
+  expect(plugin().textContent).toContain("Needs access");
+  expect(dialog().textContent).toContain("ReadData of pitch");
+  await press("Allow", dialog());
+  await vi.waitFor(() => expect(plugin().textContent).not.toContain("Needs access"));
 
-  await press("確認済みの例確認済みの例の説明", plugin());
+  await press("Verified exampleAbout Verified example", plugin());
   const detail = () => section("com.example.verified");
-  expect(detail().textContent).toContain("許可を取り消す");
-  await press("0.2.0 に更新", detail());
-  await shows("許可が必要です");
-  await press("許可を確認", detail());
+  expect(detail().textContent).toContain("Revoke");
+  await press("Update to 0.2.0", detail());
+  await shows("Needs access");
+  await press("Review access", detail());
   expect(dialog().querySelectorAll("li")).toHaveLength(1);
-  expect(dialog().textContent).toContain("speed のデータを読む");
-  await act(async () => dialog().querySelector<HTMLElement>("[aria-label=閉じる]")!.click());
+  expect(dialog().textContent).toContain("New accessReadData of speed");
+  await act(async () => dialog().querySelector<HTMLElement>("[aria-label=Close]")!.click());
 
   await toggle(detail());
-  await vi.waitFor(() => expect(detail().textContent).not.toContain("許可を確認"));
-  await press("削除", detail());
-  expect(dialog().textContent).toContain("台本に保存したデータは残ります");
-  await press("削除（実行）", dialog());
-  await vi.waitFor(() => expect(section("入っている Plugin")).not.toBeNull());
-  expect(section("入っている Plugin").textContent).not.toContain("確認済みの例");
+  await vi.waitFor(() => expect(detail().textContent).not.toContain("Review access"));
+  await press("Remove", detail());
+  expect(dialog().textContent).toContain("What it saved in your Scripts stays");
+  await press("Remove", dialog());
+  await vi.waitFor(() => expect(section("Installed Plugins")).not.toBeNull());
+  expect(section("Installed Plugins").textContent).not.toContain("Verified example");
 });
 
 test("a third-party plugin is installed only after a warning", async () => {
-  await press("入れる", section("第三者"));
-  expect(dialog().textContent).toContain("中身を確かめていません");
-  await press("やめる", dialog());
+  await press("Install", section("Third-party"));
+  expect(dialog().textContent).toContain("Not reviewed by viiiv");
+  await press("Cancel", dialog());
   await vi.waitFor(() => expect(dialog()).toBeNull());
 
-  await press("ストア外から入れる");
+  await press("Install from file or URL");
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   async function sideload(from: string) {
     const input = dialog().querySelector("input")!;
@@ -99,32 +106,34 @@ test("a third-party plugin is installed only after a warning", async () => {
       setValue.call(input, from);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await press("入れる", dialog());
+    await press("Install", dialog());
   }
-  expect(dialog().textContent).toContain("中身を確かめていません");
+  expect(dialog().textContent).toContain("Not reviewed by viiiv");
   await sideload("http://example.com/a.wasm");
   await vi.waitFor(() => expect(dialog().textContent).toContain("not an https URL"));
   await sideload("/plugins/a.wasm");
-  await act(() => vi.waitFor(() => expect(dialog()?.textContent).toContain("第三者・ストア外")));
+  await act(() =>
+    vi.waitFor(() => expect(dialog()?.textContent).toContain("Third-party · Not from the Store")),
+  );
   const asked = () => section("com.example.sideloaded");
-  expect(dialog().textContent).toContain("外部プログラムを実行する：ffmpeg");
+  expect(dialog().textContent).toContain("Runffmpeg");
   expect(dialog().querySelector('[role="alert"]')!.textContent).toBe(COMMAND_WARNING);
-  await press("許可する", dialog());
-  await vi.waitFor(() => expect(asked().textContent).not.toContain("許可が必要です"));
+  await press("Allow", dialog());
+  await vi.waitFor(() => expect(asked().textContent).not.toContain("Needs access"));
 });
 
-const app = () => section("viiiv 本体");
+const app = () => section("viiiv app");
 
 test("a new version of the app is shown and applied after a confirmation", async () => {
   const tab = [...container.querySelectorAll<HTMLElement>("[role=tab]")].find(
-    ({ textContent }) => textContent === "更新",
+    ({ textContent }) => textContent === "Updates",
   )!;
   await act(async () => tab.click());
   expect(app().textContent).toContain("viiiv 0.0.0");
-  expect(app().textContent).toContain("0.1.0 に更新できます");
-  await press("0.1.0 に更新", app());
-  expect(dialog().textContent).toContain("再起動します");
-  await press("0.1.0 に更新（実行）", dialog());
-  await vi.waitFor(() => expect(app().textContent).toContain("最新です"));
+  expect(app().textContent).toContain("0.1.0 is available");
+  await press("Update to 0.1.0", app());
+  expect(dialog().textContent).toContain("restarts");
+  await press("Update to 0.1.0", dialog());
+  await vi.waitFor(() => expect(app().textContent).toContain("Up to date"));
   expect(app().textContent).toContain("viiiv 0.1.0");
 });

@@ -14,6 +14,7 @@ import {
   type Person,
   type Row,
   type ScriptKey,
+  type Surface,
   type SurfaceView,
   type Time,
   type Workspace,
@@ -22,7 +23,8 @@ import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import { encode, MAX_REQUEST_BYTES } from "./channel.ts";
 
-const TOO_LARGE = "一度に送れる量（約 1 MB）を超えています。分けて入れてください";
+const TOO_LARGE = "This is more than can be sent at once (about 1 MB). Add it in smaller parts";
+const NOT_LOADED = "Some of these lines are not loaded here. Choose fewer of them";
 const FIRST_RANGE = { start: 0, count: 100 };
 
 // Shows of one connection. The Host tells how many it has answered.
@@ -79,12 +81,21 @@ export type ReplyMessage = {
 type Action =
   | { type: "setText"; row: number; text: string }
   | { type: "setTime"; row: number; time: Time }
-  | { type: "insert"; after: number | null; kind: Kind; texts: readonly string[] }
+  | { type: "insert"; after: number | null; kind: Kind; texts: readonly string[]; like?: number }
+  | { type: "duplicate" | "merge"; rows: readonly number[] }
   | { type: "delete"; rows: readonly number[] }
   | { type: "undo" }
   | { type: "redo" }
   | { type: "act"; plugin: string; view: SurfaceView; action: string }
-  | { type: "setSlot"; plugin: string; view: SurfaceView; slot: string; value: SlotValue };
+  | { type: "setSlot"; plugin: string; view: SurfaceView; slot: string; value: SlotValue }
+  | {
+      type: "setSlots";
+      plugin: string;
+      surface: Surface;
+      rows: readonly number[];
+      slot: string;
+      value: SlotValue;
+    };
 
 type Request = {
   seq: number;
@@ -188,6 +199,8 @@ export function createScript({
   }
 
   const seen = (view: SurfaceView) => panels.seen(view) ?? ver;
+  const seenAll = (of: readonly number[]) =>
+    Math.max(ver, ...of.map((row) => panels.seenRow(row) ?? 0));
 
   async function write(key: string, value: SlotValue, base: number) {
     const target = slotTarget(key);
@@ -232,13 +245,27 @@ export function createScript({
       show();
     },
     act: (view, plugin, action) => void attempt({ type: "act", plugin, view, action }, seen(view)),
-    async insert(after, kind, texts) {
-      const done = await attempt({ type: "insert", after, kind, texts }, ver);
+    async insert(after, kind, texts, like) {
+      const action = { type: "insert", after, kind, texts, ...(like && { like }) } as const;
+      const done = await attempt(action, ver);
       return done?.inserted ?? null;
     },
     async remove(removed) {
-      const base = Math.max(ver, ...removed.map((row) => panels.seenRow(row) ?? 0));
-      return (await attempt({ type: "delete", rows: removed }, base)) !== null;
+      return (await attempt({ type: "delete", rows: removed }, seenAll(removed))) !== null;
+    },
+    duplicate: async (chosen) => (await attempt({ type: "duplicate", rows: chosen }, ver)) !== null,
+    merge: async (chosen) =>
+      (await attempt({ type: "merge", rows: chosen }, seenAll(chosen))) !== null,
+    setSlots: async (where, chosen, value) =>
+      (await attempt({ ...where, type: "setSlots", rows: chosen, value }, seenAll(chosen))) !==
+      null,
+    async texts(chosen) {
+      const wanted = new Set(chosen);
+      const found = rows.view().ids.filter((id) => wanted.has(id));
+      if (found.length === wanted.size) return found.map((id) => rows.get(id)!.text);
+      error.set("");
+      error.set(NOT_LOADED);
+      return null;
     },
     hold: held.hold,
     undo: () => void attempt({ type: "undo" }, ver),

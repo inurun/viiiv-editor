@@ -9,7 +9,7 @@ import { ErrorText } from "../ui/Notice";
 export function NameForm({
   label,
   placeholder,
-  submit = "作る",
+  submit = "Create",
   create,
 }: {
   label: string;

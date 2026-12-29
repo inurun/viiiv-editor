@@ -4,7 +4,7 @@ import { isSame } from "./same.ts";
 
 export type Role = "owner" | "guest";
 
-export const ROLES: Record<Role, string> = { owner: "所有者", guest: "ゲスト" };
+export const ROLES: Record<Role, string> = { guest: "Guest", owner: "Owner" };
 
 // Somebody else who has the same Script open, and the row that they have selected.
 export type Person = { id: number; name: string; role: Role; row: number | null };

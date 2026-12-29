@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { pluginSlot, slotTarget, timeSlot, type SurfaceView } from "../src/panel.ts";
-import { changeTime, describeTime, formatTime, parseTime } from "../src/time.ts";
+import { changeTime, describeTime, formatClock, formatTime, parseTime } from "../src/time.ts";
 
 test("the key of a slot leads back to where it is", () => {
   const views: SurfaceView[] = [
@@ -24,7 +24,7 @@ test("what is typed as a time is read back as it is shown", () => {
   assert.equal(parseTime("1:02:03.4"), 3_723_400);
   assert.equal(parseTime(" "), undefined);
   for (const text of ["a", "-1", "1:", "1:2:3:4", "99999999"]) {
-    assert.throws(() => parseTime(text), /時刻/, text);
+    assert.throws(() => parseTime(text), /Enter a time|too long/, text);
   }
 });
 
@@ -33,10 +33,15 @@ test("one end of a time changes next to what waits for the other", () => {
   assert.deepEqual(changeTime(time, { endMs: "3" }), { startMs: 1_000, endMs: 3_000 });
   assert.deepEqual(changeTime(time, { startMs: "", endMs: "3" }), { endMs: 3_000 });
   assert.deepEqual(changeTime(undefined, { startMs: "" }), {});
-  assert.throws(() => changeTime(time, { startMs: "3" }), /終わり/);
+  assert.throws(() => changeTime(time, { startMs: "3" }), /The end/);
 });
 
 test("a time is shown even if one end is missing", () => {
   assert.equal(describeTime({ startMs: 59_999, endMs: 3_600_000 }), "0:59.999–60:00.000");
   assert.equal(describeTime({ endMs: 5 }), "–0:00.005");
+});
+
+test("a clock is as wide for every time of less than ten minutes", () => {
+  const shown = [0, 6_249, 59_999, 77_000, 754_300].map(formatClock);
+  assert.deepEqual(shown, ["0:00.0", "0:06.2", "0:59.9", "1:17.0", "12:34.3"]);
 });

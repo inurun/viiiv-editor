@@ -5,6 +5,7 @@ import {
   describeCatalog,
   THIRD_PARTY_WARNING,
   TIERS,
+  tierOf,
   useValue,
   type Offer,
   type Tier,
@@ -22,7 +23,7 @@ import { Choice } from "../ui/ToggleGroup";
 import { PluginArt } from "./PluginArt";
 
 const FILTERS: { value: Tier | "all"; label: string }[] = [
-  { value: "all", label: "すべて" },
+  { value: "all", label: "All" },
   { value: "official", label: TIERS.official },
   { value: "verified", label: TIERS.verified },
   { value: "third-party", label: TIERS["third-party"] },
@@ -51,7 +52,7 @@ export function StoreScreen({ query }: { query: string }) {
     if (isUnread) ask();
   }, [isUnread]);
 
-  if (!store) return <EmptyState title="Plugin の追加は、台本のある PC の所有者が行います" />;
+  if (!store) return <EmptyState title="Only an owner of the PC can add Plugins" />;
   const offer = store.offers.find(({ id }) => id === shown);
   const asking = store.plugins.find(
     ({ id, pending }) => pending.length > 0 && (id === installed || (known && !known.has(id))),
@@ -60,6 +61,9 @@ export function StoreScreen({ query }: { query: string }) {
     setInstalled(null);
     setKnown(null);
   }
+  const added = store.plugins.filter(
+    (it) => it.tier !== "built-in" && (tier === "all" || it.tier === tier) && isAbout(it, query),
+  );
   const access = asking && !isSideloading && (
     <AccessDialog isOpen onOpenChange={finishAsking} plugin={asking} />
   );
@@ -80,11 +84,11 @@ export function StoreScreen({ query }: { query: string }) {
     <>
       {access}
       <div className="title">
-        <Choice label="区分" onChange={setTier} options={FILTERS} value={tier} />
+        <Choice label="Category" onChange={setTier} options={FILTERS} value={tier} />
         <span className="note end">{describeCatalog(store.catalog)}</span>
         <IconButton
           disabled={refresh.isPending}
-          label="一覧を更新"
+          label="Refresh"
           onClick={() => refresh.mutate(manager.refresh)}
         >
           <ArrowClockwiseIcon />
@@ -92,8 +96,8 @@ export function StoreScreen({ query }: { query: string }) {
         <Dialog
           isOpen={isSideloading}
           onOpenChange={setIsSideloading}
-          title="ストア外から入れる"
-          trigger={<Button look="quiet">ストア外から入れる</Button>}
+          title="Install from file or URL"
+          trigger={<Button look="quiet">Install from file or URL</Button>}
         >
           <Sideload
             onInstalled={() => setIsSideloading(false)}
@@ -102,7 +106,7 @@ export function StoreScreen({ query }: { query: string }) {
         </Dialog>
       </div>
       <ErrorText error={refresh.error} />
-      {found.length === 0 && <EmptyState title="入れられる Plugin はありません" />}
+      {found.length === 0 && added.length === 0 && <EmptyState title="No Plugins found" />}
       {byTier(found).map((group) => (
         <section aria-label={TIERS[group.tier]} key={group.tier}>
           <h2>{TIERS[group.tier]}</h2>
@@ -115,10 +119,12 @@ export function StoreScreen({ query }: { query: string }) {
                 <div className="title">
                   <div className="grow">
                     <strong>{it.name}</strong>
-                    <p className="note">{it.description}</p>
+                    <p className="note">
+                      {it.description} · {TIERS[it.tier]}
+                    </p>
                   </div>
                   <InstallButton
-                    label="入れる"
+                    label="Install"
                     offer={it}
                     onInstalled={() => setInstalled(it.id)}
                   />
@@ -128,6 +134,27 @@ export function StoreScreen({ query }: { query: string }) {
           </div>
         </section>
       ))}
+      {added.length > 0 && (
+        <section aria-label="Installed">
+          <h2>Installed</h2>
+          <div className="cards">
+            {added.map((it) => (
+              <article aria-label={it.id} key={it.id}>
+                <PluginArt name={it.name} size="card" />
+                <div className="title">
+                  <div className="grow">
+                    <strong>{it.name}</strong>
+                    <p className="note">
+                      {it.description} · {tierOf(it)}
+                    </p>
+                  </div>
+                  <Button disabled>Installed</Button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
     </>
   );
 }
@@ -151,14 +178,14 @@ const OfferDetail = ({
       <div className="grow">
         <h2>{offer.name}</h2>
         <p className="note">
-          {offer.description}・{TIERS[offer.tier]}
+          {offer.description} · {TIERS[offer.tier]}
         </p>
       </div>
-      <InstallButton label="入れる" look="strong" offer={offer} onInstalled={onInstalled} />
+      <InstallButton label="Install" look="strong" offer={offer} onInstalled={onInstalled} />
     </div>
     <ul className="box">
       {[
-        ["版", offer.version],
+        ["Version", offer.version],
         ["ID", offer.id],
         ["SHA-256", offer.sha256],
       ].map(([name, value]) => (
@@ -168,7 +195,7 @@ const OfferDetail = ({
         </li>
       ))}
     </ul>
-    <p className="note">求める許可は、入れたあとに 1 つずつ確認できます。</p>
+    <p className="note">You can review its access after you install it.</p>
   </article>
 );
 
@@ -192,7 +219,7 @@ export function InstallButton({
         <Confirm isBusy={install.isPending} label={label} note={THIRD_PARTY_WARNING} run={run} />
       ) : (
         <Button disabled={install.isPending} look={look} onClick={run}>
-          {install.isPending ? "処理しています…" : label}
+          {install.isPending ? "Working…" : label}
         </Button>
       )}
       <ErrorText error={install.error} />
@@ -213,16 +240,16 @@ function Sideload({ onStart, onInstalled }: { onStart: () => void; onInstalled: 
   return (
     <>
       <TextField
-        label="Plugin の場所"
+        label="File or URL"
         onValueChange={setFrom}
-        placeholder="https://… か、台本のある PC の .wasm のフルパス"
+        placeholder="https://… or the full path of a .wasm file on the PC"
         value={from}
       />
       <p className="warning">{THIRD_PARTY_WARNING}</p>
       <ErrorText error={install.error} />
       <div className="actions">
         <Button disabled={from.trim() === "" || install.isPending} look="strong" onClick={run}>
-          {install.isPending ? "処理しています…" : "入れる"}
+          {install.isPending ? "Working…" : "Install"}
         </Button>
       </div>
     </>

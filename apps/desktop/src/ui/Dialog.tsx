@@ -39,7 +39,7 @@ export function Dialog({
           <header>
             <BaseDialog.Title>{title}</BaseDialog.Title>
             {head}
-            <BaseDialog.Close render={<CloseButton label="閉じる" />} />
+            <BaseDialog.Close render={<CloseButton label="Close" />} />
           </header>
           <div className="body">{children}</div>
         </BaseDialog.Popup>
@@ -68,7 +68,7 @@ export const Confirm = ({
       <AlertDialog.Trigger render={<CloseButton disabled={isBusy} label={label} />} />
     ) : (
       <AlertDialog.Trigger render={<Button disabled={isBusy} />}>
-        {isBusy ? "処理しています…" : label}
+        {isBusy ? "Working…" : label}
       </AlertDialog.Trigger>
     )}
     <AlertDialog.Portal>
@@ -80,9 +80,9 @@ export const Confirm = ({
         <div className="body">
           <AlertDialog.Description>{note}</AlertDialog.Description>
           <div className="actions">
-            <AlertDialog.Close render={<Button />}>やめる</AlertDialog.Close>
+            <AlertDialog.Close render={<Button />}>Cancel</AlertDialog.Close>
             <AlertDialog.Close onClick={run} render={<Button look="strong" />}>
-              {label}（実行）
+              {label}
             </AlertDialog.Close>
           </div>
         </div>

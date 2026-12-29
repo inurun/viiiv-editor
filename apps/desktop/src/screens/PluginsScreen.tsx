@@ -32,12 +32,12 @@ export function PluginsScreen({ query, ...props }: Props & { query: string }) {
   const store = useValue(useHost().store);
   const [shown, setShown] = useState<string | null>(null);
   const plugin = store?.plugins.find(({ id }) => id === shown);
-  if (!store) return <EmptyState title="Plugin の管理は、台本のある PC の所有者が行います" />;
+  if (!store) return <EmptyState title="Only an owner of the PC can manage Plugins" />;
   if (plugin) return <PluginDetail back={() => setShown(null)} plugin={plugin} {...props} />;
   const found = store.plugins.filter((it) => isAbout(it, query));
-  if (found.length === 0) return <EmptyState title="見つかりませんでした" />;
+  if (found.length === 0) return <EmptyState title="Nothing found" />;
   return (
-    <ul aria-label="入っている Plugin" className="box">
+    <ul aria-label="Installed Plugins" className="box">
       {found.map((it) => (
         <PluginRow key={it.id} plugin={it} show={() => setShown(it.id)} />
       ))}
@@ -60,7 +60,7 @@ function EnableSwitch({
         isDisabled={change.isPending}
         isLabelHidden={isLabelHidden}
         isOn={isEnabled}
-        label="有効"
+        label="Enabled"
         onChange={(isOn) => change.mutate(() => manager.enable(id, isOn))}
       />
       <ErrorText error={change.error} />
@@ -76,7 +76,7 @@ const PluginRow = ({ plugin, show }: { plugin: Plugin; show: () => void }) => (
       <span className="note">{plugin.description}</span>
     </Button>
     <AccessReview plugin={plugin} />
-    {plugin.update && <InstallButton label="更新" offer={plugin.update} />}
+    {plugin.update && <InstallButton label="Update" offer={plugin.update} />}
     <EnableSwitch isLabelHidden plugin={plugin} />
   </li>
 );
@@ -102,11 +102,11 @@ function PluginDetail({
         <div className="grow">
           <h2>{name}</h2>
           <p className="note">
-            {description && `${description}・`}
+            {description && `${description} · `}
             {tierOf(plugin)}
           </p>
         </div>
-        {update && <InstallButton label={`${update.version} に更新`} offer={update} />}
+        {update && <InstallButton label={`Update to ${update.version}`} offer={update} />}
       </div>
       {movedTo && <p>{describeMove(movedTo)}</p>}
       <ErrorText error={change.error} />
@@ -116,20 +116,20 @@ function PluginDetail({
           <EnableSwitch plugin={plugin} />
         </li>
         <li>
-          <span className="grow">表示する場所</span>
-          <span className="note">{surfaces.map((surface) => SURFACES[surface]).join("、")}</span>
+          <span className="grow">Adds</span>
+          <span className="note">{surfaces.map((surface) => SURFACES[surface]).join(", ")}</span>
         </li>
         {isEnabled && pending.length > 0 && (
           <li>
-            <span className="grow">許可待ち</span>
+            <span className="grow">Waiting for access</span>
             <AccessReview plugin={plugin} />
           </li>
         )}
         <li>
-          <span className="grow">許可</span>
-          {approved.length === 0 && <span className="note">許可しているものはありません</span>}
+          <span className="grow">Access</span>
+          {approved.length === 0 && <span className="note">None</span>}
           {approved.length > 0 && (
-            <Button onClick={() => change.mutate(() => manager.revoke(id))}>許可を取り消す</Button>
+            <Button onClick={() => change.mutate(() => manager.revoke(id))}>Revoke</Button>
           )}
           {approved.length > 0 && capabilitiesOf(approved, endpoints)}
         </li>
@@ -137,7 +137,7 @@ function PluginDetail({
           endpoints.map(({ name: endpoint, origin, declared }) => (
             // An uncontrolled field shows the origin that the Host made of the input.
             <li key={`${endpoint} ${origin}`}>
-              <span className="grow">接続先（{endpoint}）</span>
+              <span className="grow">Address ({endpoint})</span>
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -147,7 +147,7 @@ function PluginDetail({
               >
                 <TextField
                   defaultValue={origin}
-                  end={<Button type="submit">変更</Button>}
+                  end={<Button type="submit">Change</Button>}
                   isLabelHidden
                   label={endpoint}
                   name="origin"
@@ -157,7 +157,7 @@ function PluginDetail({
             </li>
           ))}
         <li>
-          <span className="grow">版</span>
+          <span className="grow">Version</span>
           <span className="note">{version}</span>
         </li>
         <li>
@@ -169,7 +169,7 @@ function PluginDetail({
             <span className="grow" />
             <Confirm
               isBusy={change.isPending}
-              label="削除"
+              label="Remove"
               note={REMOVAL_NOTE}
               run={() => change.mutate(() => manager.remove(id))}
             />
@@ -179,7 +179,7 @@ function PluginDetail({
 
       {isEnabled && surfaces.includes("plugin-page") && (
         <>
-          <h3>この Plugin の画面</h3>
+          <h3>Options</h3>
           {workspace ? (
             <PluginPanels
               isOnline={isOnline}
@@ -190,7 +190,7 @@ function PluginDetail({
               workspace={workspace}
             />
           ) : (
-            <p className="note">Script を開くと表示されます</p>
+            <p className="note">Open a script to see them</p>
           )}
         </>
       )}

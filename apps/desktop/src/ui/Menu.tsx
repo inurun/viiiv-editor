@@ -1,15 +1,31 @@
 import { ContextMenu as BaseContextMenu } from "@base-ui/react/context-menu";
 import { Menu as BaseMenu } from "@base-ui/react/menu";
-import type { MouseEvent, ReactElement, ReactNode } from "react";
+import { Fragment, type MouseEvent, type ReactElement, type ReactNode } from "react";
 
-export type MenuItem = { label: string; keys?: string; isDisabled?: boolean; run: () => void };
+export type MenuItem = {
+  label: string;
+  keys?: string;
+  // Stands above the first item that has it.
+  group?: string;
+  isDisabled?: boolean;
+  run: () => void;
+};
 
 const Items = ({ items }: { items: readonly MenuItem[] }) =>
-  items.map(({ label, keys, isDisabled = false, run }) => (
-    <BaseMenu.Item className="item" disabled={isDisabled} key={label} onClick={run}>
-      {label}
-      {keys && <kbd>{keys}</kbd>}
-    </BaseMenu.Item>
+  items.map(({ label, keys, group, isDisabled = false, run }, at) => (
+    // A template may be named like something else here.
+    <Fragment key={`${group ?? ""}/${label}`}>
+      {group !== items[at - 1]?.group && (
+        <>
+          <BaseMenu.Separator className="separator" />
+          {group && <div className="group note">{group}</div>}
+        </>
+      )}
+      <BaseMenu.Item className="item" disabled={isDisabled} onClick={run}>
+        {label}
+        {keys && <kbd>{keys}</kbd>}
+      </BaseMenu.Item>
+    </Fragment>
   ));
 
 export const Menu = ({ trigger, items }: { trigger: ReactElement; items: readonly MenuItem[] }) => (

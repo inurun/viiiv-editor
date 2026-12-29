@@ -53,7 +53,7 @@ type Message =
 
 export type RemoteHost = ReturnType<typeof connectHost>;
 
-const LOST = "接続が切れました。結果は一覧で確かめてください";
+const LOST = "The connection was lost. Check the list to see what happened";
 const isSameScript = (a: ScriptKey, b: ScriptKey) =>
   a.projectId === b.projectId && a.scriptId === b.scriptId;
 
@@ -156,7 +156,7 @@ export function connectHost({
     if (!other) return;
     other.receiveReply(message);
     if (message.error !== null) {
-      notice.set(`${other.workspace.at.scriptId} での操作を保存できません：${message.error}`);
+      notice.set(`Can’t save what you did in ${other.workspace.at.scriptId}: ${message.error}`);
     }
   }
 
@@ -190,7 +190,7 @@ export function connectHost({
         shows.answer(message.shows);
         leave();
         workspace.set(null);
-        notice.set(`${message.at.scriptId} を閉じました：${message.reason}`);
+        notice.set(`${message.at.scriptId} was closed: ${message.reason}`);
         return;
       case "created":
         creations.settle(message.id, message.at ?? undefined, message.error);
@@ -230,7 +230,7 @@ export function connectHost({
       },
       onState(next) {
         if (next !== "online") {
-          artifacts.failAll("接続が切れました");
+          artifacts.failAll("The connection was lost");
           management.failAll(LOST);
           creations.failAll(LOST);
         }
@@ -273,7 +273,7 @@ export function connectHost({
     accountManager: management.accountManager,
     wake: link.wake,
     stop() {
-      const ended = "接続を終了しました";
+      const ended = "The connection has ended";
       link.stop();
       management.failAll(ended);
       creations.failAll(ended);

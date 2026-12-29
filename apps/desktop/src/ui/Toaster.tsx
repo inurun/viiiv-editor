@@ -26,7 +26,7 @@ function Toasts() {
         <Toast.Title />
         <Toast.Description />
       </Toast.Content>
-      <Toast.Close render={<CloseButton label="通知を閉じる" />} />
+      <Toast.Close render={<CloseButton label="Close notice" />} />
     </Toast.Root>
   ));
 }

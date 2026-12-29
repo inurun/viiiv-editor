@@ -7,8 +7,8 @@ export {
   type AccountManager,
 } from "./account.ts";
 export { useAudio } from "./audio.ts";
-export { COMMAND_WARNING, describe, runsCommand } from "./describe.ts";
-export { createEdits, sendTime } from "./edits.ts";
+export { COMMAND_WARNING, describe, partsOf, plural, runsCommand } from "./describe.ts";
+export { CONFLICT, createEdits, sendTime } from "./edits.ts";
 export { createHeld, type Held, type Holder } from "./held.ts";
 export {
   useIsSelected,
@@ -64,10 +64,11 @@ export {
 export {
   changeTime,
   describeTime,
+  formatClock,
   formatTime,
   parseTime,
   type Time,
   type TimeEnd,
 } from "./time.ts";
 export { createValue, type Value } from "./value.ts";
-export type { ScriptKey, Workspace } from "./workspace.ts";
+export { TOP, type ScriptKey, type Workspace } from "./workspace.ts";

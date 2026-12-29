@@ -1,18 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { useValue, useView, type Value, type Workspace } from "@viiiv/client";
+import { useSelected, useValue, useView, type Value, type Workspace } from "@viiiv/client";
 import { useState } from "react";
 
+import type { Match } from "../ipc";
 import type { Session } from "../session";
-import { EmptyState, ErrorText } from "../ui/Notice";
+import { ErrorText } from "../ui/Notice";
 import { Popover } from "../ui/Popover";
 import type { Jump } from "./find";
 import { MatchButton } from "./FindPanel";
 
 const TICKS = 24;
+// How many rows it lists above the first visible one, and in all.
+const NEARBY = { above: 4, count: 14 };
 
-// Shows where the screen is in the Script. The sections open from it.
+// Shows where the screen is in the Script. The rows around and all sections open from it.
 export function Outline({
-  workspace: { rows },
+  workspace,
   session,
   top,
   jump,
@@ -22,62 +25,90 @@ export function Outline({
   top: Value<number>;
   jump: Jump;
 }) {
+  const { rows } = workspace;
   const [isOpen, setIsOpen] = useState(false);
   const { ids, start, total } = useView(rows);
   const first = useValue(top);
   const from = Math.max(first - start, 0);
   const shown = ids.slice(from, from + TICKS);
   const rest = total - start - from - shown.length;
-  const ticks = (
-    <>
-      {shown.map((id) => (
-        <i className={rows.get(id)?.kind} key={id} />
-      ))}
-      {rest > 0 && <span className="note">{rest}</span>}
-    </>
-  );
   if (total === 0) return null;
-  if (!session) return <div className="outline">{ticks}</div>;
   return (
     <Popover
       isOpen={isOpen}
       onOpenChange={setIsOpen}
       side="left"
-      title="目次"
+      title="Outline"
       trigger={
-        <button aria-label="目次" className="outline" type="button">
-          {ticks}
+        <button aria-label="Outline" className="outline" type="button">
+          {shown.map((id) => (
+            <i className={rows.get(id)?.kind} key={id} />
+          ))}
+          {rest > 0 && <span className="note">{rest}</span>}
         </button>
       }
     >
-      <Sections
+      <Entries
+        first={Math.max(from - NEARBY.above, 0)}
         jump={(match) => {
           setIsOpen(false);
           jump(match);
         }}
         session={session}
+        workspace={workspace}
       />
     </Popover>
   );
 }
 
-function Sections({ session: { at, outline }, jump }: { session: Session; jump: Jump }) {
-  const { data, error } = useQuery({
+function Entries({
+  workspace: { at, rows, selection },
+  session,
+  first,
+  jump,
+}: {
+  workspace: Workspace;
+  session: Session | null;
+  first: number;
+  jump: Jump;
+}) {
+  const { ids, start, total } = useView(rows);
+  const selected = useSelected(selection);
+  const { data: sections = [], error } = useQuery({
     queryKey: ["outline", at.projectId, at.scriptId],
-    queryFn: outline,
+    queryFn: () => session?.outline() ?? [],
     // Asked each time that it opens.
     gcTime: 0,
   });
-  if (error) return <ErrorText error={error} />;
-  if (!data) return null;
-  if (data.length === 0) return <EmptyState title="区切りはまだありません" />;
+  const nearby = ids.slice(first, first + NEARBY.count).map((id, offset) => ({
+    index: start + first + offset,
+    id,
+    text: rows.get(id)?.text ?? "",
+  }));
+  const from = start + first;
+  const to = from + nearby.length;
+  const isSection = (id: number) =>
+    rows.get(id)?.kind === "section" || sections.some((section) => section.id === id);
+  const list = (matches: readonly Match[]) =>
+    matches.map((match) => (
+      <li
+        aria-current={match.id === selected ? "true" : undefined}
+        className={isSection(match.id) ? "section" : undefined}
+        key={match.id}
+      >
+        <MatchButton jump={jump} match={match} />
+      </li>
+    ));
   return (
-    <ul className="matches">
-      {data.map((match) => (
-        <li key={match.id}>
-          <MatchButton jump={jump} match={match} />
-        </li>
-      ))}
-    </ul>
+    <>
+      <ErrorText error={error} />
+      {from > 0 && <p className="note">{from} above</p>}
+      <ul className="matches">
+        {list(sections.filter(({ index }) => index < from))}
+        {list(nearby)}
+        {list(sections.filter(({ index }) => index >= to))}
+      </ul>
+      {total > to && <p className="note">{total - to} below</p>}
+    </>
   );
 }

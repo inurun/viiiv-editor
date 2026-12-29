@@ -31,7 +31,7 @@ test("an action ends once, with its own answer or the end of the connection", as
   failAll("lost");
   receive(3, null);
   assert.deepEqual(await Promise.all([first, second, third]), ["no", "done", "lost"]);
-  assert.match(await outcome(manager.refresh()), /接続していません/);
+  assert.match(await outcome(manager.refresh()), /Not connected/);
   assert.equal(sent.length, 3);
 });
 

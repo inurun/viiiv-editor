@@ -55,7 +55,7 @@ function nodes({ surface, row }: View) {
     return [
       root,
       text("shorter"),
-      { id: "take", parent: "root", kind: "button", label: "採用", action: "take" },
+      { id: "take", parent: "root", kind: "button", label: "Apply", action: "take" },
     ];
   }
   if (surface !== "inspector") return [root, text(`${surface} ${row}`)];
@@ -155,6 +155,7 @@ vi.mock("@tauri-apps/api/core", () => {
 const container = document.body.appendChild(document.createElement("div"));
 const field = (id: number) =>
   container.querySelector<HTMLInputElement>(`[aria-label="row ${id}"]`)!;
+const entry = (id: number) => field(id).closest<HTMLElement>(".entry")!;
 const button = (label: string) =>
   [...document.querySelectorAll("button")].find(
     (found) => found.textContent === label || found.ariaLabel === label,
@@ -199,7 +200,7 @@ beforeEach(() => {
 });
 
 test("only the window is rendered out of 50,000 rows", () => {
-  expect(container.querySelector(`[aria-label="台本（${TOTAL} 行）"]`)).not.toBeNull();
+  expect(container.querySelector(`[aria-label="Script (${TOTAL} rows)"]`)).not.toBeNull();
   expect(container.querySelectorAll("[data-row]")).toHaveLength(WINDOW);
 });
 
@@ -227,7 +228,7 @@ test.each([
 
 test("a row changed by the Host re-renders no other row", async () => {
   edited.set(7, "from the Host");
-  await settle(() => button("元に戻す").click());
+  await settle(() => button("Undo").click());
   expect(new Set(renders)).toEqual(new Set([7]));
   expect(field(7).value).toBe("from the Host");
 });
@@ -241,9 +242,9 @@ test("somebody who moves re-renders only the rows that they leave and reach", as
     host.people = [{ id: 1, name: "phone", role: "guest", row }];
     await settle(() => host.tell("people"));
     expect(renders.toSorted((a, b) => a - b)).toEqual(changed);
-    expect(field(row).parentElement!.textContent).toContain("phone");
+    expect(entry(row).textContent).toContain("phone");
   }
-  expect(field(11).parentElement!.textContent).not.toContain("phone");
+  expect(entry(11).textContent).not.toContain("phone");
 });
 
 test("moving a slider of a plugin re-renders no row and reaches the Host once", async () => {
@@ -272,18 +273,19 @@ test("moving a slider of a plugin re-renders no row and reaches the Host once", 
 test("the time of a line re-renders no other row", async () => {
   await settle(() => field(14).focus());
   renders.length = 0;
-  await settle(() => type(labeled("開始"), "1.5"));
-  await settle(() => enter(labeled("開始")));
+  await settle(() => type(labeled("Start"), "1.5"));
+  await settle(() => enter(labeled("Start")));
   expect(times.get(14)).toEqual({ startMs: 1_500 });
-  expect(labeled("開始").value).toBe("0:01.500");
+  expect(labeled("Start").value).toBe("0:01.500");
+  expect(button("Start of row 14").textContent).toBe("0:01.5");
   expect(new Set(renders)).toEqual(new Set([14]));
 
-  await settle(() => type(labeled("終了"), "1"));
-  await settle(() => enter(labeled("終了")));
-  expect(field(14).parentElement!.textContent).toContain("終わりが始まりより前になります");
-  const discard = field(14).parentElement!.querySelectorAll<HTMLElement>(".rejection button")[1]!;
+  await settle(() => type(labeled("End"), "1"));
+  await settle(() => enter(labeled("End")));
+  expect(entry(14).textContent).toContain("The end would come before the start");
+  const discard = entry(14).querySelectorAll<HTMLElement>(".rejection button")[1]!;
   await settle(() => discard.click());
-  expect(labeled("終了").value).toBe("");
+  expect(labeled("End").value).toBe("");
   expect(new Set(renders)).toEqual(new Set([14]));
 });
 
@@ -292,7 +294,7 @@ test("what plugins say about the lines re-renders no row", async () => {
   renders.length = 0;
   host.marks = "another mark";
   await settle(() => host.tell("content"));
-  expect(field(21).parentElement!.textContent).toContain("another mark");
+  expect(entry(21).textContent).toContain("another mark");
   expect(renders).toEqual([]);
 });
 
@@ -300,52 +302,81 @@ test("a suggestion is taken from the line without rendering any row", async () =
   await settle(() => field(22).focus());
   renders.length = 0;
   host.sent.length = 0;
-  await settle(() => button("提案 1").click());
+  await settle(() => button("Suggestions 1").click());
   expect(document.querySelector(".popover")!.textContent).toContain("shorter");
-  await settle(() => button("採用").click());
+  await settle(() => button("Apply").click());
   expect(host.sent).toMatchObject([
     { view: { surface: "line-popover", row: 22 }, plugin: PLUGIN, action: "take" },
   ]);
   expect(renders).toEqual([]);
 });
 
+test("a time at the left of a line opens the field that changes it", async () => {
+  await act(async () => {
+    button("Start of row 16").click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  expect(new Set(renders)).toEqual(new Set([16, 22]));
+  expect(entry(16).contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).toBe(labeled("Start"));
+});
+
+const pressAndWait = (label: string) =>
+  act(async () => {
+    button(label).click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+
+test("a line goes between two rows, and before the first one, without rendering another", async () => {
+  await settle(() => field(8).focus());
+  renders.length = 0;
+  await pressAndWait("Insert a line below row 5");
+  expect(entry(5).nextElementSibling!.contains(labeled("Next line"))).toBe(true);
+  expect(document.activeElement).toBe(labeled("Next line"));
+  await pressAndWait("Insert a line at the start");
+  expect(labeled("Next line").closest(".entry")!.nextElementSibling).toBe(entry(1));
+  host.sent.length = 0;
+  await settle(() => type(labeled("Next line"), "first"));
+  await settle(() => enter(labeled("Next line")));
+  expect(host.sent).toMatchObject([{ after: 0, kind: "line", texts: ["first"] }]);
+  expect(new Set(renders)).toEqual(new Set([8]));
+});
+
 test("marking rows, writing the next one and moving the panels re-render no row", async () => {
-  await settle(() => button("row 2 を選ぶ").click());
+  await settle(() => button("Pick row 2").click());
   await settle(() =>
-    button("row 5 を選ぶ").dispatchEvent(
-      new MouseEvent("click", { bubbles: true, shiftKey: true }),
-    ),
+    button("Pick row 5").dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })),
   );
-  expect(container.querySelector("[role=toolbar]")!.textContent).toContain("4 行");
-  await settle(() => button("選択を解除").click());
+  expect(container.querySelector("[role=toolbar]")!.textContent).toContain("4 lines");
+  await settle(() => button("Clear selection").click());
   await writeAfter(8);
   renders.length = 0;
-  await settle(() => type(labeled("次の行"), "next"));
-  await settle(() => type(labeled("次の行"), ""));
+  await settle(() => type(labeled("Next line"), "next"));
+  await settle(() => type(labeled("Next line"), ""));
   for (const label of [
     "Inspector",
     "Inspector",
-    "下のパネルを閉じる",
-    "下のパネルを開く",
-    "サイドバー",
-    "サイドバー",
+    "Close bottom panel",
+    "Open bottom panel",
+    "Sidebar",
+    "Sidebar",
   ]) {
     await settle(() => button(label).click());
   }
-  await settle(() => button("台本の設定").click());
+  await settle(() => button("Script settings").click());
   expect(document.querySelector("[role=dialog]")).not.toBeNull();
-  await settle(() => button("閉じる").click());
+  await settle(() => button("Close").click());
   expect(renders).toEqual([]);
 });
 
 test("a line that the Host refuses comes back to where it was written", async () => {
   const gate = Promise.withResolvers<void>();
   host.insertGate = gate.promise;
-  await settle(() => type(labeled("次の行"), "lost?"));
-  await settle(() => enter(labeled("次の行")));
-  expect(labeled("次の行").value).toBe("");
+  await settle(() => type(labeled("Next line"), "lost?"));
+  await settle(() => enter(labeled("Next line")));
+  expect(labeled("Next line").value).toBe("");
   await settle(() => gate.reject("full"));
-  expect(labeled("次の行").value).toBe("lost?");
+  expect(labeled("Next line").value).toBe("lost?");
   expect(document.querySelector(".toaster")!.textContent).toContain("full");
   host.insertGate = Promise.resolve();
 });
@@ -366,15 +397,15 @@ test("undo from the keyboard leaves the text that is being typed alone", async (
   await settle(() => expect(undo(field(30))).toBe(true));
   await settle(() => type(field(30), "typing"));
   await settle(() => expect(undo(field(30))).toBe(false));
-  await settle(() => expect(undo(labeled("次の行"))).toBe(false));
+  await settle(() => expect(undo(labeled("Next line"))).toBe(false));
 });
 
 const shown = () => container.querySelector<HTMLElement>(".inspector .panels");
 
 test("the panel stays while a row outside the window is loaded", async () => {
   await settle(() => field(9).focus());
-  await settle(() => button("検索と置換").click());
-  await settle(() => type(labeled("検索"), "far"));
+  await settle(() => button("Find and replace").click());
+  await settle(() => type(labeled("Find"), "far"));
   const gate = Promise.withResolvers<void>();
   host.panelGate = gate.promise;
 
@@ -400,15 +431,17 @@ test("the form of a line that is left leaves the rows below it in place", async 
 
 test("writing below a line renders no other row, and Escape gives it up", async () => {
   await writeAfter(8);
-  expect(field(8).closest(".entry")!.nextElementSibling!.contains(labeled("次の行"))).toBe(true);
-  await settle(() => type(labeled("次の行"), "between"));
+  expect(field(8).closest(".entry")!.nextElementSibling!.contains(labeled("Next line"))).toBe(true);
+  await settle(() => type(labeled("Next line"), "between"));
   host.sent.length = 0;
-  await settle(() => enter(labeled("次の行")));
+  await settle(() => enter(labeled("Next line")));
   expect(host.sent).toMatchObject([{ after: 8, kind: "line", texts: ["between"] }]);
   await settle(() =>
-    labeled("次の行").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    labeled("Next line").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    ),
   );
-  expect(labeled("次の行")).toBeNull();
+  expect(labeled("Next line")).toBeNull();
   expect(new Set(renders)).toEqual(new Set([4, 8]));
 });
 
@@ -418,8 +451,8 @@ test("lines that are written quickly below a line keep their order", async () =>
   const gate = Promise.withResolvers<void>();
   host.insertGate = gate.promise;
   for (const line of ["one", "two"]) {
-    await settle(() => type(labeled("次の行"), line));
-    await settle(() => enter(labeled("次の行")));
+    await settle(() => type(labeled("Next line"), line));
+    await settle(() => enter(labeled("Next line")));
   }
   expect(host.sent).toMatchObject([{ after: 8, texts: ["one"] }]);
   await settle(gate.resolve);
@@ -431,9 +464,9 @@ test("lines that are written quickly below a line keep their order", async () =>
 });
 
 test("rows stay marked when the Host does not delete them", async () => {
-  await settle(() => button("row 2 を選ぶ").click());
-  await settle(() => button("削除").click());
-  expect(container.querySelector("[role=toolbar]")!.textContent).toContain("1 行");
+  await settle(() => button("Pick row 2").click());
+  await settle(() => button("Delete").click());
+  expect(container.querySelector("[role=toolbar]")!.textContent).toContain("1 line");
   expect(document.querySelector(".toaster")!.textContent).toContain("refused");
-  await settle(() => button("選択を解除").click());
+  await settle(() => button("Clear selection").click());
 });

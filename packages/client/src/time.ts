@@ -12,6 +12,12 @@ export function formatTime(ms: number | undefined) {
   return `${Math.floor(ms / MS_PER_MINUTE)}:${seconds}`;
 }
 
+// Short enough for a column. Only `formatTime` tells every millisecond.
+export function formatClock(ms: number) {
+  const seconds = (Math.floor((ms % MS_PER_MINUTE) / 100) / 10).toFixed(1).padStart(4, "0");
+  return `${Math.floor(ms / MS_PER_MINUTE)}:${seconds}`;
+}
+
 export const describeTime = ({ startMs, endMs }: Time) =>
   `${formatTime(startMs)}–${formatTime(endMs)}`;
 
@@ -20,10 +26,10 @@ export function parseTime(text: string) {
   const trimmed = text.trim();
   if (trimmed === "") return undefined;
   const [, first, second, seconds] = CLOCK.exec(trimmed) ?? [];
-  if (seconds === undefined) throw "時刻は 1:23.456 の形で入力してください";
+  if (seconds === undefined) throw "Enter a time like 1:23.456";
   const minutes = second === undefined ? Number(first ?? 0) : Number(first) * 60 + Number(second);
   const ms = Math.round(minutes * MS_PER_MINUTE + Number(seconds) * 1_000);
-  if (ms > MAX_MS) throw "時刻が長すぎます";
+  if (ms > MAX_MS) throw "This time is too long";
   return ms;
 }
 
@@ -32,7 +38,7 @@ export function changeTime(time: Time | undefined, typed: Partial<Record<TimeEnd
   const read = (end: TimeEnd) => (typed[end] === undefined ? time?.[end] : parseTime(typed[end]));
   const [startMs, endMs] = [read("startMs"), read("endMs")];
   if (startMs !== undefined && endMs !== undefined && endMs < startMs) {
-    throw "終わりが始まりより前になります";
+    throw "The end would come before the start";
   }
   return { ...(startMs !== undefined && { startMs }), ...(endMs !== undefined && { endMs }) };
 }

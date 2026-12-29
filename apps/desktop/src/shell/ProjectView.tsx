@@ -28,6 +28,7 @@ export function ProjectView({ id }: { id: string }) {
           await projects.refresh();
           open(name);
         },
+        describeScripts: ipc.scriptViews,
         banner: error && (
           <Banner>
             <ErrorText error={error} />

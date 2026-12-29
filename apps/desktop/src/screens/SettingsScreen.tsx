@@ -1,75 +1,157 @@
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { APP_UPDATE_NOTE, describeApp, useValue, type AppStatus } from "@viiiv/client";
+import {
+  APP_UPDATE_NOTE,
+  describeApp,
+  plural,
+  useValue,
+  type AppStatus,
+  type Workspace,
+} from "@viiiv/client";
 import { useState } from "react";
 
 import { useAction } from "../action";
 import { useHost } from "../host";
 import type { Project } from "../ipc";
+import { PluginPanels, usePluginsAt } from "../plugin/PluginPanels";
+import type { Model } from "../shell/model";
 import { Button } from "../ui/Button";
 import { Confirm } from "../ui/Dialog";
+import { TextField } from "../ui/Field";
 import { EmptyState, ErrorText } from "../ui/Notice";
-import { Tabs } from "../ui/Tabs";
+import { Tabs, type Tab } from "../ui/Tabs";
 import { AccountSettings } from "./AccountSettings";
 import { DeviceSettings, RelaySettings } from "./RemoteSettings";
 
 export type SettingsPage = "account" | "devices" | "relay" | "updates";
 
 export function SettingsScreen({
+  project,
+  workspace,
   shared,
   isElsewhere,
+  isOnline,
   initial,
   back,
 }: {
+  project: Model["project"];
+  // What a plugin shows about itself still needs a Script to act in.
+  workspace: Workspace | null;
   shared: readonly Project[] | null;
   isElsewhere: boolean;
+  isOnline: boolean;
   initial?: SettingsPage;
   back: () => void;
 }) {
   const host = useHost();
   const store = useValue(host.store);
   const account = useValue(host.account);
+  const plugins = usePluginsAt("plugin-page") ?? [];
   const [page, setPage] = useState<string>(initial ?? "account");
+  const [query, setQuery] = useState("");
   const top = (
     <>
       <Button look="quiet" onClick={back}>
         <CaretLeftIcon />
-        戻る
+        Back
       </Button>
-      <h2>この App</h2>
+      <TextField
+        isLabelHidden
+        label="Search settings"
+        onValueChange={setQuery}
+        placeholder="Search"
+        type="search"
+        value={query}
+      />
     </>
   );
   if (isElsewhere && !store && !account) {
     return (
       <div className="settings">
         <div className="title">{top}</div>
-        <EmptyState title="この PC の設定は、台本のある PC の所有者が行います" />
+        <EmptyState title="Only an owner of the PC can change its settings" />
       </div>
     );
   }
+  const ofProject = `Project ${project?.name ?? ""}`;
+  const pages: Tab[] = [
+    ...(project
+      ? [
+          {
+            id: "general",
+            label: "General",
+            group: ofProject,
+            content: <General project={project} />,
+          },
+          ...plugins.map(({ id, name }) => ({
+            id: `plugin:${id}`,
+            label: name,
+            group: ofProject,
+            content: (
+              <section aria-label={name}>
+                <h2>{name}</h2>
+                {workspace ? (
+                  <PluginPanels
+                    isOnline={isOnline}
+                    only={[id]}
+                    row={null}
+                    shape="bare"
+                    surface="plugin-page"
+                    workspace={workspace}
+                  />
+                ) : (
+                  <p className="note">Open a script to see its settings</p>
+                )}
+              </section>
+            ),
+          })),
+        ]
+      : []),
+    {
+      id: "account",
+      label: "Account",
+      group: "App",
+      content: <AccountSettings isElsewhere={isElsewhere} />,
+    },
+    ...(shared
+      ? [
+          {
+            id: "devices",
+            label: "Devices",
+            group: "App",
+            content: <DeviceSettings openRelay={() => setPage("relay")} projects={shared} />,
+          },
+          { id: "relay", label: "Relay", group: "App", content: <RelaySettings /> },
+        ]
+      : []),
+    {
+      id: "updates",
+      label: "Updates",
+      group: "App",
+      content: store && <AppSection app={store.app} />,
+    },
+  ];
+  const wanted = query.trim().toLowerCase();
+  // The open page stays, whatever a person looks for.
+  const found = pages.filter(
+    ({ id, label, group }) => id === page || `${group} ${label}`.toLowerCase().includes(wanted),
+  );
   return (
     <div className="settings">
       <Tabs
         isVertical
-        label="設定"
+        label="Settings"
         onChange={setPage}
-        tabs={[
-          {
-            id: "account",
-            label: "アカウント",
-            content: <AccountSettings isElsewhere={isElsewhere} />,
-          },
-          ...(shared
-            ? [
-                {
-                  id: "devices",
-                  label: "端末",
-                  content: <DeviceSettings openRelay={() => setPage("relay")} projects={shared} />,
-                },
-                { id: "relay", label: "Relay", content: <RelaySettings /> },
-              ]
-            : []),
-          { id: "updates", label: "更新", content: store && <AppSection app={store.app} /> },
-        ]}
+        tabs={found.map((tab) => ({
+          ...tab,
+          content: (
+            <>
+              <p className="note crumbs">
+                {tab.group} › {tab.label}
+              </p>
+              {tab.content}
+            </>
+          ),
+        }))}
         top={top}
         value={page}
       />
@@ -77,22 +159,48 @@ export function SettingsScreen({
   );
 }
 
+const General = ({
+  project: { name, path, scripts },
+}: {
+  project: NonNullable<Model["project"]>;
+}) => (
+  <section aria-label="General">
+    <h2>General</h2>
+    <ul className="box">
+      <li>
+        <span className="grow">Name</span>
+        <span className="note">{name}</span>
+      </li>
+      {path && (
+        <li>
+          <span className="grow">Folder</span>
+          <span className="note">{path}</span>
+        </li>
+      )}
+      <li>
+        <span className="grow">Scripts</span>
+        <span className="note">{plural(scripts.length, "script")}</span>
+      </li>
+    </ul>
+  </section>
+);
+
 export function AppSection({ app }: { app: AppStatus }) {
   const { manager } = useHost();
   const action = useAction();
   return (
-    <section aria-label="viiiv 本体">
+    <section aria-label="viiiv app">
       <h2>viiiv {app.version}</h2>
       <p>{describeApp(app)}</p>
       {app.state === "available" && app.release.notes !== "" && <pre>{app.release.notes}</pre>}
       <div className="inline">
         <Button disabled={action.isPending} onClick={() => action.mutate(manager.refresh)}>
-          更新を確認
+          Check for updates
         </Button>
         {app.state === "available" && (
           <Confirm
             isBusy={action.isPending}
-            label={`${app.release.version} に更新`}
+            label={`Update to ${app.release.version}`}
             note={APP_UPDATE_NOTE}
             run={() => action.mutate(() => manager.updateApp(app.release.version))}
           />

@@ -13,7 +13,7 @@ import {
 
 const ASK_MS = 300;
 const ENGINE = "http://127.0.0.1:50021";
-const RELEASE = { version: "0.1.0", notes: "開発用の更新です。" };
+const RELEASE = { version: "0.1.0", notes: "A test release." };
 
 type Release = Omit<Offer, "sha256"> & { behavior: DevPlugin };
 type Held = {
@@ -29,7 +29,7 @@ const marker = (capabilities: Capability[]): DevPlugin => ({
   surfaces: ["inspector"],
   render: () => [
     { id: "root", parent: null, kind: "stack", direction: "row" },
-    { id: "text", parent: "root", kind: "text", text: "開発用の Plugin" },
+    { id: "text", parent: "root", kind: "text", text: "A test Plugin" },
   ],
   act: () => ({}),
   setSlot: () => ({}),
@@ -52,31 +52,43 @@ function release(
   name: string,
   behavior: DevPlugin,
 ): Release {
-  return { id, tier, version, name, description: `${name}の説明`, behavior };
+  return { id, tier, version, name, description: `About ${name}`, behavior };
 }
 
 const VERIFIED = "com.example.verified";
 const builtIn = [
-  release("viiiv.plain-speaker", "built-in", "0.1.0", "プレーン話者", speaker),
-  release("viiiv.timeline", "built-in", "0.1.0", "タイムライン", timeline),
-  release("viiiv.templates", "built-in", "0.1.0", "テンプレート", templates),
-  release("viiiv.audio-export", "built-in", "0.1.0", "音声の書き出し", audioExport),
-  release("viiiv.subtitle", "built-in", "0.1.0", "字幕", subtitle),
+  release("viiiv.plain-speaker", "built-in", "0.1.0", "Plain Speaker", speaker),
+  release("viiiv.timeline", "built-in", "0.1.0", "Timeline", timeline),
+  release("viiiv.templates", "built-in", "0.1.0", "Templates", templates),
+  release("viiiv.audio-export", "built-in", "0.1.0", "Audio Export", audioExport),
+  release("viiiv.subtitle", "built-in", "0.1.0", "Subtitles", subtitle),
 ];
 const official = release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox);
 // The newer release appears once the older one is installed.
 const verified = [
-  release(VERIFIED, "verified", "0.1.0", "確認済みの例", marker([reads("pitch")])),
-  release(VERIFIED, "verified", "0.2.0", "確認済みの例", marker([reads("pitch"), reads("speed")])),
+  release(VERIFIED, "verified", "0.1.0", "Verified example", marker([reads("pitch")])),
+  release(
+    VERIFIED,
+    "verified",
+    "0.2.0",
+    "Verified example",
+    marker([reads("pitch"), reads("speed")]),
+  ),
 ];
 const everywhereElse = release(
   "com.example.everywhere",
   "verified",
   "0.1.0",
-  "全領域の例",
+  "Everywhere example",
   everywhere,
 );
-const thirdParty = release("com.example.third", "third-party", "0.1.0", "第三者の例", marker([]));
+const thirdParty = release(
+  "com.example.third",
+  "third-party",
+  "0.1.0",
+  "Third-party example",
+  marker([]),
+);
 
 const hold = (made: Release, isSideloaded = false): Held => ({
   release: made,
@@ -193,7 +205,7 @@ const commands: Record<string, (args: Args) => void | Promise<void>> = {
       id,
       "third-party",
       "0.1.0",
-      "ストア外の例",
+      "Sideloaded example",
       marker([reads("pitch"), encodes]),
     );
     held.set(id, hold(made, true));

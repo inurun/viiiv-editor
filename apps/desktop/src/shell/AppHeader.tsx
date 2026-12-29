@@ -8,7 +8,7 @@ import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple"
 import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
 import { usePeople, useValue, type Workspace } from "@viiiv/client";
 
-import { usePluginsAt } from "../plugin/PluginPanels";
+import { useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
 import { ShareButton } from "../screens/RemoteSettings";
 import { PresenceTag } from "../script/RowList";
 import { Button, IconButton } from "../ui/Button";
@@ -33,9 +33,16 @@ type Props = {
 };
 
 const SEARCHES: Partial<Record<Place, string>> = {
-  scripts: "Script を探す",
-  plugins: "Plugin を探す",
-  store: "Plugin を探す",
+  scripts: "Search scripts",
+  plugins: "Search Plugins",
+  store: "Search Plugins",
+};
+
+const ORIGINS: Partial<Record<Screen, string>> = {
+  export: "Export",
+  scripts: "Scripts",
+  assets: "Assets",
+  plugins: "Plugins",
 };
 
 const weightOf = (isOn: boolean) => (isOn ? "fill" : "regular");
@@ -54,7 +61,7 @@ function PlaceHeader({ place, from, go, query, setQuery }: Props & { place: Plac
       <div className="start">
         <Button look="quiet" onClick={() => go(from ?? "projects")}>
           <CaretLeftIcon />
-          {from === null ? "Projects" : from === "export" ? "Export" : "Script"}
+          {from === null ? "Projects" : (ORIGINS[from] ?? "Script")}
         </Button>
       </div>
       {search && (
@@ -78,13 +85,14 @@ function ScriptHeader(props: Props) {
   const { model, screen, go, hasSidebar, setHasSidebar, hasInspector, setHasInspector } = props;
   const { workspace, project, session, isOnline, elsewhere, shared } = model;
   const isWriting = screen === "script";
+  const canInspect = useIsDeclared("inspector");
   return (
     <header className="app-header">
       <div className="start">
         {!screen.startsWith("mode:") && (
           <IconButton
             aria-pressed={hasSidebar}
-            label="サイドバー"
+            label="Sidebar"
             onClick={() => setHasSidebar(!hasSidebar)}
           >
             <SidebarSimpleIcon weight={weightOf(hasSidebar)} />
@@ -98,7 +106,7 @@ function ScriptHeader(props: Props) {
           <>
             <History isOnline={isOnline} workspace={workspace} />
             {session && (
-              <IconButton keys="⌘F" label="検索と置換" onClick={props.openFind}>
+              <IconButton keys="⌘F" label="Find and replace" onClick={props.openFind}>
                 <MagnifyingGlassIcon />
               </IconButton>
             )}
@@ -121,7 +129,7 @@ function ScriptHeader(props: Props) {
             }
           />
         )}
-        {isWriting && workspace && (
+        {isWriting && workspace && canInspect && (
           <IconButton
             aria-pressed={hasInspector}
             label="Inspector"
@@ -142,7 +150,7 @@ function Modes({
 }: Pick<Props, "screen" | "go"> & { isElsewhere: boolean }) {
   const plugins = usePluginsAt("mode-view");
   // A guest does not know which plugins are there.
-  const unknown = isElsewhere ? [{ id: "", name: "別の見方" }] : [];
+  const unknown = isElsewhere ? [{ id: "", name: "Mode" }] : [];
   const modes = (plugins ?? unknown).map(({ id, name }) => ({
     value: `mode:${id}` as Screen,
     label: name,
@@ -151,7 +159,7 @@ function Modes({
   return (
     <div className="modes">
       <Choice
-        label="モード"
+        label="Mode"
         onChange={go}
         options={[
           { value: "script" as Screen, label: "Script", icon: TextAlignLeftIcon },
@@ -171,12 +179,12 @@ function History({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
       <IconButton
         disabled={!isOnline}
         keys="⌘Z"
-        label={others.length > 0 ? "元に戻す（自分の操作）" : "元に戻す"}
+        label={others.length > 0 ? "Undo (your changes)" : "Undo"}
         onClick={workspace.undo}
       >
         <ArrowUUpLeftIcon />
       </IconButton>
-      <IconButton disabled={!isOnline} keys="⇧⌘Z" label="やり直す" onClick={workspace.redo}>
+      <IconButton disabled={!isOnline} keys="⇧⌘Z" label="Redo" onClick={workspace.redo}>
         <ArrowUUpRightIcon />
       </IconButton>
     </>
@@ -188,7 +196,7 @@ function Saving({ workspace }: { workspace: Workspace }) {
   const isSaving = useValue(workspace.waiting) > 0;
   return (
     <span className="note" role="status">
-      {isSaving && <span className="late">保存中…</span>}
+      {isSaving && <span className="late">Saving…</span>}
     </span>
   );
 }
@@ -197,7 +205,7 @@ function People({ workspace }: { workspace: Workspace }) {
   const others = usePeople(workspace.people);
   if (others.length === 0) return null;
   return (
-    <span aria-label="この Script を開いている人" className="people" role="group">
+    <span aria-label="People in this script" className="people" role="group">
       {others.map((person) => (
         <PresenceTag isShort key={person.id} person={person} />
       ))}

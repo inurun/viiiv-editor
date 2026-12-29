@@ -156,6 +156,11 @@ export function createMock() {
       await request(() => edit(remove(removed)));
       return true;
     },
+    // This screen changes one row at a time.
+    duplicate: async () => false,
+    merge: async () => false,
+    setSlots: async () => false,
+    texts: async () => null,
     // Nothing on this screen refers to a row that is not loaded.
     hold: () => () => {},
     undo: () => void request(() => replay(undo, redo)),

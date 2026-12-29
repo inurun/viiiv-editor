@@ -7,14 +7,15 @@ import { HostContext } from "../host";
 import { ipc, type JoinedHost } from "../ipc";
 import { tracer } from "../trace";
 import { Button, IconButton } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
 import { Banner } from "../ui/Notice";
 import { StayContext } from "./model";
 import { NameDialog } from "./NameDialog";
 import { Shell } from "./Shell";
 
 const STATES = {
-  connecting: "接続しています…",
-  refused: "相手の PC に拒否されました。新しい招待コードで参加し直してください。",
+  connecting: "Reconnecting…",
+  refused: "Access removed",
 };
 
 // The person can go on without it, since the Host still knows this PC.
@@ -75,7 +76,7 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
           workspace: workspace && workspace.at.projectId === project?.id ? workspace : null,
           session: null,
           isOnline,
-          elsewhere: access ? `${name}・${ROLES[access.role]}` : name,
+          elsewhere: access ? `${name} · ${ROLES[access.role]}` : name,
           shared: null,
           open(scriptId) {
             if (!project) return;
@@ -92,6 +93,7 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
             <Banner>
               {state !== "online" && STATES[state]}
               {notice && <span role="alert">{notice}</span>}
+              {state === "refused" && <JoinAgain name={name} />}
             </Banner>
           ),
           projects: <JoinedProjects host={host} name={name} show={setChosen} />,
@@ -100,6 +102,14 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
     </HostContext>
   );
 }
+
+// This window may not add a PC, so it only tells how.
+const JoinAgain = ({ name }: { name: string }) => (
+  <Dialog title="Join again" trigger={<Button>Join again</Button>}>
+    <p>Ask an owner of {name} for a new code.</p>
+    <p>Then open Projects in your own window of viiiv, and choose “Join another PC”.</p>
+  </Dialog>
+);
 
 function JoinedProjects({
   host,
@@ -124,17 +134,17 @@ function JoinedProjects({
               show(null);
               stay();
             }}
-            label="Project の名前"
-            title="新しい Project"
+            label="Project name"
+            title="New Project"
             trigger={
-              <IconButton label="新しい Project">
+              <IconButton label="New Project">
                 <PlusIcon />
               </IconButton>
             }
           />
         )}
       </div>
-      <ul aria-label="Project の一覧" className="box">
+      <ul aria-label="Projects" className="box">
         {access?.projects.map(({ id, name: label }) => (
           <li key={id}>
             <Button

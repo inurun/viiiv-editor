@@ -39,7 +39,7 @@ beforeAll(async () => {
 
 test("a guest chooses among the shared Scripts and gets nothing to manage or make", async () => {
   await act(async () => host.access.set(access("guest", false)));
-  expect(container.textContent).toContain("ゲスト");
+  expect(container.textContent).toContain("Guest");
   expect(container.textContent).not.toContain("アカウント");
   expect(container.textContent).not.toContain("Plugin");
   await press("Script を選ぶ ▾");
@@ -67,7 +67,7 @@ test("others at the Script are shown with their rows, and why it was closed", as
   const mock = createMock();
   await act(async () => host.workspace.set(mock));
   await act(async () => mock.people.load([{ id: 1, name: "別の人", role: "owner", row: 2 }]));
-  expect(container.textContent).toContain("別の人（所有者）");
+  expect(container.textContent).toContain("別の人（Owner）");
   const rows = [...container.querySelectorAll("[data-row]")];
   expect(rows.filter((row) => row.textContent!.includes("別の人"))).toHaveLength(1);
   await act(async () => {

@@ -20,16 +20,16 @@ const countOf = ({ length }: readonly Match[]) => `${length}${length >= MAX_MATC
 const Replacement = ({ find }: { find: Find }) => (
   <TextField
     isLabelHidden
-    label="置き換える文字"
+    label="Replace with"
     onValueChange={find.setReplacement}
-    placeholder="置き換える文字"
+    placeholder="Replace with"
     value={find.replacement}
   />
 );
 
 const ReplaceAll = ({ find }: { find: Find }) => (
   <Button disabled={find.query === "" || find.isPending} onClick={find.replaceAll}>
-    すべて置換
+    Replace all
   </Button>
 );
 
@@ -48,7 +48,7 @@ export function FindBar({
   const current = matches?.[at];
   return (
     <form
-      aria-label="検索と置換"
+      aria-label="Find and replace"
       className="find-bar"
       onKeyDown={(event) => !isComposing(event) && event.key === "Escape" && close()}
       onSubmit={(event) => {
@@ -59,7 +59,7 @@ export function FindBar({
     >
       <IconButton
         aria-expanded={isReplacing}
-        label="置換"
+        label="Show replace"
         onClick={() => setIsReplacing(!isReplacing)}
       >
         {isReplacing ? <CaretDownIcon /> : <CaretRightIcon />}
@@ -71,24 +71,24 @@ export function FindBar({
             // oxlint-disable-next-line jsx-a11y/no-autofocus
             autoFocus
             isLabelHidden
-            label="検索"
+            label="Find"
             onValueChange={find.setQuery}
-            placeholder="検索"
+            placeholder="Find"
             value={find.query}
           />
           <span className="count" role="status">
             {matches && (matches.length === 0 ? "0" : `${at + 1}/${countOf(matches)}`)}
           </span>
-          <IconButton disabled={!current} label="前へ" onClick={() => find.step(-1)}>
+          <IconButton disabled={!current} label="Previous" onClick={() => find.step(-1)}>
             <ArrowUpIcon />
           </IconButton>
-          <IconButton label="次へ" type="submit">
+          <IconButton label="Next" type="submit">
             <ArrowDownIcon />
           </IconButton>
-          <IconButton label="一覧で見る" onClick={openPanel}>
+          <IconButton label="Show all results" onClick={openPanel}>
             <ListIcon />
           </IconButton>
-          <CloseButton label="検索を閉じる" onClick={close} />
+          <CloseButton label="Close find" onClick={close} />
         </div>
         {isReplacing && (
           <div className="inline">
@@ -97,7 +97,7 @@ export function FindBar({
               disabled={!current || !find.canReplace}
               onClick={() => current && find.replace(current)}
             >
-              置換
+              Replace
             </Button>
             <ReplaceAll find={find} />
           </div>
@@ -113,7 +113,7 @@ export function FindPanel({ find, jump }: { find: Find; jump: Jump }) {
   return (
     <>
       <form
-        aria-label="台本の検索"
+        aria-label="Find in script"
         className="inline"
         onSubmit={(event) => {
           event.preventDefault();
@@ -123,25 +123,25 @@ export function FindPanel({ find, jump }: { find: Find; jump: Jump }) {
       >
         <TextField
           isLabelHidden
-          label="探す文字"
+          label="Find"
           onValueChange={find.setQuery}
-          placeholder="検索"
+          placeholder="Find"
           required
           value={query}
         />
         <Replacement find={find} />
-        <Button type="submit">検索</Button>
+        <Button type="submit">Find</Button>
         <ReplaceAll find={find} />
-        {matches && <span className="note end">{countOf(matches)} 件</span>}
+        {matches && <span className="note end">{countOf(matches)} results</span>}
       </form>
       <ErrorText error={find.error} />
-      {matches?.length === 0 && <EmptyState title="見つかりませんでした" />}
+      {matches?.length === 0 && <EmptyState title="Nothing found" />}
       <ul className="matches">
         {matches?.map((match) => (
           <li key={match.id}>
             <MatchButton jump={jump} match={match} query={find.found} />
             <Button disabled={!find.canReplace} onClick={() => find.replace(match)}>
-              置換
+              Replace
             </Button>
           </li>
         ))}
@@ -165,7 +165,7 @@ export function MatchButton({
     <Button look="quiet" onClick={() => jump(match)}>
       <span className="time note">{index + 1}</span>
       {at < 0 ? (
-        <span>{text || "（空）"}</span>
+        <span>{text || "(empty)"}</span>
       ) : (
         <span>
           {text.slice(0, at)}

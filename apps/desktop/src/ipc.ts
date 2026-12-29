@@ -12,6 +12,7 @@ import type {
   Row,
   ScriptKey,
   Store,
+  Surface,
   SurfaceView,
   Time,
 } from "@viiiv/client";
@@ -33,7 +34,26 @@ export type Match = { index: number; id: number; text: string };
 export type News = "content" | "people";
 
 // `path` is only there for a folder that a person has registered.
-export type Project = { id: string; name: string; path: string | null; scripts: string[] };
+export type Project = {
+  id: string;
+  name: string;
+  path: string | null;
+  scripts: string[];
+  // When it was opened last. Null if it never was.
+  openedMs: number | null;
+  // Whether its folder is not where it was.
+  isMissing: boolean;
+};
+
+// What the list of Scripts tells about one. `found` is the first line that has what was looked for.
+export type ScriptView = {
+  id: string;
+  preview: string;
+  lines: number;
+  lengthMs: number;
+  editedMs: number | null;
+  found: string | null;
+};
 
 // A Host of another PC. `me` is what the others there call this PC.
 export type JoinedHost = {
@@ -114,8 +134,14 @@ export const scriptIpc = (script: string) => ({
   replaceText: (query: string, replacement: string, base: number) =>
     write<number>("replace_text", { script, query, replacement, base }),
   // Tells the last of them.
-  insertRows: (after: number | null, kind: Kind, texts: readonly string[]) =>
-    write<number>("insert_rows", { script, after, kind, texts }),
+  insertRows: (after: number | null, kind: Kind, texts: readonly string[], like?: number) =>
+    write<number>("insert_rows", { script, after, kind, texts, like: like ?? null }),
+  duplicateRows: (ids: readonly number[], base: number) =>
+    write<void>("duplicate_rows", { script, ids, base }),
+  mergeRows: (ids: readonly number[], base: number) =>
+    write<void>("merge_rows", { script, ids, base }),
+  // In the order of the Script.
+  rowTexts: (ids: readonly number[]) => read<string[]>("row_texts", { script, ids }),
   deleteRows: (ids: readonly number[], base: number) =>
     write<void>("delete_rows", { script, ids, base }),
   setText: (id: number, text: string, base: number) =>
@@ -131,6 +157,12 @@ export const scriptIpc = (script: string) => ({
     write<void>("plugin_action", { script, view, plugin, action, base }),
   setSlot: (view: SurfaceView, plugin: string, slot: string, value: SlotValue, base: number) =>
     write<void>("plugin_slot", { script, view, plugin, slot, value, base }),
+  setSlots: (
+    where: { surface: Surface; plugin: string; slot: string },
+    rows: readonly number[],
+    value: SlotValue,
+    base: number,
+  ) => write<void>("plugin_slots", { script, ...where, rows, value, base }),
   artifact: (plugin: string, path: string) =>
     read<ArrayBuffer>("artifact", { script, plugin, path }),
 });
@@ -142,10 +174,15 @@ export const ipc = {
   projects: () => read<Project[]>("projects"),
   watchProjects: watch("watch_projects"),
   createProject: (name: string) => write<string>("create_project", { name }),
-  registerProject: (path: string) => write<string>("register_project", { path }),
+  // `canMake` says that a person wants a Project in a folder that is none yet.
+  registerProject: (path: string, canMake = false) =>
+    write<string>("register_project", { path, canMake }),
+  relocateProject: (project: string, path: string) =>
+    write<void>("relocate_project", { project, path }),
   unregisterProject: (project: string) => write<void>("unregister_project", { project }),
   openProject: (project: string) => write<void>("open_project", { project }),
   createScript: (script: string) => write<void>("create_script", { script }),
+  scriptViews: (query: string) => read<ScriptView[]>("script_views", { query }),
   store: () => read<Store>("store"),
   watchStore: watch("watch_store"),
   remote: () => read<Remote>("remote"),

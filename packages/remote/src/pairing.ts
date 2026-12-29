@@ -22,12 +22,12 @@ export function readPairingCode(code: string, random: Random): Pairing {
   try {
     bytes = fromBase64Url(encoded ?? "");
   } catch {
-    throw new PairingCodeError("Pairing コードが壊れています");
+    throw new PairingCodeError("This code is damaged");
   }
   const part = (at: number) => bytes.subarray(at * KEY_BYTES, (at + 1) * KEY_BYTES);
   const relay = new TextDecoder().decode(bytes.subarray(3 * KEY_BYTES));
   if (!/^wss?:\/\/[^/?#@\s]+$/.test(relay)) {
-    throw new PairingCodeError("Pairing コードではありません");
+    throw new PairingCodeError("This is not a code from viiiv");
   }
   return {
     relay,

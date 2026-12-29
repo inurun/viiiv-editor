@@ -18,42 +18,41 @@ export type AccountManager = {
 };
 
 export const PLANS: Record<Account["plan"], string> = {
-  none: "未ログイン",
-  free: "無料",
-  pro: "サブスク",
+  none: "Signed out",
+  free: "Free",
+  pro: "Pro",
 };
 
 export const SIGN_OUT_NOTE =
-  "公式 Relay を使っているときは、もう一度ログインするまで、Mobile と PC の接続が切れます。";
+  "If you use the official Relay, Mobile and the PC stay disconnected until you sign in again.";
 
 export const RETURN_NOTE =
-  "自動で戻らないときは、ブラウザの画面でログイン用の URL をコピーして、ここに貼り付けてください。この URL はほかの人に渡さないでください。";
+  "If the browser does not bring you back, copy the sign-in URL from it and paste it here. Don’t give this URL to anyone else.";
 
 const PROBLEMS: Record<string, string> = {
-  already_signed_in: "すでにログインしています",
-  browser_not_opened: "ブラウザを開けません",
-  invalid_grant: "ログインの期限が切れています。もう一度やり直してください",
-  not_saved: "ログインの状態をこの PC に保存できません",
+  already_signed_in: "Already signed in",
+  browser_not_opened: "Can’t open the browser",
+  invalid_grant: "This sign-in has expired. Try again",
+  not_saved: "Can’t save the sign-in on this PC",
   not_readable:
-    "この PC に保存したログインの状態を読めません。ファイルの権限を確かめて viiiv を起動し直すか、もう一度ログインしてください",
-  offline: "サーバーに接続できません",
-  rate_limit_exceeded: "回数の上限に達しました。時間をおいてやり直してください",
-  rate_limited: "回数の上限に達しました。時間をおいてやり直してください",
-  session_ended: "ログインの期限が切れました。もう一度ログインしてください",
-  sign_in_canceled: "このログインは取り消されています。もう一度やり直してください",
-  sign_in_denied: "ログインが取り消されました",
-  sign_in_failed: "ログインできませんでした。もう一度やり直してください",
-  sign_in_timeout: "時間内にログインが終わりませんでした。もう一度やり直してください",
-  signed_out: "ログインしていません",
-  subscription_required: "サブスクが必要です",
-  upstream_unavailable: "いまはサーバーを使えません。時間をおいてやり直してください",
-  wrong_return:
-    "この URL ではログインできません。今回のログインでコピーした URL を貼り付けてください",
+    "Can’t read the sign-in saved on this PC. Check the permissions of the file and restart viiiv, or sign in again",
+  offline: "Can’t reach the server",
+  rate_limit_exceeded: "Too many attempts. Try again later",
+  rate_limited: "Too many attempts. Try again later",
+  session_ended: "Your sign-in has expired. Sign in again",
+  sign_in_canceled: "This sign-in was canceled. Try again",
+  sign_in_denied: "The sign-in was denied",
+  sign_in_failed: "Couldn’t sign in. Try again",
+  sign_in_timeout: "The sign-in took too long. Try again",
+  signed_out: "Not signed in",
+  subscription_required: "This needs Pro",
+  upstream_unavailable: "The server is not available now. Try again later",
+  wrong_return: "This URL can’t sign you in. Paste the one from this sign-in",
 };
 
 // Other texts already say what is wrong, such as that the PC is out of reach.
 export const describeProblem = (problem: unknown) => {
   const text = String(problem);
   if (Object.hasOwn(PROBLEMS, text)) return PROBLEMS[text]!;
-  return /^[a-z_]+$/.test(text) ? `うまくいきませんでした（${text}）` : text;
+  return /^[a-z_]+$/.test(text) ? `Something went wrong (${text})` : text;
 };

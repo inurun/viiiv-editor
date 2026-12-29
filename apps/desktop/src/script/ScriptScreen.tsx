@@ -1,22 +1,32 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
-import { createValue, SURFACES, useSelected, type Workspace } from "@viiiv/client";
+import {
+  createValue,
+  SURFACES,
+  textSlot,
+  TOP,
+  useSelected,
+  type Kind,
+  type Workspace,
+} from "@viiiv/client";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
-import { useAction } from "../action";
+import { ManyPanels } from "../plugin/ManyPanels";
 import { PluginPanels, useIsDeclared } from "../plugin/PluginPanels";
 import type { Session } from "../session";
-import { Button, CloseButton, IconButton } from "../ui/Button";
+import { IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/Notice";
 import { ResizeHandle } from "../ui/ResizeHandle";
 import { Tabs } from "../ui/Tabs";
+import { tell } from "../ui/Toaster";
 import { createDraft } from "./draft";
 import { useFind, type Jump } from "./find";
 import { FindBar, FindPanel } from "./FindPanel";
 import { Outline } from "./Outline";
 import { createPicks, usePicks, type Picks } from "./picks";
-import { ROW_HEIGHT, RowList, type RowActions } from "./RowList";
+import { ROW_HEIGHT, RowList, useSpeakers, type RowActions } from "./RowList";
+import { SelectionBar } from "./SelectionBar";
 
 export type BottomTab = "timeline" | "find";
 
@@ -43,13 +53,18 @@ export function ScriptScreen(props: Props) {
   const [picks] = useState(createPicks);
   const [draft] = useState(createDraft);
   const [top] = useState(() => createValue(0));
+  const [wanted] = useState(() => createValue(""));
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const speakers = useSpeakers();
+  const canInspect = useIsDeclared("inspector");
 
   const jump: Jump = ({ index, id }) => {
     if (list.current) list.current.scrollTop = index * ROW_HEIGHT;
     workspace.select(id);
   };
   const find = useFind(session, jump);
+  const marked = isFinding || bottom === "find" ? find.found : "";
+  useEffect(() => wanted.set(marked), [wanted, marked]);
 
   // The form moves in the next render.
   const write = () =>
@@ -58,7 +73,7 @@ export function ScriptScreen(props: Props) {
       if (!list.current) return;
       if (after === null) list.current.scrollTop = list.current.scrollHeight;
       else if (!rows.view().ids.includes(after)) {
-        list.current.scrollTop = draft.index()! * ROW_HEIGHT;
+        list.current.scrollTop = after === TOP ? 0 : draft.index()! * ROW_HEIGHT;
       }
       if (form.current) form.current.focus();
       // It takes the focus once the rows around it are loaded.
@@ -75,16 +90,88 @@ export function ScriptScreen(props: Props) {
     return () => releases.forEach((release) => release());
   }, [hold, draft, picks]);
 
+  // The text that is being typed goes ahead of what is done to its row.
+  const settle = (ids: readonly number[]) =>
+    ids.forEach((id) => void workspace.slots.commit(textSlot(id)));
+
+  function writeAt(id: number, kind: Kind) {
+    draft.move(id, rows.view());
+    draft.kind.set(kind);
+    write();
+  }
+
   const actions: RowActions = {
-    writeAfter(id, kind) {
-      draft.move(id, rows.view());
-      draft.kind.set(kind);
-      write();
+    writeAfter: writeAt,
+    writeBefore(id, kind) {
+      const { start, ids } = rows.view();
+      const at = ids.indexOf(id);
+      const before = at === 0 && start === 0 ? TOP : ids[at - 1];
+      if (before !== undefined) writeAt(before, kind);
     },
-    remove: (ids) => void workspace.remove(ids),
+    editStart(id) {
+      workspace.select(id);
+      requestAnimationFrame(() =>
+        list.current
+          ?.querySelector<HTMLInputElement>(`[data-row="${id}"] [aria-label="Start"]`)
+          ?.focus(),
+      );
+    },
+    async copy(ids) {
+      const texts = await workspace.texts(ids);
+      if (!texts) return;
+      try {
+        await navigator.clipboard.writeText(texts.join("\n"));
+      } catch (reason) {
+        tell("Something went wrong", String(reason));
+      }
+    },
+    async duplicate(ids) {
+      settle(ids);
+      await workspace.duplicate(ids);
+    },
+    async merge(ids) {
+      settle(ids);
+      if (await workspace.merge(ids)) picks.clear();
+    },
+    async remove(ids) {
+      if (await workspace.remove(ids)) picks.leave(new Set(ids));
+    },
     openDrawer: () => setIsDrawerOpen(true),
     openSpeakers,
   };
+
+  const press = useEffectEvent((event: KeyboardEvent) => {
+    const { target } = event;
+    if (!(target instanceof HTMLElement) || document.querySelector("[role$=dialog]")) return;
+    const isInField = target.matches("input, textarea, select");
+    const key = event.key.toLowerCase();
+    const picked = picks.all();
+    const isCommand = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+    const own = Number(target.closest<HTMLElement>("[data-row]")?.dataset.row ?? Number.NaN);
+    const chosen = picked.length > 0 ? picked : Number.isNaN(own) ? [] : [own];
+    if (chosen.length === 0) return;
+    if (isCommand && key === "d" && isOnline) {
+      event.preventDefault();
+      void actions.duplicate(chosen);
+      return;
+    }
+    // The rest is about text there, or about what a person has picked.
+    if (isInField || picked.length === 0) return;
+    if (isCommand && key === "c" && getSelection()?.isCollapsed !== false) {
+      event.preventDefault();
+      void actions.copy(picked);
+    }
+    if ((key === "backspace" || key === "delete") && isOnline) {
+      event.preventDefault();
+      void actions.remove(picked);
+    }
+    if (key === "escape") picks.clear();
+  });
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => press(event);
+    document.addEventListener("keydown", listener);
+    return () => document.removeEventListener("keydown", listener);
+  }, []);
 
   return (
     <div className="script">
@@ -108,31 +195,51 @@ export function ScriptScreen(props: Props) {
           onScroll={top.set}
           picks={picks}
           ref={list}
+          speakers={speakers}
+          wanted={wanted}
           workspace={workspace}
         />
         <Outline jump={jump} session={session} top={top} workspace={workspace} />
-        <SelectionBar isOnline={isOnline} picks={picks} remove={workspace.remove} />
+        <SelectionBar
+          actions={actions}
+          isOnline={isOnline}
+          picks={picks}
+          speakers={speakers}
+          workspace={workspace}
+        />
       </div>
-      {hasInspector && (
+      {hasInspector && canInspect && (
         <aside aria-label="Inspector" className="inspector">
-          <ResizeHandle edge="left" label="Inspector の幅" max={640} min={220} name="--inspector" />
-          <Inspector isOnline={isOnline} workspace={workspace} />
+          <ResizeHandle
+            edge="left"
+            label="Inspector width"
+            max={640}
+            min={220}
+            name="--inspector"
+          />
+          <Inspector isOnline={isOnline} picks={picks} workspace={workspace} />
         </aside>
       )}
-      <section aria-label="下のパネル" className={`bottom${bottom ? "" : " closed"}`}>
+      <section aria-label="Bottom panel" className={`bottom${bottom ? "" : " closed"}`}>
         {bottom && (
-          <ResizeHandle edge="top" label="下のパネルの高さ" max={600} min={120} name="--bottom" />
+          <ResizeHandle
+            edge="top"
+            label="Bottom panel height"
+            max={600}
+            min={120}
+            name="--bottom"
+          />
         )}
         <Tabs
           end={
             <IconButton
-              label={bottom ? "下のパネルを閉じる" : "下のパネルを開く"}
+              label={bottom ? "Close bottom panel" : "Open bottom panel"}
               onClick={() => setBottom(bottom ? null : "timeline")}
             >
               {bottom ? <CaretDownIcon /> : <CaretUpIcon />}
             </IconButton>
           }
-          label="下のパネル"
+          label="Bottom panel"
           onChange={(id) => setBottom(id as BottomTab)}
           tabs={[
             {
@@ -141,7 +248,7 @@ export function ScriptScreen(props: Props) {
               content: <Timeline isOnline={isOnline} workspace={workspace} />,
             },
             ...(session
-              ? [{ id: "find", label: "検索", content: <FindPanel find={find} jump={jump} /> }]
+              ? [{ id: "find", label: "Find", content: <FindPanel find={find} jump={jump} /> }]
               : []),
           ]}
           value={bottom}
@@ -159,42 +266,29 @@ export function ScriptScreen(props: Props) {
   );
 }
 
-function SelectionBar({
+function Inspector({
+  workspace,
   picks,
-  remove,
   isOnline,
 }: {
+  workspace: Workspace;
   picks: Picks;
-  remove: Workspace["remove"];
   isOnline: boolean;
 }) {
-  const picked = usePicks(picks);
-  const { mutate, isPending } = useAction();
-  if (picked.length === 0) return null;
-  return (
-    <div aria-label="選んだ行の操作" className="selection" role="toolbar">
-      <strong>{picked.length} 行</strong>
-      <span className="end">
-        <Button
-          disabled={!isOnline || isPending}
-          look="quiet"
-          onClick={() =>
-            mutate(async () => {
-              if (await remove(picked)) picks.leave(new Set(picked));
-            })
-          }
-        >
-          削除
-        </Button>
-        <CloseButton label="選択を解除" onClick={picks.clear} />
-      </span>
-    </div>
-  );
-}
-
-function Inspector({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
   const selected = useSelected(workspace.selection);
-  if (selected === null) return <EmptyState title="行を選ぶと、ここで調整できます" />;
+  const picked = usePicks(picks);
+  if (picked.length > 0) {
+    return (
+      <ManyPanels
+        isOnline={isOnline}
+        rows={picked}
+        shape="accordion"
+        surface="inspector"
+        workspace={workspace}
+      />
+    );
+  }
+  if (selected === null) return <EmptyState title="Select a line to edit it here" />;
   return (
     <PluginPanels isOnline={isOnline} shape="accordion" surface="inspector" workspace={workspace} />
   );

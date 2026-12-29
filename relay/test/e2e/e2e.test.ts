@@ -172,7 +172,7 @@ describe("one Host", { concurrency: false }, () => {
       const states: string[] = [];
       phone.host.state.subscribe(() => states.push(phone.host.state.get()));
       assert.equal(await insert(1, "line", ["あ".repeat(350_000)]), null);
-      assert.match(error.get(), /分けて/);
+      assert.match(error.get(), /smaller parts/);
       assert.equal(waiting.get(), 0);
       // Close to the limit.
       assert.equal(await insert(1, "line", ["a".repeat(1_044_000), "b"]), 3);
@@ -283,10 +283,10 @@ describe("one Host", { concurrency: false }, () => {
       await fails(manager.remove("viiiv.plain-speaker"), /./);
 
       phone.wire.isDown = true;
-      const lost = fails(manager.remove(id), /接続が切れました/);
+      const lost = fails(manager.remove(id), /The connection was lost/);
       phone.wire.cut();
       await lost;
-      await fails(manager.remove(id), /接続していません/);
+      await fails(manager.remove(id), /Not connected/);
     };
     try {
       await withHost(2, manage, catalog.url);
@@ -342,7 +342,7 @@ describe("one Host", { concurrency: false }, () => {
         assert.deepEqual(
           guest.host.access.get()!.projects.map(({ name, scripts }) => [name, scripts]),
           [
-            ["既定の Project", ["default"]],
+            ["Default Project", ["default"]],
             ["shared", ["default", "第2話"]],
           ],
         );

@@ -45,6 +45,6 @@ export function accentTree({ id, text, pitch, speed }: AccentLine): UiNode[] {
       min: 0.5,
       max: 2,
     },
-    { id: "reset", parent: "controls", kind: "button", label: "リセット", action: "reset" },
+    { id: "reset", parent: "controls", kind: "button", label: "Reset", action: "reset" },
   ];
 }

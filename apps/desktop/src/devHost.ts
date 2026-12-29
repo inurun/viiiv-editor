@@ -1,11 +1,14 @@
 import {
   isEmptyView,
+  TOP,
   type Kind,
   type Person,
   type Row,
+  type Surface,
   type SurfaceView,
   type Time,
 } from "@viiiv/client";
+import type { SlotValue } from "@viiiv/ui-tree";
 
 import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
@@ -13,16 +16,17 @@ import { panel, run as runPlugin, send } from "./devPanel";
 import type { DevRow } from "./devPlugins";
 import { projectOf, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
-import type { News } from "./ipc";
+import { enabled } from "./devStore";
+import type { News, ScriptView } from "./ipc";
 
 const MAX_WINDOW = 1_000;
 const MAX_MATCHES = 100;
 const DEMO = /^demo-(\d+)$/;
 const SAMPLE: [Kind, string][] = [
-  ["section", "はじめに"],
-  ["line", "こんにちは"],
-  ["line", "今日はいい天気ですね"],
-  ["line", "それでは始めましょう"],
+  ["section", "Opening"],
+  ["line", "Hello"],
+  ["line", "What a lovely day"],
+  ["line", "Let’s begin"],
 ];
 
 type Step = () => Step;
@@ -32,6 +36,7 @@ type Script = {
   // The row 0, which holds what plugins keep for the Script.
   settings: DevRow;
   rows: DevRow[];
+  editedMs: number | null;
   nextId: number;
   undo: Step[];
   redo: Step[];
@@ -52,13 +57,19 @@ type Args = {
   time: Time;
   query: string;
   replacement: string;
+  like: number | null;
+  plugin: string;
+  slot: string;
+  value: SlotValue;
+  surface: Surface;
   view: SurfaceView;
   views: SurfaceView[];
+  rows: number[];
 };
 
 const scripts = new Map<string, Script>();
 // Somebody else is always at the second row of the first Script.
-const COLLEAGUE: Person = { id: 1, name: "開発用の端末 1", role: "guest", row: 2 };
+const COLLEAGUE: Person = { id: 1, name: "Test device 1", role: "guest", row: 2 };
 
 const newRow = (id: number, kind: Kind, text: string): DevRow => ({
   id,
@@ -70,19 +81,26 @@ const newRow = (id: number, kind: Kind, text: string): DevRow => ({
 function create(name: string, isSample: boolean): Script {
   const demo = DEMO.exec(name);
   const seeds: [Kind, string][] = demo
-    ? Array.from({ length: Number(demo[1]) }, (_, at) => ["line", `台詞 ${at + 1}`])
+    ? Array.from({ length: Number(demo[1]) }, (_, at) => ["line", `Line ${at + 1}`])
     : isSample
       ? SAMPLE
       : [];
   const rows = seeds.map(([kind, text], at) => newRow(at + 1, kind, text));
   const settings = newRow(0, "line", "");
-  return { ver: 0, settings, rows, nextId: rows.length + 1, undo: [], redo: [] };
+  const editedMs = rows.length > 0 ? Date.now() : null;
+  return { ver: 0, settings, rows, editedMs, nextId: rows.length + 1, undo: [], redo: [] };
 }
 
 function position({ rows }: Script, id: number) {
   const at = rows.findIndex((row) => row.id === id);
   if (at < 0) throw `row ${id} does not exist`;
   return at;
+}
+
+function placesOf(script: Script, ids: readonly number[]) {
+  const places = ids.map((id) => position(script, id));
+  places.sort((a, b) => a - b);
+  return places;
 }
 
 const insert =
@@ -121,6 +139,10 @@ const replaceSettings =
     return replaceSettings(script, previous);
   };
 
+// Words of a language with spaces stay apart.
+const join = (a: string, b: string) =>
+  /[!-~]$/.test(a) && /^[!-~]/.test(b) ? `${a} ${b}` : `${a}${b}`;
+
 const isAboutRow = (view: SurfaceView) =>
   isEmptyView({ ...view, row: null }) || (view.surface === "modal" && view.row !== null);
 
@@ -143,6 +165,7 @@ function show(script: Script, view: SurfaceView) {
 
 function edit(script: Script, step: Step) {
   script.ver++;
+  script.editedMs = Date.now();
   script.undo.push(step());
   script.redo = [];
 }
@@ -159,14 +182,43 @@ function replay(script: Script, from: Step[], to: Step[]) {
   to.push(step());
 }
 
-function run(command: string, args: Args): unknown {
-  if (args?.script === undefined) return runPlugin(command, args as never);
+// What plugins keep about who speaks, which a new row gets from the one it is like.
+function voiceOf(script: Script, like: number | null): DevRow["ext"] {
+  if (like === null) return {};
+  const { ext } = script.rows[position(script, like)]!;
+  const speakers = enabled("speaker-picker");
+  return Object.fromEntries(speakers.flatMap((id) => (id in ext ? [[id, ext[id]]] : [])));
+}
+
+function scriptOf(name: string) {
   const { id: project, isDefault, scripts: names } = projectOf();
-  if (!names.includes(args.script)) throw "the Script does not exist";
-  const isSample = isDefault && args.script === "default";
-  const key = `${project}/${args.script}`;
-  const script = scripts.get(key) ?? create(args.script, isSample);
+  if (!names.includes(name)) throw "the Script does not exist";
+  const isSample = isDefault && name === "default";
+  const key = `${project}/${name}`;
+  const script = scripts.get(key) ?? create(name, isSample);
   scripts.set(key, script);
+  return { script, isSample };
+}
+
+function viewOf(name: string, query: string): ScriptView {
+  const { rows, editedMs } = scriptOf(name).script;
+  const lines = rows.filter(({ kind }) => kind === "line");
+  const wanted = query.trim().toLowerCase();
+  const found = rows.find(({ text }) => text.toLowerCase().includes(wanted));
+  return {
+    id: name,
+    preview: lines[0]?.text ?? "",
+    lines: lines.length,
+    lengthMs: Math.max(0, ...lines.slice(0, MAX_WINDOW).map(({ time }) => time?.endMs ?? 0)),
+    editedMs,
+    found: wanted === "" ? null : (found?.text ?? null),
+  };
+}
+
+function run(command: string, args: Args): unknown {
+  if (command === "script_views") return projectOf().scripts.map((it) => viewOf(it, args.query));
+  if (args?.script === undefined) return runPlugin(command, args as never);
+  const { script, isSample } = scriptOf(args.script);
   const { rows } = script;
   switch (command) {
     case "open_script":
@@ -190,6 +242,24 @@ function run(command: string, args: Args): unknown {
     }
     case "panels":
       return args.views.map((view) => show(script, view));
+    case "plugin_slots": {
+      const before = script.undo.length;
+      const asOne = () => {
+        const steps = script.undo.splice(before);
+        steps.reverse();
+        if (steps.length > 0) script.undo.push(all(steps));
+      };
+      try {
+        for (const row of args.rows) {
+          run("plugin_slot", { ...args, view: { surface: args.surface, row } });
+        }
+      } catch (reason) {
+        asOne();
+        if (script.undo.length > before) script.undo.pop()!();
+        throw reason;
+      }
+      return asOne();
+    }
     case "plugin_action":
     case "plugin_slot": {
       const get = () => subject(script, args.view);
@@ -225,8 +295,17 @@ function run(command: string, args: Args): unknown {
       return steps.length;
     }
     case "insert_rows": {
-      const at = args.after === null ? rows.length : position(script, args.after) + 1;
-      const added = args.texts.map((text) => newRow(script.nextId++, args.kind, text));
+      const at =
+        args.after === null
+          ? rows.length
+          : args.after === TOP
+            ? 0
+            : position(script, args.after) + 1;
+      const ext = args.kind === "line" ? voiceOf(script, args.like) : {};
+      const added = args.texts.map((text) => ({
+        ...newRow(script.nextId++, args.kind, text),
+        ext,
+      }));
       edit(script, insert(script, at, added));
       return added.at(-1)!.id;
     }
@@ -235,6 +314,34 @@ function run(command: string, args: Args): unknown {
       const places = args.ids.map((id) => position(script, id));
       places.sort((a, b) => b - a);
       return edit(script, all(places.map((at) => remove(script, at))));
+    }
+    case "duplicate_rows": {
+      const places = placesOf(script, args.ids);
+      const copies = places.map((at) => ({ ...rows[at]!, id: script.nextId++ }));
+      return edit(script, insert(script, places.at(-1)! + 1, copies));
+    }
+    case "merge_rows": {
+      const places = placesOf(script, args.ids);
+      const parts = places.map((at) => rows[at]!);
+      if (parts.length < 2) throw "choose at least two lines to merge";
+      if (parts.some(({ kind }) => kind !== "line")) throw "only lines can be merged";
+      const text = parts.map((row) => row.text).reduce(join);
+      const ends = parts.flatMap(({ time }) => time?.endMs ?? []);
+      const startMs = parts.find(({ time }) => time?.startMs !== undefined)?.time?.startMs;
+      const time: Time = {
+        ...(startMs !== undefined && { startMs }),
+        ...(ends.length > 0 && { endMs: Math.max(...ends) }),
+      };
+      const [first, ...others] = places;
+      const next = { ...parts[0]!, text, ...(Object.keys(time).length > 0 && { time }) };
+      const removals = others.map((at) => remove(script, at));
+      // From the last one, so that each is still where it was found.
+      removals.reverse();
+      return edit(script, all([...removals, replace(script, first!, next)]));
+    }
+    case "row_texts": {
+      const wanted = new Set(args.ids);
+      return rows.filter(({ id }) => wanted.has(id)).map(({ text }) => text);
     }
     case "set_text":
       return patch(script, args.id, { text: args.text });

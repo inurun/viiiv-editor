@@ -11,8 +11,9 @@ import { RelaySettings } from "../src/screens/RemoteSettings";
 
 const container = document.body.appendChild(document.createElement("div"));
 
+// A dialog comes last, and its button says the same as the one that opened it.
 const button = (label: string) =>
-  [...document.querySelectorAll("button")].find((found) => found.textContent === label)!;
+  [...document.querySelectorAll("button")].filter((found) => found.textContent === label).at(-1)!;
 const press = (label: string) => act(async () => button(label).click());
 const shows = (text: string) =>
   act(() => vi.waitFor(() => expect(container.textContent).toContain(text), 3_000));
@@ -34,48 +35,48 @@ beforeAll(async () => {
       </QueryClientProvider>,
     ),
   );
-  await shows("アカウント（未ログイン）");
+  await shows("Account (Signed out)");
 });
 
 test("the browser signs in, and the official Relay follows the account", async () => {
-  await press("公式 Relay を使う");
-  await shows("Relay：ログインが必要です");
-  await shows("アカウントにログインしてください");
+  await press("Use the official Relay");
+  await shows("Relay: Sign in needed");
+  await shows("The official Relay needs an account");
   expect(container.textContent).not.toContain("unknown command");
 
-  await press("ブラウザでログイン");
-  await shows("ブラウザでログインを続けてください");
-  await shows("アカウント（無料）");
+  await press("Sign in with the browser");
+  await shows("Continue in the browser");
+  await shows("Account (Free)");
   expect(container.textContent).toContain("person@example.com");
-  await shows("Relay：接続済み");
+  await shows("Relay: Connected");
 
-  await press("プランを更新");
-  await shows("アカウント（サブスク）");
-  await press("ログアウト");
-  await press("ログアウト（実行）");
-  await shows("アカウント（未ログイン）");
-  await shows("Relay：ログインが必要です");
+  await press("Refresh plan");
+  await shows("Account (Pro)");
+  await press("Sign out");
+  await press("Sign out");
+  await shows("Account (Signed out)");
+  await shows("Relay: Sign in needed");
 });
 
 test("a sign-in is canceled, and a copied URL finishes another one", async () => {
-  await press("ブラウザでログイン");
-  await shows("ブラウザでログインを続けてください");
-  await press("やめる");
-  await vi.waitFor(() => expect(button("ブラウザでログイン")).toBeDefined());
+  await press("Sign in with the browser");
+  await shows("Continue in the browser");
+  await press("Cancel");
+  await vi.waitFor(() => expect(button("Sign in with the browser")).toBeDefined());
 
-  await press("ブラウザでログイン");
-  await shows("ほかの人に渡さないでください");
+  await press("Sign in with the browser");
+  await shows("give this URL to anyone else");
   await submit("url", "https://example.com/");
-  await shows("この URL ではログインできません");
+  await shows("This URL can’t sign you in");
   await submit("url", "http://127.0.0.1:1/callback?code=a");
-  await shows("アカウント（無料）");
-  expect(container.textContent).not.toContain("この URL では");
+  await shows("Account (Free)");
+  expect(container.textContent).not.toContain("This URL");
 });
 
 test("the account itself is managed in the browser", async () => {
   const open = vi.fn<typeof globalThis.open>(() => null);
   vi.stubGlobal("open", open);
-  await press("アカウントの画面を開く");
+  await press("Manage account");
   await vi.waitFor(() =>
     expect(open).toHaveBeenCalledWith(
       "https://auth.viiiv.inurun.work/account",

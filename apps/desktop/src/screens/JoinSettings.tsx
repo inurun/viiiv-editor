@@ -27,7 +27,7 @@ export function JoinForm({ onJoined }: { onJoined: () => void }) {
     const input = (name: string) => String(data.get(name)).trim();
     change.mutate(async () => {
       const pairing = readPairingCode(input("code"), random);
-      const [name, me] = [input("name") || "別の PC", input("me") || "PC"];
+      const [name, me] = [input("name") || "Another PC", input("me") || "PC"];
       await ipc.joinHost({ id: pairing.room, name, me, pairing, last: null });
       onJoined();
     });
@@ -40,13 +40,13 @@ export function JoinForm({ onJoined }: { onJoined: () => void }) {
         join(event.currentTarget);
       }}
     >
-      <TextField label="招待コード" name="code" placeholder="viiiv1:…" required />
-      <TextField label="相手の PC の呼び名" name="name" placeholder="別の PC" />
-      <TextField label="相手に見せる自分の名前" maxLength={50} name="me" placeholder="PC" />
+      <TextField label="Code" name="code" placeholder="viiiv1:…" required />
+      <TextField label="PC name" name="name" placeholder="Another PC" />
+      <TextField label="Your name" maxLength={50} name="me" placeholder="PC" />
       <ErrorText error={change.error} />
       <div className="actions">
         <Button disabled={change.isPending} look="strong" type="submit">
-          参加
+          Join
         </Button>
       </div>
     </form>
@@ -63,10 +63,10 @@ export function JoinedHosts() {
   });
   if (hosts.length === 0) return null;
   return (
-    <section aria-label="ほかの PC">
-      <h2>ほかの PC</h2>
+    <section aria-label="Other PCs">
+      <h2>Other PCs</h2>
       <ErrorText error={change.error} />
-      <ul aria-label="参加した PC" className="box">
+      <ul aria-label="Joined PCs" className="box">
         {hosts.map(({ id, name }) => (
           <li key={id}>
             <Button
@@ -78,8 +78,8 @@ export function JoinedHosts() {
             </Button>
             <Confirm
               isIcon
-              label="鍵を消す"
-              note="この PC の鍵を消します。もう一度参加するには新しい招待コードが必要です。"
+              label="Remove"
+              note="Removes the key on this PC. You need a new code to join again."
               run={() => change.mutate(() => ipc.forgetJoined(id))}
             />
           </li>

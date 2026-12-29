@@ -3,6 +3,9 @@ import { createSlots, type Slots, type SlotValue } from "@viiiv/ui-tree";
 import { timeSlot } from "./panel.ts";
 import { changeTime, type Time, type TimeEnd } from "./time.ts";
 
+// Why the Host refuses an edit that would hide a newer change.
+export const CONFLICT = "another device changed this first";
+
 // Remembers what the person saw when starting to edit, so the Host can refuse to hide a newer change.
 export function createEdits(
   seen: (key: string) => number,

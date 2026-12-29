@@ -1,7 +1,7 @@
 import type { Workspace } from "@viiiv/client";
 import { createContext, type ReactNode } from "react";
 
-import type { Project } from "../ipc";
+import type { Project, ScriptView } from "../ipc";
 import type { Session } from "../session";
 
 const PLACES = ["scripts", "assets", "plugins", "store"] as const;
@@ -15,7 +15,9 @@ export const isPlace = (screen: Screen): screen is Place =>
 
 // What the shell shows, whether the Host is on this PC or on another one.
 export type Model = {
-  project: { id: string; name: string; scripts: readonly string[] } | undefined;
+  project:
+    | { id: string; name: string; path?: string | null; scripts: readonly string[] }
+    | undefined;
   workspace: Workspace | null;
   // The same Script with what only this PC can do to it.
   session: Session | null;
@@ -25,6 +27,8 @@ export type Model = {
   open: (script: string) => void;
   // Missing if this person may not. The new Script opens by itself.
   create?: (script: string) => Promise<void>;
+  // What is in the Scripts, where `query` is looked for too. Missing if the Host is on another PC.
+  describeScripts?: (query: string) => Promise<ScriptView[]>;
   // Only while something is wrong.
   banner: ReactNode;
   // Goes back to the Project of this window through `StayContext`.

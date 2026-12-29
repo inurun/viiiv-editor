@@ -1,6 +1,6 @@
 import {
   COMMAND_WARNING,
-  describe,
+  partsOf,
   runsCommand,
   THIRD_PARTY_WARNING,
   tierOf,
@@ -15,10 +15,19 @@ import { Dialog } from "../ui/Dialog";
 import { ErrorText } from "../ui/Notice";
 
 export const capabilitiesOf = (capabilities: Plugin["pending"], endpoints: Plugin["endpoints"]) => (
-  <ul className="box">
-    {capabilities.map((capability) => (
-      <li key={JSON.stringify(capability)}>{describe(capability, endpoints)}</li>
-    ))}
+  <ul className="box parts">
+    {capabilities.map((capability) => {
+      const { verb, target, detail } = partsOf(capability, endpoints);
+      return (
+        <li className="part" key={JSON.stringify(capability)}>
+          <span className="note">{verb}</span>
+          <span className="grow">
+            {target}
+            {detail && <span className="note">{detail}</span>}
+          </span>
+        </li>
+      );
+    })}
   </ul>
 );
 
@@ -29,19 +38,19 @@ export function AccessDialog({
   ComponentProps<typeof Dialog>,
   "trigger" | "isOpen" | "onOpenChange"
 >) {
-  const { id, name, version, tier, pending, endpoints } = plugin;
+  const { id, name, version, tier, approved, pending, endpoints } = plugin;
   const { manager } = useHost();
   const approve = useAction();
   return (
-    <Dialog title={`${name} の許可`} {...dialog}>
+    <Dialog title={name} {...dialog}>
       <p className="note">
-        {tierOf(plugin)}・{version}
+        {tierOf(plugin)} · {version}
       </p>
       {tier === "third-party" && <p className="warning">{THIRD_PARTY_WARNING}</p>}
-      <p>この Plugin は、次のことを求めています。</p>
+      <h3>{approved.length > 0 ? "New access" : "Access"}</h3>
       {capabilitiesOf(pending, endpoints)}
       {runsCommand(pending) && <p role="alert">{COMMAND_WARNING}</p>}
-      <p className="note">許可は台本のある PC に保存され、あとから取り消せます。</p>
+      <p className="note">Saved on the PC. You can revoke it later.</p>
       <ErrorText error={approve.error} />
       <div className="actions">
         <Button
@@ -49,7 +58,7 @@ export function AccessDialog({
           look="strong"
           onClick={() => approve.mutate(() => manager.approve(id, pending))}
         >
-          許可する
+          Allow
         </Button>
       </div>
     </Dialog>
@@ -61,8 +70,8 @@ export function AccessReview({ plugin }: { plugin: Plugin }) {
   if (!plugin.isEnabled || plugin.pending.length === 0) return null;
   return (
     <div className="access">
-      <span className="note">許可が必要です</span>
-      <AccessDialog plugin={plugin} trigger={<Button>許可を確認</Button>} />
+      <span className="note">Needs access</span>
+      <AccessDialog plugin={plugin} trigger={<Button>Review access</Button>} />
     </div>
   );
 }

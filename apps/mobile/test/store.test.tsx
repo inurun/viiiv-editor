@@ -94,12 +94,12 @@ test("the store asks for the catalog when a person opens it", async () => {
   await press("Plugin（許可待ち 1）");
   expect(manager.refresh).toHaveBeenCalledTimes(1);
   for (const shown of [
-    "公式",
-    "第三者",
-    "標準",
-    "確認済み",
-    "0.1.0 に更新できます",
-    "「公式」に変わりました",
+    "Official",
+    "Third-party",
+    "Built-in",
+    "Verified",
+    "0.1.0 is available",
+    "The Store now lists it as Official",
   ]) {
     expect(container.textContent).toContain(shown);
   }
@@ -135,7 +135,7 @@ test("a built-in plugin cannot be removed, and a failed removal is told", async 
 
 test("the app of the PC is updated to the shown version after a confirmation", async () => {
   await press("0.1.0 に更新");
-  expect(alerts.at(-1)!.note).toContain("再起動します");
+  expect(alerts.at(-1)!.note).toContain("viiiv restarts on the PC");
   await answer("更新する", alerts.at(-1)!.note);
   expect(manager.updateApp).toHaveBeenCalledWith("0.1.0");
 });

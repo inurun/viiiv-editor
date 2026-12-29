@@ -1,8 +1,11 @@
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
-  formatTime,
+  formatClock,
+  plural,
   ROLES,
   textSlot,
+  TOP,
   useIsSelected,
   usePanel,
   useRow,
@@ -13,6 +16,7 @@ import {
   type Kind,
   type Person,
   type Time,
+  type Value,
   type View,
   type Workspace,
 } from "@viiiv/client";
@@ -32,10 +36,12 @@ import { isComposing } from "../keys";
 import { PluginBody, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
 import { Rejection, ShortNames } from "../plugin/TreeView";
 import { ContextMenu } from "../ui/Menu";
+import { Conflict, useIsInConflict } from "./Conflict";
 import type { Draft } from "./draft";
 import { DraftForm } from "./DraftForm";
+import { Highlight } from "./Highlight";
 import { LineForm } from "./LineForm";
-import { useIsPicked, type Picks } from "./picks";
+import { useIsPicked, usePicks, type Picks } from "./picks";
 
 // The style sheet has the same heights.
 export const ROW_HEIGHT = 50;
@@ -45,7 +51,12 @@ const LOADED = { buffer: 50, margin: 10 };
 export type RowActions = {
   // Opens the form for a new row below this one.
   writeAfter: (id: number, kind: Kind) => void;
-  remove: (ids: readonly number[]) => void;
+  writeBefore: (id: number, kind: Kind) => void;
+  editStart: (id: number) => void;
+  copy: (ids: readonly number[]) => void;
+  duplicate: (ids: readonly number[]) => Promise<void>;
+  merge: (ids: readonly number[]) => Promise<void>;
+  remove: (ids: readonly number[]) => Promise<void>;
   openDrawer: () => void;
   openSpeakers: () => void;
 };
@@ -55,6 +66,10 @@ type ListProps = {
   picks: Picks;
   actions: RowActions;
   isOnline: boolean;
+  // The plugins that say who speaks. The same array in every render, which the rows count on.
+  speakers: Speakers;
+  // What to mark in the texts.
+  wanted: Value<string>;
 };
 
 export function RowList({
@@ -62,6 +77,8 @@ export function RowList({
   picks,
   actions,
   isOnline,
+  speakers,
+  wanted,
   draft,
   form,
   onAdded,
@@ -79,7 +96,6 @@ export function RowList({
   const view = useView(rows);
   const after = useValue(draft.after);
   const hasMarks = useIsDeclared("line-row");
-  const speakers = useSpeakers();
   const selected = useIndex(view, useSelected(workspace.selection));
   const followed = useIndex(view, after);
   // A section is as high as ever while it is selected.
@@ -88,7 +104,7 @@ export function RowList({
   // The forms above the loaded rows still take their place.
   const above =
     (isTall && selected.index < view.start ? FORM_HEIGHT - ROW_HEIGHT : 0) +
-    (followed.index >= 0 && followed.index < view.start ? FORM_HEIGHT : 0);
+    ((after === TOP || followed.index >= 0) && followed.index < view.start ? FORM_HEIGHT : 0);
 
   // The list comes back to where it was, since only these rows are loaded.
   useLayoutEffect(() => {
@@ -123,36 +139,49 @@ export function RowList({
       key={id}
       picks={picks}
       speakers={speakers}
+      wanted={wanted}
       workspace={workspace}
     />
   ));
   const isAtEnd = view.start + view.ids.length >= view.total;
-  const place = after === null ? (isAtEnd ? view.ids.length : -1) : view.ids.indexOf(after) + 1;
+  const place =
+    after === null
+      ? isAtEnd
+        ? view.ids.length
+        : -1
+      : after === TOP
+        ? view.start === 0
+          ? 0
+          : -1
+        : view.ids.indexOf(after) + 1 || -1;
   // One list, so the rows below the form stay the same elements as it moves.
-  const shown = (after === null ? isAtEnd : place > 0)
-    ? [
-        ...lines.slice(0, place),
-        <DraftForm
-          draft={draft}
-          isOnline={isOnline}
-          key="draft"
-          onAdded={onAdded}
-          ref={form}
-          workspace={workspace}
-        />,
-        ...lines.slice(place),
-      ]
-    : lines;
+  const shown =
+    place >= 0
+      ? [
+          ...lines.slice(0, place),
+          <DraftForm
+            draft={draft}
+            isOnline={isOnline}
+            key="draft"
+            onAdded={onAdded}
+            openSpeakers={actions.openSpeakers}
+            ref={form}
+            speakers={speakers}
+            workspace={workspace}
+          />,
+          ...lines.slice(place),
+        ]
+      : lines;
 
   return (
     <div
-      aria-label={`台本（${view.total} 行）`}
+      aria-label={`Script (${plural(view.total, "row")})`}
       className="rows"
       onScroll={follow}
       ref={ref}
       role="group"
     >
-      <RowMenu actions={actions} isOnline={isOnline}>
+      <RowMenu actions={actions} isOnline={isOnline} picks={picks} rows={rows}>
         <div
           className="lines"
           style={{
@@ -160,6 +189,13 @@ export function RowList({
           }}
         >
           <div style={{ transform: `translateY(${view.start * ROW_HEIGHT + above}px)` }}>
+            {isOnline && view.start === 0 && view.total > 0 && after !== TOP && (
+              <InsertButton
+                isTop
+                label="Insert a line at the start"
+                run={() => actions.writeBefore(view.ids[0]!, "line")}
+              />
+            )}
             {shown}
           </div>
         </div>
@@ -168,8 +204,29 @@ export function RowList({
   );
 }
 
-// The plugins that say who speaks. The array is the same in every render, which the rows count on.
-function useSpeakers(): Speakers {
+// A place between two rows. The keyboard has Enter in the row above for the same.
+const InsertButton = ({
+  label,
+  run,
+  isTop = false,
+}: {
+  label: string;
+  run: () => void;
+  isTop?: boolean;
+}) => (
+  <button
+    aria-label={label}
+    className={`insert${isTop ? " top" : ""}`}
+    onClick={run}
+    tabIndex={-1}
+    title={label}
+    type="button"
+  >
+    <PlusIcon weight="bold" />
+  </button>
+);
+
+export function useSpeakers(): Speakers {
   const plugins = usePluginsAt("speaker-picker");
   return useMemo(() => plugins?.map(({ id }) => id), [plugins]);
 }
@@ -185,26 +242,54 @@ function useIndex({ start, ids }: View, id: number | null) {
 
 function RowMenu({
   actions,
+  picks,
+  rows,
   isOnline,
   children,
-}: {
-  actions: RowActions;
-  isOnline: boolean;
+}: Pick<ListProps, "actions" | "picks" | "isOnline"> & {
+  rows: Workspace["rows"];
   children: ReactNode;
 }) {
   const [row, setRow] = useState<number | null>(null);
+  const picked = usePicks(picks);
+  // The menu of a picked row is about all of them.
+  const chosen = row === null ? [] : picks.has(row) ? picked : [row];
   const isDisabled = !isOnline || row === null;
+  const canMerge = chosen.length > 1 && chosen.every((id) => rows.get(id)?.kind !== "section");
+  const isOne = chosen.length === 1;
   const on = (run: (id: number) => void) => () => row !== null && run(row);
   return (
     <ContextMenu
       items={[
-        { label: "下に台詞を追加", isDisabled, run: on((id) => actions.writeAfter(id, "line")) },
+        { label: "Copy", keys: "⌘C", isDisabled: row === null, run: () => actions.copy(chosen) },
         {
-          label: "下に区切りを追加",
+          label: "Duplicate",
+          keys: "⌘D",
           isDisabled,
-          run: on((id) => actions.writeAfter(id, "section")),
+          run: () => void actions.duplicate(chosen),
         },
-        { label: "この行を削除", isDisabled, run: on((id) => actions.remove([id])) },
+        {
+          label: "Merge",
+          isDisabled: isDisabled || !canMerge,
+          run: () => void actions.merge(chosen),
+        },
+        {
+          label: "Add line above",
+          isDisabled,
+          run: on((id) => actions.writeBefore(id, "line")),
+        },
+        { label: "Add line below", isDisabled, run: on((id) => actions.writeAfter(id, "line")) },
+        {
+          label: "Section from here",
+          isDisabled,
+          run: on((id) => actions.writeBefore(id, "section")),
+        },
+        {
+          label: isOne ? "Delete" : `Delete ${plural(chosen.length, "line")}`,
+          keys: "⌫",
+          isDisabled,
+          run: () => void actions.remove(chosen),
+        },
       ]}
       onOpen={({ target }) => {
         const found = (target as Element).closest<HTMLElement>("[data-row]");
@@ -216,7 +301,7 @@ function RowMenu({
   );
 }
 
-type Speakers = readonly string[] | undefined;
+export type Speakers = readonly string[] | undefined;
 
 const Line = memo(function Line({
   id,
@@ -226,57 +311,87 @@ const Line = memo(function Line({
   isOnline,
   hasMarks,
   speakers,
-}: ListProps & { id: number; hasMarks: boolean; speakers: Speakers }) {
+  wanted,
+}: ListProps & { id: number; hasMarks: boolean }) {
   const { rows, slots, selection, people, select } = workspace;
   const key = textSlot(id);
   const row = useRow(rows, id);
   const others = useRow(people, id);
   const slot = useSlot(slots, key);
   const isSelected = useIsSelected(selection, id);
+  const isInConflict = useIsInConflict(workspace, id);
 
   useEffect(() => () => void slots.commit(key), [slots, key]);
 
   if (!row) return null;
   const isLine = row.kind === "line";
+  const text = (slot?.value as string | undefined) ?? row.text;
   return (
     <div className={`entry ${row.kind}${isSelected ? " selected" : ""}`} data-row={id}>
-      {row.time?.startMs !== undefined && (
-        <span className="time note">{formatTime(row.time.startMs)}</span>
+      {(isLine || row.time?.startMs !== undefined) && (
+        <button
+          aria-label={`Start of row ${id}`}
+          className="start time note"
+          disabled={!isOnline}
+          onClick={() => actions.editStart(id)}
+          tabIndex={-1}
+          title={row.time?.startMs === undefined ? "Set the start" : "Change the start"}
+          type="button"
+        >
+          {row.time?.startMs === undefined ? "–:––" : formatClock(row.time.startMs)}
+        </button>
       )}
-      <Avatar id={id} picks={picks} rows={rows}>
+      <Avatar id={id} picks={picks} workspace={workspace}>
         {isLine && hasMarks && speakers && (
           <ShortNames value>
             <Marks id={id} only={speakers} workspace={workspace} />
           </ShortNames>
         )}
       </Avatar>
-      <input
-        aria-label={`row ${id}`}
-        data-editing={slot?.state === "editing" || undefined}
-        onBlur={() => slots.commit(key)}
-        onChange={(event) => slots.input(key, event.target.value)}
-        // The menu of the system has what a person does to text.
-        onContextMenu={(event) => event.stopPropagation()}
-        onFocus={() => select(id)}
-        onKeyDown={(event) => {
-          if (isComposing(event) || event.key !== "Enter") return;
-          void slots.commit(key);
-          actions.writeAfter(id, "line");
-        }}
-        placeholder={isLine ? "台詞" : "区切りの名前"}
-        readOnly={!isOnline}
-        value={(slot?.value as string | undefined) ?? row.text}
-      />
+      <span className="text">
+        <input
+          aria-label={`row ${id}`}
+          data-editing={slot?.state === "editing" || undefined}
+          onBlur={() => slots.commit(key)}
+          onChange={(event) => slots.input(key, event.target.value)}
+          // The menu of the system has what a person does to text.
+          onContextMenu={(event) => event.stopPropagation()}
+          onFocus={() => select(id)}
+          onKeyDown={(event) => {
+            if (isComposing(event) || event.key !== "Enter") return;
+            void slots.commit(key);
+            actions.writeAfter(id, "line");
+          }}
+          placeholder={isLine ? "Line" : "Section"}
+          readOnly={!isOnline}
+          value={text}
+        />
+        <Highlight text={text} wanted={wanted} />
+      </span>
       <div className="tail">
-        <Rejection slots={slots} slotKey={key} />
+        {isInConflict ? (
+          !isSelected && <Conflict row={row} workspace={workspace} />
+        ) : (
+          <Rejection slots={slots} slotKey={key} />
+        )}
         {others?.map((person) => (
           <PresenceTag key={person.id} person={person} />
         ))}
         {hasMarks && <Marks except={speakers} id={id} workspace={workspace} />}
         {row.time && <Length time={row.time} />}
       </div>
-      {isSelected && isOnline && (
-        <LineForm actions={actions} row={row} speakers={speakers} workspace={workspace} />
+      {isSelected &&
+        isOnline &&
+        (isInConflict ? (
+          <Conflict row={row} workspace={workspace} />
+        ) : (
+          <LineForm actions={actions} row={row} speakers={speakers} workspace={workspace} />
+        ))}
+      {isOnline && (
+        <InsertButton
+          label={`Insert a line below row ${id}`}
+          run={() => actions.writeAfter(id, "line")}
+        />
       )}
     </div>
   );
@@ -291,12 +406,12 @@ const Length = ({ time: { startMs, endMs } }: { time: Time }) =>
 function Avatar({
   id,
   picks,
-  rows,
+  workspace: { rows, select },
   children,
 }: {
   id: number;
   picks: Picks;
-  rows: Workspace["rows"];
+  workspace: Workspace;
   children: ReactNode;
 }) {
   const isPicked = useIsPicked(picks, id);
@@ -304,10 +419,14 @@ function Avatar({
     <span className="avatar">
       {children}
       <button
-        aria-label={`row ${id} を選ぶ`}
+        aria-label={`Pick row ${id}`}
         aria-pressed={isPicked}
         className="pick"
-        onClick={(event) => picks.press(id, event, rows.view().ids)}
+        onClick={(event) => {
+          picks.press(id, event, rows.view().ids);
+          // The form of a selected line has no such button, so that line could not be picked too.
+          select(null);
+        }}
         type="button"
       >
         {isPicked && <CheckIcon />}
@@ -317,7 +436,7 @@ function Avatar({
 }
 
 export const PresenceTag = ({ person, isShort }: { person: Person; isShort?: boolean }) => (
-  <span className="person" title={`${person.name}（${ROLES[person.role]}）`}>
+  <span className="person" title={`${person.name} (${ROLES[person.role]})`}>
     {isShort ? Array.from(person.name)[0] : person.name}
   </span>
 );

@@ -84,16 +84,16 @@ beforeAll(async () => {
 });
 
 test("a guest writes, but neither invites nor manages", async () => {
-  expect(container.querySelector("header")!.textContent).toContain("書斎の PC・ゲスト");
+  expect(container.querySelector("header")!.textContent).toContain("書斎の PC · Guest");
   expect(container.querySelector("[data-row]")!.textContent).toContain("所有者の PC");
-  for (const label of ["Share", "新しい Script", "目次"]) expect(buttons()).not.toContain(label);
+  for (const label of ["Share", "New script"]) expect(buttons()).not.toContain(label);
   await press("借りた Project");
   const nav = container.querySelector("nav")!.textContent;
   expect(nav).not.toContain("Plugins");
   expect(nav).not.toContain("Store");
   await press("Settings");
-  expect(container.textContent).toContain("台本のある PC の所有者が行います");
-  await press("戻る");
+  expect(container.textContent).toContain("Only an owner of the PC");
+  await press("Back");
   await press("第1話");
 });
 
@@ -101,9 +101,11 @@ test("nothing is written while the other PC is out of reach", async () => {
   const line = () => container.querySelector<HTMLInputElement>("[aria-label='row 1']")!;
   expect(line().readOnly).toBe(false);
   await act(async () => state.set("connecting"));
-  expect(container.textContent).toContain("接続しています…");
+  expect(container.textContent).toContain("Reconnecting…");
   expect(line().readOnly).toBe(true);
-  expect(container.querySelector<HTMLInputElement>("[aria-label='次の行']")!.disabled).toBe(true);
+  expect(container.querySelector<HTMLInputElement>("[aria-label='Next line']")!.disabled).toBe(
+    true,
+  );
   await act(async () => state.set("online"));
   expect(line().readOnly).toBe(false);
 });

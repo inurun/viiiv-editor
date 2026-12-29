@@ -1,4 +1,4 @@
-import type { Panel, SurfaceView } from "@viiiv/client";
+import { TOP, type Panel, type SurfaceView } from "@viiiv/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { build } from "vite";
 
@@ -31,8 +31,8 @@ test("the development Host edits, searches, undoes and redoes outside Tauri", as
   const last = await script.insertRows(null, "line", ["c"]);
   await script.insertRows(first, "line", ["b"]);
   await script.setText(last, "d", 0);
-  await script.setSlot(inspector(last), "viiiv.plain-speaker", "speaker", ["話者 A"], 0);
-  expect(await speaker(last)).toEqual(["話者 A"]);
+  await script.setSlot(inspector(last), "viiiv.plain-speaker", "speaker", ["Speaker A"], 0);
+  expect(await speaker(last)).toEqual(["Speaker A"]);
   await script.setSlot(inspector(last), "viiiv.plain-speaker", "speaker", null, 0);
   await script.deleteRows([first], 0);
   await script.flush();
@@ -97,7 +97,7 @@ test("the development Host sets times and keeps settings of the Script", async (
     script.setSlot(timeline, "viiiv.timeline", slot, value, 0);
   const time = async () => (await script.window(0, 1, [])).rows[0]?.time;
   await set(`startMs:${row}`, "1.5");
-  await expect(set(`endMs:${row}`, "1")).rejects.toContain("終わり");
+  await expect(set(`endMs:${row}`, "1")).rejects.toContain("The end");
   await set(`endMs:${row}`, "2");
   expect(await time()).toEqual({ startMs: 1_500, endMs: 2_000 });
   await script.undo();
@@ -109,6 +109,46 @@ test("the development Host sets times and keeps settings of the Script", async (
   expect(await skip()).toMatchObject({ value: true });
   await script.undo();
   expect(await skip()).toMatchObject({ value: false });
+});
+
+test("the development Host copies, merges and sets rows together, each undone at once", async () => {
+  const script = await newScript("together");
+  const all = async () => (await script.window(0, 10, [])).rows;
+  const texts = async () => (await all()).map((row) => row.text);
+  const plugin = "viiiv.plain-speaker";
+  const speakers = async () => {
+    const views = (await all()).map(({ id }) => inspector(id));
+    const nodes = (await script.panels(views)).map((panel) =>
+      nodeOf(panel, plugin, "toggle-group"),
+    );
+    return nodes.map((node) => (node?.kind === "toggle-group" ? node.values[0] : undefined));
+  };
+  const last = await script.insertRows(null, "line", ["one", "two"]);
+  const where = { surface: "line-form", plugin, slot: "speaker" } as const;
+  await script.setSlots(where, [last - 1, last], ["Speaker A"], 0);
+  expect(await speakers()).toEqual(["Speaker A", "Speaker A"]);
+  await script.undo();
+  expect(await speakers()).toEqual([undefined, undefined]);
+  await script.redo();
+
+  await script.insertRows(TOP, "line", ["top"], last);
+  expect(await texts()).toEqual(["top", "one", "two"]);
+  expect((await speakers())[0]).toBe("Speaker A");
+  await script.duplicateRows([last - 1, last], 0);
+  expect(await texts()).toEqual(["top", "one", "two", "one", "two"]);
+  await script.mergeRows([last, last - 1], 0);
+  expect(await texts()).toEqual(["top", "one two", "one", "two"]);
+  expect(await script.rowTexts([last - 1, last + 1])).toEqual(["top", "one two"]);
+  await script.undo();
+  await script.undo();
+  expect(await texts()).toEqual(["top", "one", "two"]);
+
+  const views = await ipc.scriptViews("TWO");
+  expect(views.find(({ id }) => id === "together")).toMatchObject({
+    preview: "top",
+    lines: 3,
+    found: "two",
+  });
 });
 
 test("the development Host changes many rows at once and undoes them together", async () => {
@@ -166,6 +206,11 @@ test("a Project of the development Host can be made, registered and taken off", 
   const id = await ipc.registerProject("/somewhere/kept");
   expect(await names()).toEqual([...before, "New one", "kept"]);
   await expect(ipc.registerProject("kept")).rejects.toContain("full path");
+  await expect(ipc.registerProject("/somewhere/plain")).rejects.toContain("not a Project yet");
+  await ipc.unregisterProject(await ipc.registerProject("/somewhere/plain", true));
+  await ipc.relocateProject("moved", "/elsewhere/moved");
+  const moved = (await ipc.projects()).find((project) => project.id === "moved");
+  expect(moved).toMatchObject({ path: "/elsewhere/moved", isMissing: false });
   await ipc.unregisterProject(id);
   expect(await names()).toEqual([...before, "New one"]);
 });

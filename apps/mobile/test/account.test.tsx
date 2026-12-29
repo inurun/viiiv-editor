@@ -55,7 +55,7 @@ test("there is nothing to open until the PC tells about its account", async () =
   expect(button("アカウント").disabled).toBe(true);
   await tell(SIGNED_OUT);
   await press("アカウント");
-  expect(container.textContent).toContain("未ログイン");
+  expect(container.textContent).toContain("Signed out");
 });
 
 test("the browser of this device signs in the PC", async () => {
@@ -79,7 +79,7 @@ test("a page of another server is not opened", async () => {
   }
   expect(browser.opened).toEqual([]);
   expect(accountManager.cancelSignIn).toHaveBeenCalledTimes(3);
-  expect(container.textContent).toContain("ログインできませんでした");
+  expect(container.textContent).toContain("Couldn’t sign in");
 });
 
 test("what comes back waits for the connection and is sent again if it was lost", async () => {
@@ -106,11 +106,11 @@ test("a sign-in whose answer was lost is not an error, but a second one is", asy
   await press("ブラウザでログイン");
   await act(async () => state.set("online"));
   expect(accountManager.finishSignIn).toHaveBeenCalledTimes(2);
-  expect(container.textContent).not.toContain("すでにログインしています");
+  expect(container.textContent).not.toContain("Already signed in");
 
   accountManager.finishSignIn.mockRejectedValueOnce("already_signed_in");
   await press("ブラウザでログイン");
-  expect(container.textContent).toContain("すでにログインしています");
+  expect(container.textContent).toContain("Already signed in");
 });
 
 test("on Android it comes back as a link", async () => {
@@ -138,14 +138,14 @@ test("a copied URL finishes the sign-in, and a wrong one is told in words", asyn
   await type("ログイン用の URL", ` ${BACK} `);
   await press("ログイン");
   expect(accountManager.finishSignIn).toHaveBeenCalledWith(BACK);
-  expect(container.textContent).toContain("この URL ではログインできません");
+  expect(container.textContent).toContain("This URL can’t sign you in");
   await press("やめる");
   expect(accountManager.cancelSignIn).toHaveBeenCalledTimes(1);
 });
 
 test("the plan is shown, and signing out warns first", async () => {
   await tell({ plan: "pro", email: "person@example.com", isSigningIn: false, problem: null });
-  expect(container.textContent).toContain("プラン：サブスク");
+  expect(container.textContent).toContain("プラン：Pro");
   await press("プランを更新");
   expect(accountManager.refresh).toHaveBeenCalledTimes(1);
   await press("アカウントの画面をブラウザで開く");
@@ -161,7 +161,7 @@ test("the plan is shown, and signing out warns first", async () => {
 test("an ended session and a lost connection are told", async () => {
   await tell({ ...SIGNED_OUT, problem: "session_ended" });
   await render(false);
-  expect(container.textContent).toContain("もう一度ログインしてください");
+  expect(container.textContent).toContain("Sign in again");
   expect(container.textContent).toContain("PC に接続していません");
   expect(button("ブラウザでログイン").disabled).toBe(true);
 });

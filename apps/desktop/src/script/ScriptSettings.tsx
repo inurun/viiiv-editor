@@ -37,24 +37,24 @@ export function ScriptSettings({
       isOpen={isOpen}
       onOpenChange={setIsOpen}
       shape="panes"
-      title={isNew ? "新しい Script" : "台本の設定"}
+      title={isNew ? "New script" : "Script settings"}
     >
       <Tabs
         initial={initial}
         isVertical
-        label="台本の設定"
+        label="Script settings"
         tabs={[
           {
             id: "speakers",
-            label: "話者",
+            label: "Speakers",
             content: (
               <>
                 <div className="title">
-                  <h2>話者</h2>
+                  <h2>Speakers</h2>
                   {canGetPlugins && (
                     <Button look="quiet" onClick={getPlugins}>
                       <PlusIcon />
-                      Plugin を探す
+                      Get Plugins
                     </Button>
                   )}
                 </div>
@@ -85,10 +85,10 @@ export function ScriptSettings({
       />
       {(isNew || session) && (
         <div className="actions">
-          {session && <Button onClick={session.flush}>今すぐファイルに書き戻す</Button>}
+          {session && <Button onClick={session.flush}>Write to file now</Button>}
           {isNew && (
             <Button look="strong" onClick={() => setIsOpen(false)}>
-              書き始める
+              Create
             </Button>
           )}
         </div>

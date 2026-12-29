@@ -84,7 +84,7 @@ export function Shell({ model }: { model: Model }) {
     if (!workspace) return undefined;
     return workspace.error.subscribe(() => {
       const error = workspace.error.get();
-      if (error !== "") tell("うまくいきませんでした", describeError(error));
+      if (error !== "") tell("Something went wrong", describeError(error));
     });
   }, [workspace]);
 
@@ -112,7 +112,10 @@ export function Shell({ model }: { model: Model }) {
           back={() => go(from ?? "script")}
           initial={settingsPage}
           isElsewhere={model.elsewhere !== null}
+          isOnline={isOnline}
+          project={project}
           shared={model.shared}
+          workspace={workspace}
         />
       </div>
     );
@@ -153,9 +156,12 @@ export function Shell({ model }: { model: Model }) {
               {screen === "scripts" && (
                 <ScriptsScreen
                   create={model.create && setCreating}
+                  describe={model.describeScripts}
                   open={open}
+                  project={project?.id ?? ""}
                   query={query}
                   scripts={project?.scripts ?? []}
+                  workspace={workspace}
                 />
               )}
               {screen === "assets" && <AssetsScreen />}
@@ -205,11 +211,7 @@ export function Shell({ model }: { model: Model }) {
             </Fragment>
           ) : (
             <EmptyState
-              title={
-                project?.scripts.length === 0
-                  ? "Script はまだありません"
-                  : "Script を選んでください"
-              }
+              title={project?.scripts.length === 0 ? "No scripts yet" : "Choose a script"}
             />
           )}
         </main>
@@ -237,5 +239,5 @@ function isTyping(target: EventTarget | null) {
 
 const describeError = (error: string) =>
   error.includes("capability not approved")
-    ? "この操作に使う Plugin は、まだ許可されていません。台本のある PC の所有者が Plugin の画面で許可できます。"
+    ? "The Plugin has no access for this yet. An owner of the PC can allow it in Plugins."
     : error;

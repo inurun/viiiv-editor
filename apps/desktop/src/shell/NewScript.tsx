@@ -1,6 +1,6 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import type { Workspace } from "@viiiv/client";
-import { useState } from "react";
+import { createPanels, createSelection, usePanel, type Workspace } from "@viiiv/client";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import { usePluginsAt } from "../plugin/PluginPanels";
 import { ScriptSettings } from "../script/ScriptSettings";
@@ -10,30 +10,47 @@ import { Menu } from "../ui/Menu";
 import { NameForm } from "./NameForm";
 
 const TEMPLATES = "viiiv.templates";
+const PAGE = { surface: "settings-page", row: null } as const;
+const APPLY = "apply:";
+const EMPTY = { template: null, label: "Empty" };
 
-export type Start = "empty" | "template";
+// `template` is the name of one that the plugin has. Null for a Script with nothing in it.
+export type Start = { template: string | null };
 
-const STARTS: Record<Start, string> = {
-  empty: "空の Script",
-  template: "テンプレートから",
-};
+// Has no panels, and stays so.
+const NOBODY = createPanels(createSelection(), () => {});
 
-// The ways in which a new Script can start here.
-export function useStarts() {
-  const plugins = usePluginsAt("settings-page");
-  const starts: Start[] = plugins?.some(({ id }) => id === TEMPLATES)
-    ? ["empty", "template"]
-    : ["empty"];
-  return starts.map((start) => ({ start, label: STARTS[start] }));
+// The ways in which a new Script can start here. The plugin tells its templates only to an open Script.
+export function useStarts(workspace: Workspace | null) {
+  const hasTemplates = usePluginsAt(PAGE.surface)?.some(({ id }) => id === TEMPLATES);
+  const panels = hasTemplates && workspace ? workspace.panels : NOBODY;
+  const panel = usePanel(panels, PAGE.surface, PAGE.row);
+  const tree = panel?.plugins.find(({ plugin }) => plugin === TEMPLATES)?.tree ?? [];
+  const names = tree.flatMap((node) =>
+    node.kind === "button" && node.action.startsWith(APPLY)
+      ? [node.action.slice(APPLY.length)]
+      : [],
+  );
+  return [EMPTY, ...names.map((name) => ({ template: name, label: name }))];
 }
 
-export function NewScriptMenu({ create }: { create: (start: Start) => void }) {
-  const starts = useStarts();
+export function NewScriptMenu({
+  workspace,
+  create,
+}: {
+  workspace: Workspace | null;
+  create: (start: Start) => void;
+}) {
+  const starts = useStarts(workspace);
   return (
     <Menu
-      items={starts.map(({ start, label }) => ({ label, run: () => create(start) }))}
+      items={starts.map(({ template, label }) => ({
+        label,
+        ...(template !== null && { group: "Templates" }),
+        run: () => create({ template }),
+      }))}
       trigger={
-        <IconButton label="新しい Script">
+        <IconButton label="New script">
           <PlusIcon />
         </IconButton>
       }
@@ -68,11 +85,18 @@ export function NewScript({
     next();
   }
 
-  if (created !== null && workspace?.at.scriptId === created) {
+  const isThere = created !== null && workspace?.at.scriptId === created;
+  const apply = useEffectEvent(() => {
+    if (start?.template != null) workspace?.act(PAGE, TEMPLATES, `${APPLY}${start.template}`);
+  });
+  useEffect(() => {
+    if (isThere) apply();
+  }, [isThere]);
+
+  if (isThere) {
     return (
       <ScriptSettings
         getPlugins={() => finish(getPlugins)}
-        initial={start === "template" ? TEMPLATES : undefined}
         isNew
         isOnline={isOnline}
         isOpen
@@ -86,14 +110,14 @@ export function NewScript({
     <Dialog
       isOpen={start !== null}
       onOpenChange={(isOpen) => !isOpen && finish(() => {})}
-      title="新しい Script"
+      title={start?.template == null ? "New script" : `New script from ${start.template}`}
     >
       <NameForm
         create={async (name) => {
           await create(name);
           setCreated(name);
         }}
-        label="Script の名前"
+        label="Name"
       />
     </Dialog>
   );

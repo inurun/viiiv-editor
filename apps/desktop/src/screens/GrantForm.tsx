@@ -9,29 +9,29 @@ import { Choice } from "../ui/ToggleGroup";
 // Follows `may_create_script` and `may_create_project` of the Host.
 function noteOf(role: Role, scope: Scope["type"]) {
   const canCreate = scope !== "scripts";
-  const edit = canCreate ? "Script の作成・編集" : "Script の編集";
-  if (role === "guest") return `${edit}と、Plugin の操作・再生だけができます。`;
-  return `${edit}に加えて、Plugin・アカウントの管理${canCreate ? "と Project の作成" : ""}ができます。この PC でプログラムを動かせるため、共有する範囲の外にも手が届きます。信頼できる自分の端末だけに選んでください。`;
+  const edit = canCreate ? "Create, edit and play Scripts" : "Edit and play";
+  if (role === "guest") return edit;
+  return `${edit}. Manage Plugins and the account${canCreate ? ", create Projects" : ""}. Owners can run programs on this PC, so they reach beyond what you share. Choose this only for your own devices.`;
 }
 
 const SCOPES: Record<Scope["type"], string> = {
-  allProjects: "すべての Project",
-  projects: "選んだ Project",
-  scripts: "選んだ Script だけ",
+  allProjects: "All Projects",
+  projects: "Selected Projects",
+  scripts: "Selected Scripts",
 };
 
 const optionsOf = <Value extends string>(names: Record<Value, string>) =>
   Object.entries<string>(names).map(([value, label]) => ({ value: value as Value, label }));
 
 export function describeGrant({ role, scope }: Grant, projects: readonly Project[]) {
-  const nameOf = (id: string) => projects.find((project) => project.id === id)?.name ?? "（なし）";
+  const nameOf = (id: string) => projects.find((project) => project.id === id)?.name ?? "None";
   const shared =
     scope.type === "allProjects"
       ? [SCOPES.allProjects]
       : scope.type === "projects"
         ? scope.ids.map(nameOf)
         : scope.ids.map(({ projectId, scriptId }) => `${nameOf(projectId)}/${scriptId}`);
-  return `${ROLES[role]}：${shared.join("、") || "共有なし"}`;
+  return `${ROLES[role]} · ${shared.join(", ") || "Nothing shared"}`;
 }
 
 const keyOf = ({ projectId, scriptId }: ScriptKey) => `${projectId}/${scriptId}`;
@@ -96,12 +96,12 @@ export function GrantForm({
         submit({ role, scope: scope() });
       }}
     >
-      <Choice label="役割" onChange={setRole} options={optionsOf(ROLES)} value={role} />
+      <Choice label="Role" onChange={setRole} options={optionsOf(ROLES)} value={role} />
       <p className="note">{noteOf(role, type)}</p>
       <div className="title">
-        <h3>共有する範囲</h3>
+        <h3>Access</h3>
         <Select
-          label="共有する範囲"
+          label="Access"
           onChange={(next) => setType(next as Scope["type"])}
           options={optionsOf(SCOPES)}
           value={type}

@@ -9,7 +9,7 @@ export function createWaiting<T>(isOnline: () => boolean) {
     ask: (send: (id: number) => void) =>
       new Promise<T>((resolve, reject) => {
         if (!isOnline()) {
-          reject("PC に接続していません");
+          reject("Not connected to the PC");
           return;
         }
         const id = ++lastId;

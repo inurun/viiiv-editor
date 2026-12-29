@@ -26,7 +26,7 @@ type Props = {
 
 export const Sidebar = (props: Props) => (
   <nav aria-label={isPlace(props.screen) ? "Project" : "Scripts"} className="sidebar">
-    <ResizeHandle edge="right" label="サイドバーの幅" max={400} min={140} name="--sidebar" />
+    <ResizeHandle edge="right" label="Sidebar width" max={400} min={140} name="--sidebar" />
     {isPlace(props.screen) ? <Places {...props} /> : <Scripts {...props} />}
     <Button className="last" look="quiet" onClick={props.openSettings}>
       Settings
@@ -52,7 +52,7 @@ function Places({ model: { project, elsewhere }, screen, go }: Props) {
         >
           {label}
           {place === "plugins" && waiting > 0 && (
-            <span className="count" title="許可か更新を待っている Plugin">
+            <span className="count" title="Plugins that need access or have an update">
               {waiting}
             </span>
           )}
@@ -67,7 +67,7 @@ function Scripts({ model: { project, workspace }, open, openScriptSettings, crea
     <>
       <div className="heading">
         <h2>Scripts</h2>
-        {create && <NewScriptMenu create={create} />}
+        {create && <NewScriptMenu create={create} workspace={workspace} />}
       </div>
       <ul className="scripts">
         {project?.scripts.map((script) => {
@@ -82,7 +82,7 @@ function Scripts({ model: { project, workspace }, open, openScriptSettings, crea
                 <span>{script}</span>
               </Button>
               {isOpen && (
-                <IconButton label="台本の設定" onClick={openScriptSettings}>
+                <IconButton label="Script settings" onClick={openScriptSettings}>
                   <SlidersHorizontalIcon />
                 </IconButton>
               )}

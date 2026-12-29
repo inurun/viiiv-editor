@@ -14,7 +14,7 @@ import {
   type Workspace,
 } from "@viiiv/client";
 import { buildTree } from "@viiiv/ui-tree";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import { useHost } from "../host";
 import { play } from "../player";
@@ -61,9 +61,8 @@ export function PluginPanels({
 }) {
   const panel = usePanel(workspace.panels, surface, row);
   const selected = useSelected(workspace.selection);
-  const [closed, setClosed] = useState<readonly string[]>([]);
   const names = usePluginNames();
-  if (!panel) return shape === "inline" ? null : <p className="note">読み込んでいます…</p>;
+  if (!panel) return shape === "inline" ? null : <p className="note">Loading…</p>;
 
   const view = panel.view;
   const shown = panel.plugins.filter(
@@ -90,7 +89,7 @@ export function PluginPanels({
       role="group"
     >
       {shown.length === 0 && shape !== "inline" && (
-        <EmptyState title="ここに表示する Plugin はありません" />
+        <EmptyState title="No Plugin shows anything here" />
       )}
       {(shape === "inline" || shape === "bare") && bodies.map(({ body }) => body)}
       {shape === "sections" &&
@@ -101,35 +100,47 @@ export function PluginPanels({
           </section>
         ))}
       {shape === "accordion" && (
-        <Accordion.Root
-          multiple
-          onValueChange={(open: string[]) =>
-            setClosed([
-              ...closed.filter((id) => !shown.some(({ plugin }) => plugin === id)),
-              ...shown.flatMap(({ plugin }) => (open.includes(plugin) ? [] : [plugin])),
-            ])
-          }
-          value={shown.flatMap(({ plugin }) => (closed.includes(plugin) ? [] : [plugin]))}
-        >
-          {bodies.map(({ plugin, body }) => (
-            <Accordion.Item
-              aria-busy={plugin.isBusy}
-              className="fold"
-              key={plugin.plugin}
-              value={plugin.plugin}
-            >
-              <Accordion.Header>
-                <Accordion.Trigger className="trigger">
-                  {titleOf(plugin, names)}
-                  <CaretDownIcon />
-                </Accordion.Trigger>
-              </Accordion.Header>
-              <Accordion.Panel>{body}</Accordion.Panel>
-            </Accordion.Item>
-          ))}
-        </Accordion.Root>
+        <Folds
+          folds={bodies.map(({ plugin, body }) => ({
+            id: plugin.plugin,
+            title: titleOf(plugin, names),
+            isBusy: plugin.isBusy,
+            body,
+          }))}
+        />
       )}
     </div>
+  );
+}
+
+type Fold = { id: string; title: string; isBusy?: boolean; body: ReactNode };
+
+export function Folds({ folds }: { folds: readonly Fold[] }) {
+  const [closed, setClosed] = useState<readonly string[]>([]);
+  const ids = folds.map(({ id }) => id);
+  return (
+    <Accordion.Root
+      multiple
+      onValueChange={(open: string[]) =>
+        setClosed([
+          ...closed.filter((id) => !ids.includes(id)),
+          ...ids.filter((id) => !open.includes(id)),
+        ])
+      }
+      value={ids.filter((id) => !closed.includes(id))}
+    >
+      {folds.map(({ id, title, isBusy, body }) => (
+        <Accordion.Item aria-busy={isBusy} className="fold" key={id} value={id}>
+          <Accordion.Header>
+            <Accordion.Trigger className="trigger">
+              {title}
+              <CaretDownIcon />
+            </Accordion.Trigger>
+          </Accordion.Header>
+          <Accordion.Panel>{body}</Accordion.Panel>
+        </Accordion.Item>
+      ))}
+    </Accordion.Root>
   );
 }
 
@@ -139,7 +150,7 @@ export function usePluginNames(): ReadonlyMap<string, string> {
 }
 
 const titleOf = ({ plugin, isBusy }: PluginPanel, names: ReadonlyMap<string, string>) =>
-  `${names.get(plugin) ?? plugin}${isBusy ? "（処理中）" : ""}`;
+  `${names.get(plugin) ?? plugin}${isBusy ? " (working…)" : ""}`;
 
 export function PluginBody({
   view,
@@ -175,9 +186,7 @@ export function PluginBody({
       )}
       <ErrorText error={error ?? playError} />
       {isStopped && store && (
-        <Button onClick={() => void manager.reload(id).catch(() => {})}>
-          Plugin を読み込み直す
-        </Button>
+        <Button onClick={() => void manager.reload(id).catch(() => {})}>Reload Plugin</Button>
       )}
     </div>
   );

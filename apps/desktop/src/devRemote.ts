@@ -11,14 +11,14 @@ let link: Remote["link"] = { state: "off" };
 let devices: Remote["devices"] = [
   {
     id: "1",
-    name: "開発用の端末 1",
+    name: "Test device 1",
     isConnected: true,
     role: "guest",
     scope: { type: "projects", ids: ["default"] },
   },
   {
     id: "2",
-    name: "開発用の端末 2",
+    name: "Test device 2",
     isConnected: false,
     role: "owner",
     scope: { type: "allProjects" },

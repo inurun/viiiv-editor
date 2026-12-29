@@ -82,51 +82,51 @@ export type Manager = {
 };
 
 export const TIERS: Record<Tier, string> = {
-  "built-in": "標準",
-  official: "公式",
-  verified: "確認済み",
-  "third-party": "第三者",
+  "built-in": "Built-in",
+  official: "Official",
+  verified: "Verified",
+  "third-party": "Third-party",
 };
 
 export const tierOf = ({ tier, isSideloaded }: Pick<Plugin, "tier" | "isSideloaded">) =>
-  isSideloaded ? `${TIERS[tier]}・ストア外` : TIERS[tier];
+  isSideloaded ? `${TIERS[tier]} · Not from the Store` : TIERS[tier];
 
 export const describeMove = (movedTo: Tier) =>
-  `ストアでの区分が「${TIERS[movedTo]}」に変わりました。更新するには、削除してから入れ直してください。許可は聞き直します。`;
+  `The Store now lists it as ${TIERS[movedTo]}. To update it, remove it and install it again. Its access is asked for again.`;
 
 export const THIRD_PARTY_WARNING =
-  "第三者の Plugin です。viiiv は中身を確かめていません。作者を信頼できるときだけ入れてください。";
-export const REMOVAL_NOTE = "許可と設定を消します。台本に保存したデータは残ります。";
+  "Not reviewed by viiiv. Install it only if you trust its author.";
+export const REMOVAL_NOTE = "Removes its access and settings. What it saved in your Scripts stays.";
 export const APP_UPDATE_NOTE =
-  "PC の viiiv が再起動します。Script は PC で開き直してください。台本・設定・許可は残ります。";
+  "viiiv restarts on the PC. Open your Script there again. Scripts, settings and access stay.";
 
 export function describeApp(app: AppStatus) {
   switch (app.state) {
     case "unconfigured":
-      return "このビルドは更新を確認しません";
+      return "This build does not check for updates";
     case "unchecked":
-      return "更新を確認していません";
+      return "Not checked for updates yet";
     case "checking":
-      return "確認しています…";
+      return "Checking…";
     case "latest":
-      return "最新です";
+      return "Up to date";
     case "available":
-      return `${app.release.version} に更新できます`;
+      return `${app.release.version} is available`;
     case "installing":
-      return `${app.release.version} に更新しています…`;
+      return `Updating to ${app.release.version}…`;
     case "failed":
-      return `更新を確認できません：${app.reason}`;
+      return `Can’t check for updates: ${app.reason}`;
   }
 }
 
 export function describeCatalog(catalog: Store["catalog"]) {
   switch (catalog.state) {
     case "unread":
-      return "一覧を取得していません";
+      return "Not loaded yet";
     case "read":
-      return "一覧は最新です";
+      return "Up to date";
     case "failed":
-      return `一覧を取得できません：${catalog.reason}`;
+      return `Can’t load the Store: ${catalog.reason}`;
   }
 }
 

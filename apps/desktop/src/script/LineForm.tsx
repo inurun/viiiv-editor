@@ -53,7 +53,7 @@ export function LineForm({
               </ShortNames>
             </span>
           )}
-          <IconButton label="話者を追加" onClick={actions.openSpeakers}>
+          <IconButton label="Add speaker" onClick={actions.openSpeakers}>
             <PlusIcon />
           </IconButton>
         </>
@@ -62,8 +62,8 @@ export function LineForm({
         {kind === "line" && (
           <>
             <span className="inline">
-              <TimeField end="startMs" label="開始" row={row} workspace={workspace} />–
-              <TimeField end="endMs" label="終了" row={row} workspace={workspace} />
+              <TimeField end="startMs" label="Start" row={row} workspace={workspace} />–
+              <TimeField end="endMs" label="End" row={row} workspace={workspace} />
             </span>
             <PluginPanels {...form} except={speakers} key={id} />
           </>
@@ -76,12 +76,14 @@ export function LineForm({
         )}
         <Menu
           items={[
-            { label: "下に台詞を追加", run: () => actions.writeAfter(id, "line") },
-            { label: "下に区切りを追加", run: () => actions.writeAfter(id, "section") },
-            { label: "この行を削除", run: () => actions.remove([id]) },
+            { label: "Duplicate", keys: "⌘D", run: () => void actions.duplicate([id]) },
+            { label: "Add line above", run: () => actions.writeBefore(id, "line") },
+            { label: "Add line below", run: () => actions.writeAfter(id, "line") },
+            { label: "Add section below", run: () => actions.writeAfter(id, "section") },
+            { label: "Delete", run: () => void actions.remove([id]) },
           ]}
           trigger={
-            <IconButton label="行の操作">
+            <IconButton label="More">
               <DotsThreeIcon />
             </IconButton>
           }
@@ -133,7 +135,7 @@ function Suggestions({ id, workspace }: { id: number; workspace: Workspace }) {
   ).length;
   if (!count) return null;
   return (
-    <Popover title="提案と指摘" trigger={<Button look="quiet">提案 {count}</Button>}>
+    <Popover title="Suggestions" trigger={<Button look="quiet">Suggestions {count}</Button>}>
       <PluginPanels isOnline row={id} surface="line-popover" workspace={workspace} />
     </Popover>
   );

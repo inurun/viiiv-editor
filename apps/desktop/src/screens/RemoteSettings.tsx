@@ -12,11 +12,11 @@ import { ErrorText } from "../ui/Notice";
 const REMOTE = ["remote"];
 
 const LINKS = {
-  off: "切",
-  connecting: "接続中…",
-  online: "接続済み",
-  signedOut: "ログインが必要です",
-  failed: "接続できません",
+  off: "Off",
+  connecting: "Connecting…",
+  online: "Connected",
+  signedOut: "Sign in needed",
+  failed: "Can’t connect",
 };
 
 function useRemote() {
@@ -49,7 +49,7 @@ type ShareProps = {
 export function ShareButton(props: ShareProps) {
   const [isOpen, setIsOpen] = useState(false);
   return (
-    <Dialog isOpen={isOpen} onOpenChange={setIsOpen} title="共有" trigger={<Button>Share</Button>}>
+    <Dialog isOpen={isOpen} onOpenChange={setIsOpen} title="Share" trigger={<Button>Share</Button>}>
       <Share
         {...props}
         openRelay={() => {
@@ -67,21 +67,26 @@ export function Share({ projects, suggested, openRelay }: ShareProps) {
   const { link, offer } = remote;
   const isOnline = link.state === "online";
   return (
-    <section aria-label="招待">
+    <section aria-label="Share">
       {offer ? (
-        <Offer cancel={() => change.mutate(ipc.cancelPairing)} offer={offer} projects={projects} />
+        <Offer
+          cancel={() => change.mutate(ipc.cancelPairing)}
+          key={offer.code}
+          offer={offer}
+          projects={projects}
+        />
       ) : (
         <>
           {!isOnline && (
             <div className="warning">
-              <p>招待するには、Relay への接続が必要です。</p>
-              <Button onClick={openRelay}>Relay を設定</Button>
+              <p>Sharing needs a Relay.</p>
+              <Button onClick={openRelay}>Set up Relay</Button>
             </div>
           )}
           <GrantForm
             initial={suggested}
             isDisabled={!isOnline}
-            label="招待コードを作る"
+            label="Create code"
             projects={projects}
             submit={(grant) => change.mutate(() => ipc.offerPairing(grant))}
           />
@@ -97,9 +102,9 @@ export function DeviceSettings(props: ShareProps) {
   const { remote, change } = useRemote();
   if (!remote) return null;
   return (
-    <section aria-label="端末">
+    <section aria-label="Devices">
       <div className="title">
-        <h2>端末</h2>
+        <h2>Devices</h2>
         <ShareButton {...props} />
       </div>
       <Devices
@@ -120,7 +125,7 @@ export function RelaySettings() {
   const isOfficial = relay === OFFICIAL_RELAY;
   return (
     <section aria-label="Relay">
-      <h2>Relay：{LINKS[link.state]}</h2>
+      <h2>Relay: {LINKS[link.state]}</h2>
       <form
         // An uncontrolled field shows the address that the Host made of the input.
         key={relay}
@@ -132,29 +137,26 @@ export function RelaySettings() {
       >
         <TextField
           defaultValue={isOfficial ? "" : (relay ?? "")}
-          end={<Button type="submit">変更</Button>}
-          label="自前の Relay"
+          end={<Button type="submit">Change</Button>}
+          label="Your own Relay"
           name="relay"
-          placeholder="wss://…（空欄なら切）"
+          placeholder="wss://… (empty turns it off)"
         />
       </form>
       {isOfficial ? (
-        <p>公式 Relay を使っています。</p>
+        <p>Using the official Relay.</p>
       ) : (
         <Button onClick={() => change.mutate(() => ipc.setRelay(OFFICIAL_RELAY))}>
-          公式 Relay を使う
+          Use the official Relay
         </Button>
       )}
       {link.state === "signedOut" && (
-        <p role="alert">
-          公式 Relay を使うには、アカウントにログインしてください。自前の Relay
-          はログインなしで使えます。
-        </p>
+        <p role="alert">The official Relay needs an account. Your own Relay works without one.</p>
       )}
       {link.state === "failed" && <ErrorText error={link.reason} />}
       <ErrorText error={change.error} />
       {devices.length > 0 && (
-        <p className="note">Relay を変えたら、各端末をもう一度 Pairing してください。</p>
+        <p className="note">After you change the Relay, share a new code with each device.</p>
       )}
     </section>
   );
@@ -170,32 +172,41 @@ function Offer({
   cancel: () => void;
 }) {
   const { code } = offer;
+  const left = useCountdown(offer);
   const copy = useMutation({ mutationFn: () => navigator.clipboard.writeText(code) });
   return (
     <>
       <p className="note">{describeGrant(offer, projects)}</p>
       <QrCode text={code} />
+      <p className="note count" role="timer">
+        1 device · {left}
+      </p>
       <TextField
-        end={
-          <Button onClick={() => copy.mutate()}>
-            {copy.isSuccess ? "コピーしました" : "コードをコピー"}
-          </Button>
-        }
-        label="Pairing コード"
+        end={<Button onClick={() => copy.mutate()}>{copy.isSuccess ? "Copied" : "Copy"}</Button>}
+        label="Code"
         onFocus={(event) => event.currentTarget.select()}
         readOnly
         value={code}
       />
-      <p className="note">
-        Mobile で読み取るか、別の PC の「別の PC に参加」に貼り付けてください。5 分間、1
-        台だけに使えます。
-      </p>
+      <p className="note">Scan it with Mobile, or paste it into “Join another PC” on another PC.</p>
       <ErrorText error={copy.error} />
       <div className="actions">
-        <Button onClick={cancel}>やめる</Button>
+        <Button onClick={cancel}>Cancel</Button>
       </div>
     </>
   );
+}
+
+// The Host tells how long the code is good for only once.
+function useCountdown(offer: NonNullable<Remote["offer"]>) {
+  const [until] = useState(() => Date.now() + offer.seconds * 1_000);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.round((until - now) / 1_000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 function QrCode({ text }: { text: string }) {
@@ -204,12 +215,7 @@ function QrCode({ text }: { text: string }) {
     row.map((isDark, x) => (isDark ? `M${x} ${y}h1v1h-1z` : "")),
   );
   return (
-    <svg
-      aria-label="Pairing の QR コード"
-      className="qr"
-      role="img"
-      viewBox={`0 0 ${size} ${size}`}
-    >
+    <svg aria-label="QR code" className="qr" role="img" viewBox={`0 0 ${size} ${size}`}>
       <path d={path.join("")} />
     </svg>
   );
@@ -224,22 +230,22 @@ type DevicesProps = {
 
 const Devices = ({ devices, projects, revoke, setGrant }: DevicesProps) =>
   devices.length === 0 ? (
-    <p className="note">Pairing した端末はありません。</p>
+    <p className="note">No devices yet.</p>
   ) : (
-    <ul aria-label="Pairing した端末" className="box">
+    <ul aria-label="Devices" className="box">
       {devices.map((device) => (
         <li key={device.id}>
           <span className="grow">
             <strong>{device.name}</strong>{" "}
             <span className="note">
-              {device.isConnected ? "接続中" : "未接続"}・{describeGrant(device, projects)}
+              {device.isConnected ? "Online" : "Offline"} · {describeGrant(device, projects)}
             </span>
           </span>
           <AccessOfDevice device={device} projects={projects} setGrant={setGrant} />
           <Confirm
             isIcon
-            label="解除"
-            note={`${device.name} は、新しい招待コードがないと接続できなくなります。`}
+            label="Remove"
+            note={`${device.name} can’t connect again without a new code.`}
             run={() => revoke(device.id)}
           />
         </li>
@@ -257,12 +263,12 @@ function AccessOfDevice({
     <Dialog
       isOpen={isOpen}
       onOpenChange={setIsOpen}
-      title={`${device.name} の権限`}
-      trigger={<Button>権限</Button>}
+      title={`Access of ${device.name}`}
+      trigger={<Button>Access</Button>}
     >
       <GrantForm
         initial={device}
-        label="権限を変更"
+        label="Save"
         projects={projects}
         submit={(grant) => {
           setGrant(device.id, grant);

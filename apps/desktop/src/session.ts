@@ -113,6 +113,9 @@ export function createSession(at: ScriptKey) {
 
   const seen = (view: SurfaceView) => panels.seen(view) ?? ver;
 
+  const seenAll = (ids: readonly number[]) =>
+    Math.max(ver, ...ids.map((id) => panels.seenRow(id) ?? 0));
+
   const seenIn = (key: string) => {
     const target = slotTarget(key);
     return target.type === "plugin" ? seen(target.view) : ver;
@@ -158,11 +161,19 @@ export function createSession(at: ScriptKey) {
       loadPanels().catch(report);
     },
     act: (view, plugin, action) => void run(() => host.act(view, plugin, action, seen(view))),
-    insert: async (after, kind, texts) =>
-      (await run(() => host.insertRows(after, kind, texts)))?.result ?? null,
-    async remove(ids) {
-      const seenIds = ids.map((id) => panels.seenRow(id) ?? 0);
-      return (await run(() => host.deleteRows(ids, Math.max(ver, ...seenIds)))) !== null;
+    insert: async (after, kind, texts, like) =>
+      (await run(() => host.insertRows(after, kind, texts, like)))?.result ?? null,
+    remove: async (ids) => (await run(() => host.deleteRows(ids, seenAll(ids)))) !== null,
+    duplicate: async (ids) => (await run(() => host.duplicateRows(ids, ver))) !== null,
+    merge: async (ids) => (await run(() => host.mergeRows(ids, seenAll(ids)))) !== null,
+    setSlots: async (where, ids, value) =>
+      (await run(() => host.setSlots(where, ids, value, seenAll(ids)))) !== null,
+    async texts(ids) {
+      error.set("");
+      return host.rowTexts(ids).catch((reason: unknown) => {
+        report(reason);
+        return null;
+      });
     },
     hold: held.hold,
     undo: () => void run(host.undo),

@@ -40,17 +40,17 @@ export function ExportScreen({
             </li>
           ))}
         </ul>
-        {panel && targets.length === 0 && <EmptyState title="書き出せる Plugin はありません" />}
+        {panel && targets.length === 0 && <EmptyState title="No Plugins to export with" />}
         {known && (
           <Button look="quiet" onClick={getPlugins}>
             <PlusIcon />
-            Plugin を探す
+            Get Plugins
           </Button>
         )}
       </div>
       {shown && (
-        <aside aria-label="書き出しの設定" className="inspector">
-          <ResizeHandle edge="left" label="設定の幅" max={640} min={220} name="--inspector" />
+        <aside aria-label="Export options" className="inspector">
+          <ResizeHandle edge="left" label="Options width" max={640} min={220} name="--inspector" />
           <div className="pane">
             <h2>{names.get(shown) ?? shown}</h2>
             <PluginPanels

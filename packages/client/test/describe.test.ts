@@ -15,11 +15,11 @@ test("a command is shown with every argument and stands out", () => {
   };
   assert.equal(
     describe(command, []),
-    '外部プログラムを実行する：ffmpeg "-i x" <Project 内の Plugin 専用フォルダのファイル> <"wav" か "mp3">',
+    'Run ffmpeg "-i x" <a file in the Plugin’s own folder of the Project> <"wav" or "mp3">',
   );
   assert.equal(runsCommand([{ "read-ext": "pitch" }, command]), true);
   assert.equal(runsCommand([{ "read-ext": "pitch" }, "read-voices"]), false);
-  assert.equal(describe("read-voices", []), "ほかの Plugin が作った音声を読む");
+  assert.equal(describe("read-voices", []), "Read audio made by other Plugins");
 });
 
 test("a server that a person changed is shown with the declared one", () => {
@@ -28,11 +28,11 @@ test("a server that a person changed is shown with the declared one", () => {
     "connect-http": { name: "engine", origin: declared, routes: [{ method: "GET", path: "/a" }] },
   };
   const endpoint = { name: "engine", declared, origin: declared };
-  assert.equal(describe(http, [endpoint]), `${declared} と通信する（GET /a）`);
+  assert.equal(describe(http, [endpoint]), `Connect to ${declared} (GET /a)`);
   const origin = "http://192.0.2.1:50021";
   assert.equal(
     describe(http, [{ ...endpoint, origin }]),
-    `${origin}（変更前は ${declared}） と通信する（GET /a）`,
+    `Connect to ${origin} (was ${declared}) (GET /a)`,
   );
 });
 
@@ -54,6 +54,9 @@ test("offers are grouped from the most to the least trusted", () => {
       ["third-party", 2],
     ],
   );
-  assert.equal(tierOf({ tier: "third-party", isSideloaded: true }), "第三者・ストア外");
-  assert.equal(tierOf({ tier: "built-in", isSideloaded: false }), "標準");
+  assert.equal(
+    tierOf({ tier: "third-party", isSideloaded: true }),
+    "Third-party · Not from the Store",
+  );
+  assert.equal(tierOf({ tier: "built-in", isSideloaded: false }), "Built-in");
 });

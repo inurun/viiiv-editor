@@ -27,7 +27,13 @@ type Props<Kind extends UiNode["kind"]> = {
 // Tells that a name has to fit in a circle.
 export const ShortNames = createContext(false);
 
-// `話者 A` and `話者 B` differ in the last letter.
+// The slots of a tree that stands for several rows which do not agree.
+export const MixedSlots = createContext<ReadonlySet<string>>(new Set());
+
+const Mixed = ({ slot }: { slot: string }) =>
+  use(MixedSlots).has(slot) ? <span className="note">Mixed</span> : null;
+
+// `Speaker A` and `Speaker B` differ in the last letter.
 const initialOf = (name: string) => /\s(\S)$/.exec(name)?.[1] ?? Array.from(name)[0];
 
 function Text({ text }: { text: string }) {
@@ -86,11 +92,12 @@ export function TreeView({
 
 function SelectSlot({ node, slots }: Props<"select">) {
   const slot = useSlot(slots, node.slot);
+  const isMixed = use(MixedSlots).has(node.slot);
   return (
     <div>
       <Select
-        label="選択"
-        none="（なし）"
+        label="Choose"
+        none={isMixed ? "Mixed" : "None"}
         onChange={(value) => {
           slots.input(node.slot, value);
           void slots.commit(node.slot);
@@ -115,12 +122,13 @@ function SwitchSlot({ node, slots }: Props<"switch">) {
           void slots.commit(node.slot);
         }}
       />
+      <Mixed slot={node.slot} />
       <Rejection slots={slots} slotKey={node.slot} />
     </div>
   );
 }
 
-const shorten = ({ value, label }: Option) => ({
+export const shorten = ({ value, label }: Option) => ({
   value,
   label: initialOf(label) ?? "",
   title: label,
@@ -130,18 +138,20 @@ function ToggleSlot({ node, slots }: Props<"toggle-group">) {
   const slot = useSlot(slots, node.slot);
   const values = slotValue<readonly string[]>(slot, node.values, []);
   const isShort = use(ShortNames);
+  const isMixed = use(MixedSlots).has(node.slot) && !slot;
   return (
-    <div className="inline">
+    <div className={`inline${isMixed ? " mixed" : ""}`}>
       <span>{node.label}</span>
       <Toggles
         label={node.label}
         onPress={(value) => {
-          slots.input(node.slot, toggled(node, values, value));
+          slots.input(node.slot, toggled(node, isMixed ? [] : values, value));
           void slots.commit(node.slot);
         }}
         options={isShort ? node.options.map(shorten) : node.options}
         values={values}
       />
+      {!isShort && <Mixed slot={node.slot} />}
       <Rejection slots={slots} slotKey={node.slot} />
     </div>
   );
@@ -166,6 +176,7 @@ function TextSlot({ node, slots }: Props<"text-field">) {
         render={node.isMultiline ? <textarea rows={4} /> : undefined}
         value={slotValue<string>(slot, node.value)}
       />
+      <Mixed slot={key} />
       <Rejection slots={slots} slotKey={key} />
     </div>
   );
@@ -195,7 +206,7 @@ function Slider({ node, slots }: Props<"slider">) {
   return (
     <div>
       <input
-        aria-label="値"
+        aria-label="Value"
         max={node.max}
         min={node.min}
         onBlur={commit}
@@ -206,6 +217,7 @@ function Slider({ node, slots }: Props<"slider">) {
         type="range"
         value={slotValue(slot, node.value, node.fallback)}
       />
+      <Mixed slot={node.slot} />
       <Rejection slots={slots} slotKey={node.slot} />
     </div>
   );
@@ -273,10 +285,10 @@ export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string })
           void slots.commit(slotKey);
         }}
       >
-        もう一度送る
+        Retry
       </Button>
       <Button look="quiet" onClick={() => slots.discard(slotKey)}>
-        破棄
+        Discard
       </Button>
     </span>
   );
