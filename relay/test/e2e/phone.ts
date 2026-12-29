@@ -84,12 +84,21 @@ export function startPhone(given: string | Pairing, wire = createWire(), name = 
     if (!current) throw new Error("no Script is open");
     return current;
   };
+  // Looks at the panel of the selected row, as the screen does.
+  let leave: (() => void) | undefined;
+  host.workspace.subscribe(() => {
+    leave?.();
+    leave =
+      host.workspace.get()?.panels.subscribe({ surface: "inspector" }, () => {}) ?? (() => {});
+  });
   // A Script is open before its first rows are there.
   const isShown = () => (host.workspace.get()?.rows.view().total ?? 0) > 0;
+  const panel = () => workspace().panels.get({ surface: "inspector" });
   return {
     host,
     wire,
     workspace,
+    panel,
     pairing: () => pairing,
     // Goes to another Script and waits for its rows.
     async go(at: ScriptKey) {
@@ -98,9 +107,7 @@ export function startPhone(given: string | Pairing, wire = createWire(), name = 
     },
     text: (id: number) => workspace().rows.get(id)?.text,
     node(plugin: string, kind: string) {
-      const shown = workspace()
-        .panel.get()
-        ?.plugins.find((other) => other.plugin === plugin);
+      const shown = panel()?.plugins.find((other) => other.plugin === plugin);
       return shown?.tree?.find((node) => node.kind === kind);
     },
     ready: () => until(() => host.state.get() === "online" && isShown()),

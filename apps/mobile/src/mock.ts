@@ -1,4 +1,5 @@
 import {
+  createPanels,
   createPeople,
   createRows,
   createSelection,
@@ -7,7 +8,7 @@ import {
   type Kind,
   type Panel,
   type Row,
-  type Surface,
+  type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
 import { accentTree, createSlots, type AccentLine } from "@viiiv/ui-tree";
@@ -28,9 +29,8 @@ export function createMock() {
   const lines = new Map<number, Line>();
   const rows = createRows<Row>();
   const selection = createSelection(1);
-  const surface = createValue<Surface>("inspector");
   const people = createPeople();
-  const panel = createValue<Panel | null>(null);
+  const panels = createPanels(selection, () => void arrive().then(refresh));
   const waiting = createValue(0);
   const error = createValue("");
   let range = { start: 0, count: 100 };
@@ -51,12 +51,14 @@ export function createMock() {
     const pinned = selected === null ? undefined : row(selected);
     const shown = ids.slice(start, start + count).map(row);
     rows.load({ start, total: ids.length, rows: shown, pinned: pinned ? [pinned] : [] });
-    const tree = selected === null ? [] : accentTree(line(selected));
+    for (const view of panels.wanted()) panels.receive(view, panelOf(view));
+  }
+
+  function panelOf(view: SurfaceView): Panel {
+    if (view.surface !== "inspector") return { ver: 0, view, row: null, plugins: [] };
+    const tree = accentTree(line(view.row!));
     const plugin = { plugin: "mock", tree, error: null, isStopped: false, isBusy: false };
-    const view = { surface: surface.get(), row: selected };
-    const isAboutRow = view.surface === "inspector";
-    if (!isAboutRow) panel.set({ ver: 0, view, row: null, plugins: [] });
-    else panel.set(pinned ? { ver: 0, view, row: pinned, plugins: [plugin] } : null);
+    return { ver: 0, view, row: row(view.row!), plugins: [plugin] };
   }
 
   function request(run: () => void) {
@@ -79,19 +81,20 @@ export function createMock() {
     };
 
   const insert =
-    (at: number, id: number): Step =>
+    (at: number, added: readonly number[]): Step =>
     () => {
-      ids.splice(at, 0, id);
-      return remove(id);
+      ids.splice(at, 0, ...added);
+      return remove(added);
     };
 
+  // Removes rows that follow each other.
   const remove =
-    (id: number): Step =>
+    (removed: readonly number[]): Step =>
     () => {
-      const at = ids.indexOf(id);
-      ids.splice(at, 1);
-      if (selection.get() === id) selection.select(null);
-      return insert(at, id);
+      const at = ids.indexOf(removed[0]!);
+      ids.splice(at, removed.length);
+      if (removed.some((id) => id === selection.get())) selection.select(null);
+      return insert(at, removed);
     };
 
   function edit(step: Step) {
@@ -108,8 +111,8 @@ export function createMock() {
     request(() => {
       const target = slotTarget(key);
       if (target.type === "text" && value === "") throw new Error("台詞が空です");
-      const field = target.type === "text" ? "text" : target.slot.split(":")[0]!;
-      const id = target.type === "text" ? target.row : target.view.row!;
+      const field = target.type === "plugin" ? target.slot.split(":")[0]! : "text";
+      const id = target.type === "plugin" ? target.view.row! : target.row;
       edit(replace({ ...line(id), [field]: value ?? undefined }));
     }),
   );
@@ -120,8 +123,7 @@ export function createMock() {
     at: { projectId: "mock", scriptId: "mock" },
     rows,
     selection,
-    surface,
-    panel,
+    panels,
     people,
     slots: tracer?.slots(slots) ?? slots,
     waiting,
@@ -135,19 +137,20 @@ export function createMock() {
       selection.select(id);
       void arrive().then(refresh);
     },
-    look(next) {
-      surface.set(next);
-      void arrive().then(refresh);
-    },
     act: ({ row: id }) =>
       void request(() => edit(replace({ ...line(id!), pitch: undefined, speed: undefined }))),
-    insert: (after, kind) =>
-      void request(() => {
-        const id = ROW_COUNT + lines.size + 1;
-        lines.set(id, { id, kind, text: "" });
-        edit(insert(after === null ? ids.length : ids.indexOf(after) + 1, id));
-      }),
-    remove: (id) => void request(() => edit(remove(id))),
+    async insert(after, kind, texts) {
+      await request(() => {
+        const added = texts.map((text) => {
+          const id = ROW_COUNT + lines.size + 1;
+          lines.set(id, { id, kind, text });
+          return id;
+        });
+        edit(insert(after === null ? ids.length : ids.indexOf(after) + 1, added));
+      });
+      return true;
+    },
+    remove: (removed) => void request(() => edit(remove(removed))),
     undo: () => void request(() => replay(undo, redo)),
     redo: () => void request(() => replay(redo, undo)),
     artifact: async () => {

@@ -17,6 +17,7 @@ import type { Pairing, Random } from "./pairing.ts";
 import {
   createScript,
   createShows,
+  type CurrentMessage,
   type PanelMessage,
   type PeopleMessage,
   type ReplyMessage,
@@ -39,6 +40,7 @@ export type Access = { role: Role; canCreateProjects: boolean; projects: SharedP
 type Message =
   | RowsMessage
   | PanelMessage
+  | CurrentMessage
   | PeopleMessage
   | ReplyMessage
   | ({ type: "access" } & Access)
@@ -98,6 +100,7 @@ export function connectHost({
   const creations = createWaiting<ScriptKey>(isOnline);
 
   function leave() {
+    script?.leave();
     if (script) left.push(script);
     script = null;
   }
@@ -174,6 +177,9 @@ export function connectHost({
         return;
       case "panel":
         current?.receivePanel(message);
+        return;
+      case "current":
+        current?.receiveCurrent(message);
         return;
       case "people":
         current?.receivePeople(message);

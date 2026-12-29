@@ -8,9 +8,10 @@ export {
 } from "./account.ts";
 export { useAudio } from "./audio.ts";
 export { COMMAND_WARNING, describe, runsCommand } from "./describe.ts";
-export { createEdits } from "./edits.ts";
+export { createEdits, sendTime } from "./edits.ts";
 export {
   useIsSelected,
+  usePanel,
   usePeople,
   useRow,
   useSelected,
@@ -20,13 +21,14 @@ export {
 } from "./hooks.ts";
 export {
   isEmptyView,
+  isForOwners,
   isSameView,
   pluginSlot,
   scoped,
   slotTarget,
   SURFACES,
-  surfacesFor,
   textSlot,
+  timeSlot,
   type Kind,
   type Panel,
   type PluginPanel,
@@ -34,6 +36,7 @@ export {
   type Surface,
   type SurfaceView,
 } from "./panel.ts";
+export { createPanels, type Panels, type Place } from "./panels.ts";
 export { createPeople, ROLES, type People, type Person, type Role } from "./people.ts";
 export { createPlayer } from "./player.ts";
 export { createRows, type Rows, type RowSource, type View } from "./rows.ts";
@@ -57,6 +60,13 @@ export {
   type Store,
   type Tier,
 } from "./store.ts";
-export { describeTime, type Time } from "./time.ts";
+export {
+  changeTime,
+  describeTime,
+  formatTime,
+  parseTime,
+  type Time,
+  type TimeEnd,
+} from "./time.ts";
 export { createValue, type Value } from "./value.ts";
 export type { ScriptKey, Workspace } from "./workspace.ts";

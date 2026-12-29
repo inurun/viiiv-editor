@@ -37,7 +37,7 @@
 | 保存形式          | 正本は JSONL。台本と名前空間ごとの Ext をファイルで分け、重い Ext は Pack に置く                                    |
 | 保存と検索         | Commit は Journal への追記。JSONL へは後でまとめて書き戻す。検索はメモリ内で行う                                    |
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |
-| Surface       | Plugin が表示する場所。Plugin は Manifest で宣言し、Host は表示中の Surface を宣言した Plugin だけを動かす。ほかの Script の情報も見せる `settings-page` と `plugin-page` は、端末では Owner だけが使える |
+| Surface       | Plugin が表示する場所。Plugin は Manifest で宣言し、Host は表示中の Surface を宣言した Plugin だけを動かす。ほかの Script の情報も見せる `settings-page` と `plugin-page` は、端末では Owner だけが使える。PC の画面は複数の Surface を同時に見せ、選択中の行に合わせてまとめて取り直す |
 | 書き出し          | Plugin は行を少しずつ受け取り、本文・無音・音声の切り出しの並びを返す。ファイルは Host が Project の `exports/` に、できあがってから置く。途中で Script が変わったら最初からやり直す |
 | 自動処理の書き込み     | 直接書く方式と Accept を待つ方式を Plugin が選ぶ。人の値は上書きしない                                            |
 | Plugin の配布     | 区分は Built-in / Official / Verified / Third-party。Plugin ストアは GitHub Releases に置いた Catalog を読み、Wasm の SHA-256・ID・区分・版が Catalog と一致するときだけ入れる。Catalog は署名せず、HTTPS と GitHub を信頼する。取得できなくても、入っている Plugin はそのまま使える |
@@ -56,7 +56,7 @@
 | UI の責任        | Declarative UI は Core、Custom UI は Plugin が PC・モバイル両方の可用性を担保する                          |
 | UI の反応        | 楽観的 UI。拒否した値は黙って巻き戻さない                                                                 |
 | モバイル          | Host の稼働が前提で、オフライン編集はしない。Plugin は端末に入れない                                               |
-| Host と Client | Host は Rust。Client はプロトコルだけでつながる。PC の画面は 1 Project につき 1 ウィンドウで、全部が同じ Host を使う。ほかの PC の Host にも、Pairing した端末として参加できる。参加先は 1 Host につき 1 ウィンドウで、Script の検索はできない |
+| Host と Client | Host は Rust。Client はプロトコルだけでつながる。PC の画面は 1 Project につき 1 ウィンドウで、全部が同じ Host を使う。ほかの PC の Host にも、Pairing した端末として参加できる。参加先は 1 Host につき 1 ウィンドウで、Script の検索と置換、目次の表示はできない |
 | 同時編集        | CRDT は使わない。行ごとの楽観的更新と版の確認で足りる範囲に限り、ほかの人の名前・Role・選択中の行をその場で見せる |
 | Pairing と通信   | 鍵は QR コードで直接渡し、端末間で暗号化する。暗号の手順は自作せず、Noise Protocol を使う（Pairing は `IKpsk2`、再接続は `IK`）。コードは 5 分間、1 台だけに使える。改ざん・再送・順序違いを見つけたら接続ごと捨てる |
 | 端末の権限     | Role と Scope を端末ごとに持ち、Host が要求のたびに確かめる。Guest は Scope の中の編集と、Plugin の操作・再生だけができる。Owner は Plugin・本体・アカウントの管理もでき、Third-party の Plugin を入れて外部プログラムの実行を承認できるので、Scope の外にも手が届く。そのため、範囲を絞った招待は Guest を初期値にする。Scope が Script 単位でなければ、どちらも Script を作れ、Owner は Project も作れる。端末の権限と招待は PC の画面だけが扱う。参加先のウィンドウからは、この PC の管理コマンドを受け付けない。端末は ID だけで Project と Script を指し、共有していないものは、ないものと同じ答えを返す |

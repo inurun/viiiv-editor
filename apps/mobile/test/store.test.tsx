@@ -27,6 +27,9 @@ const offer = (id: string, tier: Offer["tier"], version = "0.1.0"): Offer => ({
 
 const plugin = (id: string, changed: Partial<Plugin>): Plugin => ({
   id,
+  name: id,
+  description: "",
+  surfaces: [],
   version: "0.1.0",
   tier: "verified",
   isSideloaded: false,

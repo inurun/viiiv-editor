@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { pluginSlot, slotTarget, surfacesFor, type SurfaceView } from "../src/panel.ts";
-import { describeTime } from "../src/time.ts";
+import { pluginSlot, slotTarget, timeSlot, type SurfaceView } from "../src/panel.ts";
+import { changeTime, describeTime, formatTime, parseTime } from "../src/time.ts";
 
 test("the key of a slot leads back to where it is", () => {
   const views: SurfaceView[] = [
@@ -14,12 +14,26 @@ test("the key of a slot leads back to where it is", () => {
     assert.deepEqual(slotTarget(pluginSlot(view, "a.b", "start:3\n")), target);
   }
   assert.deepEqual(slotTarget("text:3"), { type: "text", row: 3 });
+  assert.deepEqual(slotTarget(timeSlot(3, "endMs")), { type: "time", row: 3, end: "endMs" });
   assert.throws(() => slotTarget("text:"));
 });
 
-test("a guest is offered no surface that the Host keeps for owners", () => {
-  const hidden = surfacesFor(true).filter((surface) => !surfacesFor(false).includes(surface));
-  assert.deepEqual(hidden, ["settings-page", "plugin-page"]);
+test("what is typed as a time is read back as it is shown", () => {
+  for (const ms of [0, 5, 59_999, 60_000, 3_600_000]) assert.equal(parseTime(formatTime(ms)), ms);
+  assert.equal(parseTime(" 1.5 "), 1_500);
+  assert.equal(parseTime("1:02:03.4"), 3_723_400);
+  assert.equal(parseTime(" "), undefined);
+  for (const text of ["a", "-1", "1:", "1:2:3:4", "99999999"]) {
+    assert.throws(() => parseTime(text), /時刻/, text);
+  }
+});
+
+test("one end of a time changes next to what waits for the other", () => {
+  const time = { startMs: 1_000, endMs: 2_000 };
+  assert.deepEqual(changeTime(time, { endMs: "3" }), { startMs: 1_000, endMs: 3_000 });
+  assert.deepEqual(changeTime(time, { startMs: "", endMs: "3" }), { endMs: 3_000 });
+  assert.deepEqual(changeTime(undefined, { startMs: "" }), {});
+  assert.throws(() => changeTime(time, { startMs: "3" }), /終わり/);
 });
 
 test("a time is shown even if one end is missing", () => {

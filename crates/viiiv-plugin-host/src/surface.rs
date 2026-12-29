@@ -72,7 +72,7 @@ impl Surface {
 }
 
 /// A surface and the row where the person is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct View {
     pub surface: Surface,
     #[serde(default)]

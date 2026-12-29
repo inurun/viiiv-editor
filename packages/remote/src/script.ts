@@ -1,18 +1,20 @@
 import {
   createEdits,
+  createPanels,
   createPeople,
   createRows,
   createSelection,
   createValue,
   isSameView,
+  sendTime,
   slotTarget,
   type Kind,
   type Panel,
   type Person,
   type Row,
   type ScriptKey,
-  type Surface,
   type SurfaceView,
+  type Time,
   type Workspace,
 } from "@viiiv/client";
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
@@ -56,13 +58,16 @@ export type PanelMessage = {
   view: SurfaceView;
   panel: Panel | null;
 };
+// Every panel that was asked for and did not come again is the same at `ver`.
+export type CurrentMessage = { type: "current"; at: ScriptKey; ver: number };
 export type PeopleMessage = { type: "people"; at: ScriptKey; people: Person[] };
 export type ReplyMessage = { type: "reply"; client: string; seq: number; error: string | null };
 
 type Action =
   | { type: "setText"; row: number; text: string }
-  | { type: "insert"; after: number | null; kind: Kind; text: string }
-  | { type: "delete"; row: number }
+  | { type: "setTime"; row: number; time: Time }
+  | { type: "insert"; after: number | null; kind: Kind; texts: readonly string[] }
+  | { type: "delete"; rows: readonly number[] }
   | { type: "undo" }
   | { type: "redo" }
   | { type: "act"; plugin: string; view: SurfaceView; action: string }
@@ -99,8 +104,9 @@ export function createScript({
 }) {
   const rows = createRows<Row>();
   const selection = createSelection();
-  const surface = createValue<Surface>("inspector");
-  const panel = createValue<Panel | null>(null);
+  const panels = createPanels(selection, () => {
+    if (isShown && !shows().isWaiting() && hasOtherViews()) show();
+  });
   const people = createPeople();
   const waiting = createValue(0);
   const error = createValue("");
@@ -110,15 +116,25 @@ export function createScript({
   let range = FIRST_RANGE;
   // What the last Show asked for.
   let asked = range;
+  let views: readonly SurfaceView[] = [];
   // The first Show of this opening on this connection. Answers to earlier ones are not for it.
   let first = 0;
+  // The Host shows a device only one Script, so nothing is asked for one that was left.
+  let isShown = false;
 
-  const viewed = (): SurfaceView => ({ surface: surface.get(), row: selection.get() });
+  function hasOtherViews() {
+    const wanted = panels.wanted();
+    return (
+      wanted.length !== views.length || !wanted.every((view, i) => isSameView(view, views[i]!))
+    );
+  }
 
   function show() {
     asked = range;
-    const number = shows().add(selection.get());
-    send({ type: "show", at, ...range, view: viewed() });
+    views = panels.wanted();
+    const row = selection.get();
+    const number = shows().add(row);
+    send({ type: "show", at, ...range, row, views });
     return number;
   }
 
@@ -140,43 +156,40 @@ export function createScript({
     return measure(action.type, run);
   }
 
-  function attempt(action: Action, base: number) {
+  async function attempt(action: Action, base: number) {
     error.set("");
-    request(action, base).catch((reason) => error.set(String(reason)));
+    try {
+      await request(action, base);
+      return true;
+    } catch (reason) {
+      error.set(String(reason));
+      return false;
+    }
   }
 
-  const seen = (view: SurfaceView) => {
-    const shown = panel.get();
-    return shown && isSameView(shown.view, view) ? shown.ver : ver;
-  };
+  const seen = (view: SurfaceView) => panels.seen(view) ?? ver;
 
-  const seenRow = (row: number) => {
-    const shown = panel.get();
-    return shown?.row?.id === row ? shown.ver : ver;
-  };
+  function write(key: string, value: SlotValue, base: number) {
+    const target = slotTarget(key);
+    if (target.type === "plugin") return request({ ...target, type: "setSlot", value }, base);
+    const { row } = target;
+    if (target.type === "text")
+      return request({ type: "setText", row, text: value as string }, base);
+    const change = (time: Time) => request({ type: "setTime", row, time }, base);
+    return sendTime(ownSlots, { ...target, value }, rows.get(row)?.time, change);
+  }
 
-  const ownSlots = createEdits(
-    (key) => {
-      const target = slotTarget(key);
-      return target.type === "text" ? ver : seen(target.view);
-    },
-    (key, value, base) => {
-      const target = slotTarget(key);
-      const action: Action =
-        target.type === "text"
-          ? { type: "setText", row: target.row, text: value as string }
-          : { ...target, type: "setSlot", value };
-      return request(action, base);
-    },
-  );
+  const ownSlots: Slots = createEdits((key) => {
+    const target = slotTarget(key);
+    return target.type === "plugin" ? seen(target.view) : ver;
+  }, write);
   const slots = wrapSlots(ownSlots);
 
   const workspace: Workspace = {
     at,
     rows,
     selection,
-    surface,
-    panel,
+    panels,
     people,
     slots,
     waiting,
@@ -192,16 +205,15 @@ export function createScript({
       selection.select(row);
       show();
     },
-    look(next) {
-      if (next === surface.get()) return;
-      surface.set(next);
-      show();
-    },
-    act: (view, plugin, action) => attempt({ type: "act", plugin, view, action }, seen(view)),
-    insert: (after, kind) => attempt({ type: "insert", after, kind, text: "" }, ver),
-    remove: (row) => attempt({ type: "delete", row }, Math.max(ver, seenRow(row))),
-    undo: () => attempt({ type: "undo" }, ver),
-    redo: () => attempt({ type: "redo" }, ver),
+    act: (view, plugin, action) => void attempt({ type: "act", plugin, view, action }, seen(view)),
+    insert: (after, kind, texts) => attempt({ type: "insert", after, kind, texts }, ver),
+    remove: (removed) =>
+      void attempt(
+        { type: "delete", rows: removed },
+        Math.max(ver, ...removed.map((row) => panels.seenRow(row) ?? 0)),
+      ),
+    undo: () => void attempt({ type: "undo" }, ver),
+    redo: () => void attempt({ type: "redo" }, ver),
     artifact: (plugin, path) => artifact(at, plugin, path),
   };
 
@@ -212,7 +224,11 @@ export function createScript({
     isSettled: () => pending.length === 0,
     // Asks for everything, at first and again on every new connection.
     open() {
+      isShown = true;
       first = show();
+    },
+    leave() {
+      isShown = false;
     },
     // Repeats what may not have arrived.
     repeat: () => pending.forEach(transmit),
@@ -232,17 +248,18 @@ export function createScript({
         rows: found,
         pinned: [...pinned].flatMap((row) => (row === null ? [] : (find(row) ?? []))),
       });
-      if (!shows().isWaiting() && asked !== range) show();
+      if (!shows().isWaiting() && (asked !== range || hasOtherViews())) show();
       return true;
     },
     receivePanel(message: PanelMessage) {
-      if (!isSameView(message.view, viewed())) return;
-      panel.set(message.panel);
-      if (message.panel !== null) return;
-      // The row is gone. Other surfaces than the inspector are there without one.
+      const { view, panel } = message;
+      panels.receive(view, panel);
+      const isGone = panel === null && view.row !== null && view.row === selection.get();
+      if (!isGone) return;
       selection.select(null);
-      if (surface.get() !== "inspector") show();
+      show();
     },
+    receiveCurrent: (message: CurrentMessage) => panels.confirm(message.ver),
     receivePeople: (message: PeopleMessage) => people.load(message.people),
     receiveReply(message: ReplyMessage) {
       const found = pending.findIndex((made) => made.seq === message.seq);

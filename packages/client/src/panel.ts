@@ -1,29 +1,39 @@
 import type { UiNode } from "@viiiv/ui-tree";
 
-import type { Time } from "./time.ts";
+import type { Time, TimeEnd } from "./time.ts";
 
 export type Kind = "line" | "section";
 // `time` is missing if neither its start nor its end is set.
 export type Row = { id: number; kind: Kind; text: string; time?: Time };
 
-// The surfaces that the apps have a place for so far.
 export const SURFACES = {
-  inspector: "行",
   "speaker-picker": "話者",
+  "line-form": "台詞の入力",
+  "line-row": "行の印",
+  "line-popover": "提案と指摘",
+  inspector: "行",
+  drawer: "細かい調整",
   "bottom-panel": "タイムライン",
+  "timeline-track": "トラック",
+  "mode-view": "別の見方",
   "export-target": "書き出し",
   "settings-page": "台本の設定",
   "plugin-page": "Plugin",
+  modal: "確認と選択",
 };
 export type Surface = keyof typeof SURFACES;
 
 // They show what belongs to other Scripts too, so the Host answers nobody else there.
 const FOR_OWNERS: readonly Surface[] = ["settings-page", "plugin-page"];
+const ABOUT_ROWS: readonly Surface[] = [
+  "line-form",
+  "line-row",
+  "line-popover",
+  "inspector",
+  "drawer",
+];
 
-export const surfacesFor = (isOwner: boolean) =>
-  (Object.keys(SURFACES) as Surface[]).filter(
-    (surface) => isOwner || !FOR_OWNERS.includes(surface),
-  );
+export const isForOwners = (surface: Surface) => FOR_OWNERS.includes(surface);
 
 // A surface and the row where the person is.
 export type SurfaceView = { surface: Surface; row: number | null };
@@ -31,9 +41,8 @@ export type SurfaceView = { surface: Surface; row: number | null };
 export const isSameView = (a: SurfaceView, b: SurfaceView) =>
   a.surface === b.surface && a.row === b.row;
 
-// Every other surface is there without a row too.
 export const isEmptyView = ({ surface, row }: SurfaceView) =>
-  surface === "inspector" && row === null;
+  row === null && ABOUT_ROWS.includes(surface);
 
 export type PluginPanel = {
   plugin: string;
@@ -47,12 +56,16 @@ export type Panel = { ver: number; view: SurfaceView; row: Row | null; plugins: 
 
 export type SlotTarget =
   | { type: "text"; row: number }
+  | { type: "time"; row: number; end: TimeEnd }
   | { type: "plugin"; view: SurfaceView; plugin: string; slot: string };
 
 const PLUGIN_SLOT = /^plugin:([a-z-]+):(\d*):([^:]+):(.*)$/s;
 const TEXT_SLOT = /^text:(\d+)$/;
+const TIME_SLOT = /^(startMs|endMs):(\d+)$/;
 
 export const textSlot = (row: number) => `text:${row}`;
+
+export const timeSlot = (row: number, end: TimeEnd) => `${end}:${row}`;
 
 export const pluginSlot = ({ surface, row }: SurfaceView, plugin: string, slot: string) =>
   `plugin:${surface}:${row ?? ""}:${plugin}:${slot}`;
@@ -69,6 +82,8 @@ export function slotTarget(key: string): SlotTarget {
     const view = { surface: surface as Surface, row: row ? Number(row) : null };
     return { type: "plugin", view, plugin, slot };
   }
+  const [, end, line] = TIME_SLOT.exec(key) ?? [];
+  if (end !== undefined) return { type: "time", row: Number(line), end: end as TimeEnd };
   const [, text] = TEXT_SLOT.exec(key) ?? [];
   if (text === undefined) throw new Error(`not a slot: ${key}`);
   return { type: "text", row: Number(text) };

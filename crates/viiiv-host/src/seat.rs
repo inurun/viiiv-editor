@@ -155,7 +155,8 @@ struct Started {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
-    ver: Ver,
+    /// The script when the plugins were asked.
+    pub ver: Ver,
     view: View,
     /// The row that the view is about.
     row: Option<RowView>,

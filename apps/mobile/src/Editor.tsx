@@ -51,10 +51,14 @@ function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
   return (
     <View>
       <View style={styles.toolbar}>
-        <Button disabled={!isOnline} onPress={() => insert(selected, "line")} title="行を追加" />
+        <Button
+          disabled={!isOnline}
+          onPress={() => void insert(selected, "line", [""])}
+          title="行を追加"
+        />
         <Button
           disabled={!isOnline || selected === null}
-          onPress={() => selected !== null && remove(selected)}
+          onPress={() => selected !== null && remove([selected])}
           title="削除"
         />
         <Button disabled={!isOnline} onPress={undo} title="元に戻す" />

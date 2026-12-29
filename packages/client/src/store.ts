@@ -1,3 +1,5 @@
+import type { Surface } from "./panel.ts";
+
 export type Capability =
   | "manage-settings"
   | "read-voices"
@@ -34,6 +36,9 @@ export type Offer = {
 
 export type Plugin = {
   id: string;
+  name: string;
+  description: string;
+  surfaces: Surface[];
   version: string;
   tier: Tier;
   isSideloaded: boolean;

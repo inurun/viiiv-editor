@@ -1,13 +1,15 @@
 import {
   createValue,
+  isForOwners,
   isSameView,
   scoped,
   SURFACES,
-  surfacesFor,
+  usePanel,
   useSelected,
   useValue,
   type PluginPanel,
   type Store,
+  type Surface,
   type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
@@ -18,6 +20,16 @@ import { Button, Pressable, ScrollView, StyleSheet, Text, View } from "react-nat
 import { play } from "./player";
 import { Approval, type StoreAccess } from "./StoreView";
 import { TreeView } from "./TreeView";
+
+// The ones that this app has a place for so far.
+const SHOWN: readonly Surface[] = [
+  "inspector",
+  "speaker-picker",
+  "bottom-panel",
+  "export-target",
+  "settings-page",
+  "plugin-page",
+];
 
 const NO_STORE = createValue<Store | null>(null);
 
@@ -30,12 +42,12 @@ export function PanelView({
   isOnline: boolean;
   host: StoreAccess | undefined;
 }) {
-  const panel = useValue(workspace.panel);
+  const [surface, setSurface] = useState<Surface>("inspector");
+  const panel = usePanel(workspace.panels, surface);
   const selected = useSelected(workspace.selection);
-  const surface = useValue(workspace.surface);
   // A guest gets none.
   const isOwner = useValue(host?.store ?? NO_STORE) !== null;
-  const surfaces = surfacesFor(isOwner);
+  const surfaces = SHOWN.filter((name) => isOwner || !isForOwners(name));
   const isUsable = isOnline && panel && isSameView(panel.view, { surface, row: selected });
   return (
     <>
@@ -45,14 +57,14 @@ export function PanelView({
             accessibilityRole="tab"
             accessibilityState={{ selected: name === surface }}
             key={name}
-            onPress={() => workspace.look(name)}
+            onPress={() => setSurface(name)}
             style={[styles.surface, name === surface && styles.chosen]}
           >
             <Text>{SURFACES[name]}</Text>
           </Pressable>
         ))}
       </View>
-      {panel && surfaces.includes(panel.view.surface) && (
+      {panel && (
         <ScrollView keyboardShouldPersistTaps="handled" style={styles.panel}>
           <View pointerEvents={isUsable ? "auto" : "none"} style={!isUsable && styles.old}>
             {panel.plugins.length === 0 && <Text>ここに表示する Plugin はありません</Text>}

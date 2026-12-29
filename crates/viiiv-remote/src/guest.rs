@@ -28,6 +28,8 @@ const MAX_WAITING_TASKS: usize = 64;
 const MAX_WAITING_ERRANDS: usize = 32;
 /// A device has a new client for every script that it opens, and few of them wait for something.
 const MAX_LEDGERS: usize = 16;
+/// Enough for every surface and the marks of all rows that a device has loaded.
+const MAX_VIEWS: usize = 512;
 
 const CONFLICT: &str = "another device changed this first";
 const NOTHING_TO_REPLAY: &str = "nothing to undo or redo";
@@ -135,7 +137,8 @@ enum Input {
         at: ScriptKey,
         start: usize,
         count: usize,
-        view: View,
+        row: Option<RowId>,
+        views: Vec<View>,
     },
     Request(Request),
     Create(u32, Create),
@@ -230,7 +233,7 @@ impl Guest {
         let plugins = Plugins {
             stage: stage.clone(),
             is_stale: has_stale_panel.clone(),
-            shown: None,
+            shown: HashMap::new(),
             named: None,
         };
         let keeper = Keeper {
@@ -247,7 +250,6 @@ impl Guest {
             has_stale_panel,
             range: (0, 0),
             shows: 0,
-            openings: 0,
             place: None,
             shown: Shown::default(),
             people: Vec::new(),
@@ -273,12 +275,14 @@ impl Guest {
                 at,
                 start,
                 count,
-                view,
+                row,
+                views,
             } => Input::Show {
                 at,
                 start,
                 count,
-                view,
+                row,
+                views,
             },
             FromDevice::CreateScript {
                 id,
@@ -329,13 +333,14 @@ struct Stage {
     showing: Mutex<Option<Showing>>,
 }
 
-/// The script that the device shows and what it wants the panel of.
+/// The script that the device shows and what it wants the panels of.
 #[derive(Clone)]
 struct Showing {
     seat: Seat,
-    view: View,
-    /// A device that comes back to a script has forgotten what it had of it.
-    opening: u64,
+    row: Option<RowId>,
+    /// In the order in which the device wants them, each with the show that asked for it first.
+    /// A device forgets the panel of a view that it stops asking for.
+    views: Arc<[(View, u64)]>,
 }
 
 impl Stage {
@@ -406,7 +411,6 @@ struct Rows {
     has_stale_panel: Stale,
     range: (usize, usize),
     shows: u64,
-    openings: u64,
     /// At the script that the device shows.
     place: Option<Place>,
     shown: Shown,
@@ -427,8 +431,9 @@ impl Rows {
                     at,
                     start,
                     count,
-                    view,
-                } => self.show(&at, (start, count), view),
+                    row,
+                    views,
+                } => self.show(&at, (start, count), row, views),
                 Input::Request(request) => self.handle(request),
                 Input::Create(id, what) => self.create(id, what),
                 Input::Task(task) => {
@@ -454,7 +459,13 @@ impl Rows {
         self.has_stale_panel.mark(CONTENT, &self.tasks, Task::Wake);
     }
 
-    fn show(&mut self, at: &ScriptKey, range: (usize, usize), view: View) {
+    fn show(
+        &mut self,
+        at: &ScriptKey,
+        range: (usize, usize),
+        row: Option<RowId>,
+        views: Vec<View>,
+    ) {
         self.range = range;
         self.shows += 1;
         let place = self.place.take_if(|place| place.seat().key() == at);
@@ -466,17 +477,30 @@ impl Rows {
                 return;
             }
         };
-        place.select(view.row);
-        self.openings += u64::from(is_new);
-        let showing = Showing {
+        place.select(row);
+        let mut showing = self.stage.showing();
+        // A device that comes back to a script has forgotten what it had of it.
+        let before = showing.as_ref().filter(|_| !is_new);
+        let before: HashMap<_, _> = before
+            .into_iter()
+            .flat_map(|before| before.views.iter().copied())
+            .collect();
+        let mut known = HashSet::new();
+        let views = views.into_iter().filter(|view| known.insert(*view));
+        let views: Arc<[_]> = views
+            .take(MAX_VIEWS)
+            .map(|view| (view, before.get(&view).copied().unwrap_or(self.shows)))
+            .collect();
+        let has_new = views.iter().any(|(_, since)| *since == self.shows);
+        *showing = Some(Showing {
             seat: place.seat().clone(),
-            view,
-            opening: self.openings,
-        };
-        let before = self.stage.showing().replace(showing);
+            row,
+            views,
+        });
+        drop(showing);
         self.place = Some(place);
         self.update(true);
-        if is_new || before.is_none_or(|before| before.view != view) {
+        if has_new {
             self.render();
         }
         if is_new {
@@ -620,7 +644,7 @@ impl Rows {
         let seat = place.seat().clone();
         let at = seat.key();
         let (start, count) = self.range;
-        let selected = self.stage.showing().as_ref().and_then(|now| now.view.row);
+        let selected = self.stage.showing().as_ref().and_then(|now| now.row);
         let view = seat.with(|session| {
             let window = session.window(start, count);
             let selected = selected.and_then(|id| session.row(id));
@@ -803,8 +827,8 @@ enum Task {
 struct Plugins {
     stage: Arc<Stage>,
     is_stale: Stale,
-    /// What the device has of one opening.
-    shown: Option<(u64, Vec<u8>)>,
+    /// What the device has of each view, with the show that asked for it first.
+    shown: HashMap<View, (u64, Vec<u8>)>,
     /// The artifacts that the panels of one script have named. The device gets no others.
     named: Option<(ScriptKey, HashSet<(PluginId, String)>)>,
 }
@@ -890,26 +914,33 @@ impl Plugins {
 
     fn render(&mut self) {
         self.is_stale.take();
-        let showing = self.stage.showing().clone();
-        let Some(Showing {
-            seat,
-            view,
-            opening,
-        }) = showing.filter(|now| {
-            let is_missing = now.view.subject().is_none()
-                && matches!(now.view.surface.scope(), Scope::Line | Scope::Row);
-            !is_missing && self.stage.may_use(now.view.surface)
-        })
-        else {
-            self.shown = None;
+        let Some(Showing { seat, views, .. }) = self.stage.showing().clone() else {
+            self.shown.clear();
             return;
         };
+        let asked: HashMap<_, _> = views.iter().copied().collect();
+        self.shown
+            .retain(|view, (since, _)| asked.get(view) == Some(since));
+        let rendered = views.iter();
+        let current = rendered.filter_map(|(view, since)| self.render_view(&seat, *view, *since));
+        if let Some(ver) = current.min() {
+            let at = seat.key();
+            self.stage.send(&ToDevice::Current { at, ver });
+        }
+    }
+
+    /// Returns the version of a panel that the device has already.
+    fn render_view(&mut self, seat: &Seat, view: View, since: u64) -> Option<Ver> {
+        let is_missing =
+            view.subject().is_none() && matches!(view.surface.scope(), Scope::Line | Scope::Row);
+        if is_missing || !self.stage.may_use(view.surface) {
+            self.shown.remove(&view);
+            return None;
+        }
         let at = seat.key();
-        let Ok(panel) = seat.panel(view) else {
-            return;
-        };
+        let mut panel = seat.panel(view).ok()?;
         if !self.stage.may_show(at) {
-            return;
+            return None;
         }
         if self.named.as_ref().is_none_or(|(named, _)| named != at) {
             self.named = Some((at.clone(), HashSet::new()));
@@ -918,15 +949,21 @@ impl Plugins {
             let artifacts = panel.artifacts();
             named.extend(artifacts.map(|(plugin, path)| (plugin.clone(), path.to_owned())));
         }
-        let message = ToDevice::Panel { at, view, panel };
-        let Ok(json) = serde_json::to_vec(&message) else {
-            return;
-        };
-        if self.shown.as_ref() != Some(&(opening, json.clone())) {
-            let outlet = &self.stage.visit.outlet;
-            outlet.send_all(Content::Json, &json);
-            self.shown = Some((opening, json));
+        let ver = panel.as_mut().map(|panel| std::mem::take(&mut panel.ver));
+        let content = serde_json::to_vec(&panel).ok()?;
+        if self
+            .shown
+            .get(&view)
+            .is_some_and(|(_, had)| *had == content)
+        {
+            return ver;
         }
+        if let (Some(panel), Some(ver)) = (&mut panel, ver) {
+            panel.ver = ver;
+        }
+        self.stage.send(&ToDevice::Panel { at, view, panel });
+        self.shown.insert(view, (since, content));
+        None
     }
 
     /// One part of the artifact, and the size of the whole.

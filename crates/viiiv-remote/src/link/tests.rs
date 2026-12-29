@@ -1,3 +1,5 @@
+use std::slice;
+
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use viiiv_core::{ClientId, Kind, RowId};
@@ -261,7 +263,7 @@ fn inspector(row: impl Into<Option<u64>>) -> Value {
 }
 
 fn show(at: &ScriptKey, row: Option<u64>) -> Value {
-    json!({ "type": "show", "at": at, "start": 0, "count": 100, "view": inspector(row) })
+    json!({ "type": "show", "at": at, "start": 0, "count": 100, "row": row, "views": [inspector(row)] })
 }
 
 fn request(rows: &Value, seq: u64, action: &Value) -> Value {
@@ -450,7 +452,7 @@ fn requests_sent_again_after_a_reconnection_or_restart_apply_once() {
     let code = host.code();
     let phone = host.connect(&device, Some(&code)).unwrap();
     let rows = host.show(&phone, Some(1));
-    let insert = json!({ "type": "insert", "after": 1, "kind": "line", "text": "new" });
+    let insert = json!({ "type": "insert", "after": 1, "kind": "line", "texts": ["new"] });
     let requests = [
         request(&rows, 1, &insert),
         assign(&rows, 2, 1),
@@ -985,7 +987,7 @@ fn a_device_reaches_only_the_projects_or_scripts_that_are_shared_with_it() {
     assert!(host.create_script(&phone, &json!("default"), "new")["error"].is_string());
     host.tell(
         &phone,
-        &json!({ "type": "show", "at": created["at"], "start": 0, "count": 9, "view": inspector(None) }),
+        &json!({ "type": "show", "at": created["at"], "start": 0, "count": 9, "row": null, "views": [] }),
     );
     assert_eq!(host.hear_a(&phone, "rows")["total"], 0);
 
@@ -1017,11 +1019,11 @@ fn a_path_instead_of_an_id_ends_the_connection() {
             json!({ "type": "createScript", "id": 1, "project": bad, "script": "new" }),
             json!({
                 "type": "show", "at": { "projectId": "default", "scriptId": bad },
-                "start": 0, "count": 1, "view": inspector(None),
+                "start": 0, "count": 1, "row": null, "views": [],
             }),
             json!({
                 "type": "show", "at": { "projectId": bad, "scriptId": "default" },
-                "start": 0, "count": 1, "view": inspector(None),
+                "start": 0, "count": 1, "row": null, "views": [],
             }),
             set_text(
                 &json!({ "at": { "projectId": "default", "scriptId": bad }, "ver": 1 }),
@@ -1232,6 +1234,79 @@ fn an_owner_that_becomes_a_guest_loses_the_store_and_cannot_manage() {
 }
 
 #[test]
+fn a_device_gets_every_view_that_it_asks_for_and_only_what_is_new_of_it() {
+    let mut host = Host::start(2);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let form = |row: u64| json!({ "surface": "line-form", "row": row });
+    let timeline = json!({ "surface": "bottom-panel", "row": 1 });
+    let rows = host.show(&phone, Some(1));
+    let mut current = Value::Null;
+    let mut ask = |views: &[Value], action: &Value, seq: u64| {
+        let mut show = show(&ScriptKey::default(), Some(1));
+        show["views"] = json!(views);
+        host.tell(&phone, &show);
+        host.tell(&phone, &request(&rows, seq, action));
+        let mut heard = Vec::new();
+        loop {
+            let (message, _) = host.hear(&phone);
+            match message["type"].as_str().unwrap() {
+                "panel" => heard.push(message["view"].clone()),
+                "current" => current = message["ver"].clone(),
+                "reply" if message["error"].is_null() => return heard,
+                "reply" => panic!("{message}"),
+                _ => {}
+            }
+        }
+    };
+    let assign = |row: u64, speaker: &str| {
+        json!({
+            "type": "setSlot", "plugin": PLAIN, "view": form(row),
+            "slot": "speaker", "value": [speaker],
+        })
+    };
+    let (one, two) = (form(1), form(2));
+    let all = [one.clone(), timeline.clone(), two.clone(), one.clone()];
+    let first = ask(&all, &assign(1, "a"), 1);
+    for view in &all {
+        assert!(first.contains(view), "{view}");
+    }
+    let second = ask(&all, &assign(2, "a"), 2);
+    assert_eq!(second, slice::from_ref(&two), "nothing else changed");
+    ask(slice::from_ref(&timeline), &assign(2, "b"), 3);
+    let back = ask(&[one.clone(), timeline], &assign(2, "a"), 4);
+    assert_eq!(back, [one], "the device has forgotten it");
+    let ver = host.seat.with(|session| session.window(0, 0).ver).unwrap();
+    assert_eq!(current, ver, "the timeline is the same");
+}
+
+#[test]
+fn a_device_sets_times_and_changes_many_rows_at_once() {
+    let mut host = Host::start(2);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let rows = host.show(&phone, None);
+    let mut seq = 0;
+    let mut ask = |action: Value| {
+        seq += 1;
+        host.tell(&phone, &request(&rows, seq, &action));
+        host.hear_a(&phone, "reply")["error"].clone()
+    };
+    let time = |time: Value| json!({ "type": "setTime", "row": 1, "time": time });
+    assert_eq!(ask(time(json!({ "startMs": 1, "endMs": 2 }))), Value::Null);
+    let texts = json!({ "type": "insert", "after": 1, "kind": "line", "texts": ["a", "b"] });
+    assert_eq!(ask(texts), Value::Null);
+    assert_eq!(
+        ask(json!({ "type": "delete", "rows": [2, 4] })),
+        Value::Null
+    );
+    assert_eq!(ask(json!({ "type": "undo" })), Value::Null);
+    let window = host.seat.with(|session| session.window(0, 9)).unwrap();
+    let ids: Vec<_> = window.rows.iter().map(|row| row.id.0).collect();
+    assert_eq!(ids, [1, 3, 4, 2], "undo brings all of them back");
+    let time = window.rows[0].time;
+    assert_eq!((time.start_ms(), time.end_ms()), (Some(1), Some(2)));
+}
+
+#[test]
 fn a_guest_uses_no_surface_that_shows_more_than_the_script() {
     let mut host = Host::start(1);
     let settings = json!({ "surface": "settings-page", "row": null });
@@ -1239,7 +1314,7 @@ fn a_guest_uses_no_surface_that_shows_more_than_the_script() {
         let phone = host.pair(grant);
         let rows = host.show(&phone, None);
         let mut show = show(&ScriptKey::default(), None);
-        show["view"] = settings.clone();
+        show["views"] = json!([settings]);
         host.tell(&phone, &show);
         let action = json!({
             "type": "act", "plugin": "viiiv.templates", "view": settings, "action": "x",

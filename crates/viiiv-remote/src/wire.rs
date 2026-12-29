@@ -25,8 +25,10 @@ pub(crate) enum FromDevice {
         at: ScriptKey,
         start: usize,
         count: usize,
-        /// What the device wants the panel of. Its row is the selected one.
-        view: View,
+        /// The selected one.
+        row: Option<RowId>,
+        /// What the device wants the panels of.
+        views: Vec<View>,
     },
     Request(Request),
     Artifact {
@@ -135,13 +137,17 @@ pub(crate) enum Action {
         row: RowId,
         text: Box<str>,
     },
+    SetTime {
+        row: RowId,
+        time: Time,
+    },
     Insert {
         after: Option<RowId>,
         kind: Kind,
-        text: Box<str>,
+        texts: Vec<Box<str>>,
     },
     Delete {
-        row: RowId,
+        rows: Vec<RowId>,
     },
     Undo,
     Redo,
@@ -170,17 +176,22 @@ impl From<Action> for Work {
             Action::SetText { row: id, text } => {
                 Body::Edit(vec![Edit::Field(FieldEdit::SetText { id, text })])
             }
-            Action::Insert { after, kind, text } => {
-                let row = NewRow {
+            Action::SetTime { row: id, time } => {
+                Body::Edit(vec![Edit::Field(FieldEdit::SetTime { id, time })])
+            }
+            Action::Insert { after, kind, texts } => {
+                let rows = texts.into_iter().map(|text| NewRow {
                     kind,
                     text,
                     time: Time::default(),
                     ext: Vec::new(),
-                };
-                let rows = vec![row];
+                });
+                let rows = rows.collect();
                 Body::Edit(vec![Edit::Insert { after, rows }])
             }
-            Action::Delete { row: id } => Body::Edit(vec![Edit::Delete { id }]),
+            Action::Delete { rows } => {
+                Body::Edit(rows.into_iter().map(|id| Edit::Delete { id }).collect())
+            }
             Action::Undo => Body::Undo,
             Action::Redo => Body::Redo,
             Action::Act {
@@ -238,6 +249,11 @@ pub(crate) enum ToDevice<'a> {
         at: &'a ScriptKey,
         view: View,
         panel: Option<Panel>,
+    },
+    /// Every panel that the device has and asks for is the same at `ver`.
+    Current {
+        at: &'a ScriptKey,
+        ver: Ver,
     },
     /// Follows everything that the request changed.
     Reply {

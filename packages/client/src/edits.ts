@@ -1,5 +1,8 @@
 import { createSlots, type Slots, type SlotValue } from "@viiiv/ui-tree";
 
+import { timeSlot } from "./panel.ts";
+import { changeTime, type Time, type TimeEnd } from "./time.ts";
+
 // Remembers what the person saw when starting to edit, so the Host can refuse to hide a newer change.
 export function createEdits(
   seen: (key: string) => number,
@@ -18,4 +21,18 @@ export function createEdits(
       if (!slots.get(key)) bases.delete(key);
     },
   };
+}
+
+// Sends one end of the time of a line together with what is typed at the other, so that neither undoes the other.
+export async function sendTime(
+  slots: Slots,
+  { row, end, value }: { row: number; end: TimeEnd; value: SlotValue },
+  time: Time | undefined,
+  send: (time: Time) => Promise<void>,
+) {
+  const other = end === "startMs" ? "endMs" : "startMs";
+  const typed = slots.get(timeSlot(row, other))?.value as string | undefined;
+  await send(changeTime(time, { [end]: value, [other]: typed }));
+  // It may have been refused only because of the end that has changed now.
+  slots.discard(timeSlot(row, other));
 }

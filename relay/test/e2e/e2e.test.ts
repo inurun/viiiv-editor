@@ -83,10 +83,10 @@ describe("one Host", { concurrency: false }, () => {
 
       assert.equal(await phone.edit(1, "秘密の台詞 secret"), undefined);
       assert.equal(phone.text(1), "秘密の台詞 secret");
-      insert(1, "line");
+      void insert(1, "line", [""]);
       await settle();
       assert.deepEqual(await texts(), ["秘密の台詞 secret", "", second, third]);
-      remove(2);
+      remove([2]);
       await settle();
       assert.deepEqual(rows.view().ids, [1, 4, 3]);
       undo();
@@ -101,8 +101,8 @@ describe("one Host", { concurrency: false }, () => {
       await host.run("text 3 PC で変えた secret");
       await until(() => phone.text(3) === "PC で変えた secret");
       select(2);
-      await until(() => phone.workspace().panel.get()?.row?.id === 2);
-      remove(2);
+      await until(() => phone.panel()?.row?.id === 2);
+      remove([2]);
       await until(() => selection.get() === null);
 
       const { frames } = phone.wire;
@@ -121,7 +121,7 @@ describe("one Host", { concurrency: false }, () => {
       await withHost(1, async (host, start) => {
         await host.run(`voicevox ${engine.origin}`);
         const phone = await start();
-        const { act, select, slots, panel, artifact } = phone.workspace();
+        const { act, select, slots, artifact } = phone.workspace();
         const node = (kind: string) => phone.node(VOICEVOX, kind);
         select(1);
         await until(() => node("button") !== undefined);
@@ -156,7 +156,7 @@ describe("one Host", { concurrency: false }, () => {
           });
         });
         assert.equal(
-          panel.get()?.plugins.every((shown) => shown.error === null),
+          phone.panel()?.plugins.every((shown) => shown.error === null),
           true,
         );
       });
@@ -168,24 +168,30 @@ describe("one Host", { concurrency: false }, () => {
   test("a phone sets a time on the timeline and imports lines", () =>
     withHost(3, async (_host, start) => {
       const phone = await start();
-      const { rows, slots, look, act, panel, surface } = phone.workspace();
+      const { rows, slots, act, panels } = phone.workspace();
       const set = async (view: SurfaceView, plugin: string, slot: string, value: string) => {
         const key = pluginSlot(view, plugin, slot);
         slots.input(key, value);
         await slots.commit(key);
         return slots.get(key);
       };
-      look("bottom-panel");
-      await until(() => panel.get()?.view.surface === "bottom-panel");
-      assert.equal(panel.get()?.row, null);
+      // Both are on the screen at once, next to the panel of the row.
       const timeline: SurfaceView = { surface: "bottom-panel", row: null };
+      const target: SurfaceView = { surface: "export-target", row: null };
+      for (const { surface } of [timeline, target]) panels.subscribe({ surface }, () => {});
+      const isThere = ({ surface }: SurfaceView) => panels.get({ surface }) !== null;
+      await until(() => isThere(timeline) && isThere(target));
       assert.equal(await set(timeline, "viiiv.timeline", "end:2", "0:01.5"), undefined);
       assert.deepEqual(rows.get(2)?.time, { endMs: 1_500 });
       const late = await set(timeline, "viiiv.timeline", "start:2", "0:02");
       assert.equal(late?.state, "rejected");
 
-      look("export-target");
-      const target: SurfaceView = { surface: "export-target", row: null };
+      slots.input("startMs:3", "1.5");
+      await slots.commit("startMs:3");
+      assert.deepEqual(rows.get(3)?.time, { startMs: 1_500 });
+      assert.equal(await set(timeline, "viiiv.timeline", "end:3", "0:01.6"), undefined);
+      assert.deepEqual(rows.get(3)?.time, { startMs: 1_500, endMs: 1_600 });
+
       const srt = "1\n00:00:03,000 --> 00:00:04,000\n取り込んだ行\n";
       assert.equal(await set(target, "viiiv.subtitle", "paste", srt), undefined);
       act(target, "viiiv.subtitle", "import");
@@ -193,7 +199,6 @@ describe("one Host", { concurrency: false }, () => {
       const last = rows.get(rows.view().ids[3]!);
       assert.equal(last?.text, "取り込んだ行");
       assert.deepEqual(last?.time, { startMs: 3_000, endMs: 4_000 });
-      assert.equal(surface.get(), "export-target");
     }));
 
   test("a phone installs, approves, updates and removes a plugin", async () => {
@@ -436,7 +441,7 @@ describe("one Host", { concurrency: false }, () => {
       assert.equal(changes, 1);
 
       wire.change = ({ isSent, bytes }) => (isSent ? [bytes, bytes] : [bytes]);
-      workspace().insert(null, "line");
+      workspace().insert(null, "line", [""]);
       await until(async () => (await host.rows(0, 9)).total === 3);
       wire.change = ({ bytes }) => [bytes];
       await until(() => workspace().waiting.get() === 0);
@@ -481,16 +486,16 @@ describe("one Host", { concurrency: false }, () => {
   test("a selection during a scroll does not end the connection", () =>
     withHost(1_000, async (_host, start) => {
       const phone = await start(createWire(ROUND_TRIP_MS));
-      const { rows, select, show, panel } = phone.workspace();
+      const { rows, select, show } = phone.workspace();
       const states: string[] = [];
       phone.host.state.subscribe(() => states.push(phone.host.state.get()));
       select(10);
-      await until(() => panel.get()?.row?.id === 10);
+      await until(() => phone.panel()?.row?.id === 10);
       // The Host still counts row 10 as shown when it answers the first of these.
       show(500, 100);
       show(0, 100);
       select(20);
-      await until(() => rows.view().start === 0 && panel.get()?.row?.id === 20);
+      await until(() => rows.view().start === 0 && phone.panel()?.row?.id === 20);
       assert.deepEqual(
         rows.view().ids.slice(0, 20),
         Array.from({ length: 20 }, (_, at) => at + 1),
@@ -546,7 +551,7 @@ describe("one Host", { concurrency: false }, () => {
       const phone = await start();
       phone.wire.change = ({ isSent, bytes }) => (isSent ? [bytes] : []);
       const edit = phone.edit(1, "once");
-      phone.workspace().insert(null, "line");
+      phone.workspace().insert(null, "line", [""]);
       await until(async () => (await host.rows(0, 9)).total === 2);
       await host.restart();
       phone.wire.change = ({ bytes }) => [bytes];

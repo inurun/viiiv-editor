@@ -1,6 +1,8 @@
 import type { Slots } from "@viiiv/ui-tree";
 import { useCallback, useSyncExternalStore } from "react";
 
+import type { Surface } from "./panel.ts";
+import type { Panels } from "./panels.ts";
 import type { People } from "./people.ts";
 import type { Rows, RowSource } from "./rows.ts";
 import type { Selection } from "./selection.ts";
@@ -24,6 +26,15 @@ export function useRow<R>(rows: RowSource<R>, id: number | null) {
 
 export function useView<R extends { id: number }>(rows: Rows<R>) {
   return useSyncExternalStore(rows.subscribeView, rows.view);
+}
+
+// The panel of a surface for as long as the component is there. Without `row` it follows the selection.
+export function usePanel(panels: Panels, surface: Surface, row?: number | null) {
+  const subscribe = useCallback(
+    (listener: () => void) => panels.subscribe({ surface, row }, listener),
+    [panels, surface, row],
+  );
+  return useSyncExternalStore(subscribe, () => panels.get({ surface, row }));
 }
 
 export function usePeople(people: People) {
