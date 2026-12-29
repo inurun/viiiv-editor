@@ -270,7 +270,10 @@ fn damaged_code_is_compiled_again() {
         fs::write(&code, damaged).unwrap();
         let plugin = f.load_approved(&installed, &BTreeSet::new());
         let tree = plugin.render(&f.script, FIRST).unwrap().recv().unwrap();
-        assert!(matches!(tree.unwrap().nodes()[1].kind, UiKind::Text { .. }));
+        assert!(matches!(
+            tree.unwrap().nodes()[1].kind,
+            UiKind::ToggleGroup(_)
+        ));
         assert_ne!(fs::read(&code).unwrap(), damaged);
     }
 

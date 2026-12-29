@@ -301,8 +301,10 @@ fn find_plugin<'a>(store: &'a Value, id: &Value) -> &'a Value {
 
 fn assign(rows: &Value, seq: u64, row: u64) -> Value {
     let plugin = "viiiv.plain-speaker";
-    let action =
-        json!({ "type": "act", "plugin": plugin, "view": inspector(row), "action": "assign:x" });
+    let action = json!({
+        "type": "setSlot", "plugin": plugin, "view": inspector(row),
+        "slot": "speaker", "value": ["x"],
+    });
     request(rows, seq, &action)
 }
 

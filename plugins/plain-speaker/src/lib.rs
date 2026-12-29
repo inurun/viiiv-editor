@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
-    Context, Direction, Event, Ext, ExtWrite, Guest, Manifest, Request, Row, RowKind, SlotChange,
-    SlotValue, Subject, Surface, TextField, Tier, UiKind, UiNode, View, button, ext_of, node,
+    Choice, Context, Direction, Event, Ext, ExtWrite, Guest, Manifest, Request, Row, RowKind,
+    SlotChange, SlotValue, Subject, Surface, TextField, Tier, ToggleGroup, UiKind, UiNode, View,
+    button, ext_of, node,
 };
 
 const NAMESPACE: &str = "speaker";
-const ASSIGN: &str = "assign:";
-const CLEAR: &str = "clear";
+const SPEAKER: &str = "speaker";
 const ADD: &str = "add";
 const REMOVE: &str = "remove:";
 const NAME: &str = "name:";
@@ -95,6 +95,15 @@ impl From<(&str, &str)> for Speaker {
     }
 }
 
+impl From<&Speaker> for Choice {
+    fn from(Speaker { id, name }: &Speaker) -> Self {
+        Self {
+            value: id.clone(),
+            label: name.clone(),
+        }
+    }
+}
+
 struct PlainSpeaker;
 
 impl Guest for PlainSpeaker {
@@ -107,6 +116,7 @@ impl Guest for PlainSpeaker {
             surfaces: vec![
                 Surface::SpeakerPicker,
                 Surface::LineForm,
+                Surface::LineRow,
                 Surface::Inspector,
             ],
             capabilities: Vec::new(),
@@ -116,6 +126,7 @@ impl Guest for PlainSpeaker {
     fn render(view: View, context: Context) -> Vec<UiNode> {
         let cast = Cast::of(&context.settings);
         match view.subject {
+            Subject::Row(row) if view.surface == Surface::LineRow => mark(&row, &cast),
             Subject::Row(row) => assign(&row, &cast),
             Subject::Script(_) => pick(&cast),
             Subject::None => vec![node("root", None, UiKind::Stack(Direction::Row))],
@@ -125,32 +136,30 @@ impl Guest for PlainSpeaker {
     fn update(event: Event, context: Context) -> Result<Vec<Request>, String> {
         let mut cast = Cast::of(&context.settings);
         match event {
-            Event::Action(event) => match event.view.subject {
-                Subject::Row(row) => {
-                    let value = if event.action == CLEAR {
-                        None
-                    } else {
-                        let id = event.action.strip_prefix(ASSIGN);
-                        let speaker = id.and_then(|id| cast.find(id));
-                        let speaker = speaker.ok_or_else(|| unknown(&event.action))?;
-                        Some(Assignment {
-                            speaker: speaker.id.clone(),
-                        })
+            Event::Action(event) => {
+                if event.action == ADD {
+                    cast.add()?;
+                } else {
+                    let id = event.action.strip_prefix(REMOVE);
+                    let id = id.ok_or_else(|| unknown(&event.action))?;
+                    cast.speakers.retain(|speaker| speaker.id != id);
+                }
+                write(None, Some(&cast))
+            }
+            Event::SlotChanged(SlotChange { view, slot, value }) => {
+                if let Subject::Row(row) = view.subject {
+                    let speaker = match value {
+                        _ if slot != SPEAKER => return Err(unknown(&slot)),
+                        SlotValue::Unset => None,
+                        SlotValue::Texts(ids) => match &ids[..] {
+                            [id] if cast.find(id).is_some() => Some(id.clone()),
+                            _ => return Err("この話者はもうありません".into()),
+                        },
+                        _ => return Err(unknown(&slot)),
                     };
-                    write(Some(row.id), value.as_ref())
+                    let assignment = speaker.map(|speaker| Assignment { speaker });
+                    return write(Some(row.id), assignment.as_ref());
                 }
-                Subject::Script(_) | Subject::None => {
-                    if event.action == ADD {
-                        cast.add()?;
-                    } else {
-                        let id = event.action.strip_prefix(REMOVE);
-                        let id = id.ok_or_else(|| unknown(&event.action))?;
-                        cast.speakers.retain(|speaker| speaker.id != id);
-                    }
-                    write(None, Some(&cast))
-                }
-            },
-            Event::SlotChanged(SlotChange { slot, value, .. }) => {
                 let (Some(id), SlotValue::Text(name)) = (slot.strip_prefix(NAME), value) else {
                     return Err(unknown(&slot));
                 };
@@ -162,26 +171,38 @@ impl Guest for PlainSpeaker {
     }
 }
 
+fn mark(row: &Row, cast: &Cast) -> Vec<UiNode> {
+    let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Row))];
+    if row.kind == RowKind::Line
+        && let Some(id) = assigned(row)
+    {
+        nodes.push(name_of(&id, cast));
+    }
+    nodes
+}
+
+fn name_of(id: &str, cast: &Cast) -> UiNode {
+    let name = cast.find(id).map_or(id, |speaker| &speaker.name);
+    node("assigned", Some("root"), UiKind::Text(name.into()))
+}
+
 fn assign(row: &Row, cast: &Cast) -> Vec<UiNode> {
     let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Row))];
     if row.kind == RowKind::Section {
         return nodes;
     }
     let assigned = assigned(row);
-    let name = match &assigned {
-        Some(id) => cast.find(id).map_or(id, |speaker| &speaker.name),
-        None => "話者なし",
-    };
-    nodes.push(node("assigned", Some("root"), UiKind::Text(name.into())));
-    let speakers = cast.speakers.iter();
-    let others = speakers.filter(|speaker| assigned.as_ref() != Some(&speaker.id));
-    nodes.extend(others.map(|speaker| {
-        let action = format!("{ASSIGN}{}", speaker.id);
-        button(&action, "root", &speaker.name)
-    }));
-    if assigned.is_some() {
-        nodes.push(button(CLEAR, "root", "解除"));
-    }
+    let (known, removed): (Vec<_>, Vec<_>) =
+        assigned.into_iter().partition(|id| cast.find(id).is_some());
+    nodes.extend(removed.iter().map(|id| name_of(id, cast)));
+    let speakers = UiKind::ToggleGroup(ToggleGroup {
+        slot: SPEAKER.into(),
+        label: "話者".into(),
+        values: known,
+        options: cast.speakers.iter().map(Choice::from).collect(),
+        is_multiple: false,
+    });
+    nodes.push(node(SPEAKER, Some("root"), speakers));
     nodes
 }
 
@@ -288,6 +309,10 @@ mod tests {
                 UiKind::Text(text) => names.push(text),
                 UiKind::TextField(field) => names.push(field.value),
                 UiKind::Button(button) => actions.push(button.action),
+                UiKind::ToggleGroup(group) => {
+                    names.extend(group.values);
+                    actions.extend(group.options.into_iter().map(|choice| choice.label));
+                }
                 _ => {}
             }
         }
@@ -295,20 +320,31 @@ mod tests {
     }
 
     #[test]
-    fn the_assigned_speaker_is_named_and_can_be_cleared() {
-        let (names, actions) = shown(line(RowKind::Line, Some(r#"{"speaker":"a"}"#)), None);
+    fn the_assigned_speaker_is_chosen_among_all() {
+        let (chosen, speakers) = shown(line(RowKind::Line, Some(r#"{"speaker":"a"}"#)), None);
+        assert_eq!(chosen, ["a"]);
+        assert_eq!(speakers, DEFAULTS.map(|(_, name)| name));
+        let (names, _) = shown(line(RowKind::Line, Some(r#"{"speaker":"gone"}"#)), None);
+        assert_eq!(names, ["gone"]);
+    }
+
+    #[test]
+    fn a_line_shows_only_the_name_of_its_speaker() {
+        let row = |value| View {
+            surface: Surface::LineRow,
+            ..line(RowKind::Line, value)
+        };
+        let (names, actions) = shown(row(Some(r#"{"speaker":"a"}"#)), None);
         assert_eq!(names, ["話者 A"]);
-        assert_eq!(
-            actions,
-            ["assign:narrator", "assign:b", "assign:c", "clear"]
-        );
+        assert!(actions.is_empty());
+        assert!(shown(row(None), None).0.is_empty());
     }
 
     #[test]
     fn a_broken_ext_counts_as_no_speaker_and_the_usual_cast() {
         for ext in ["", "null", "[]", r#"{"speaker":1}"#, "{"] {
             let (names, actions) = shown(line(RowKind::Line, Some(ext)), Some(ext));
-            assert_eq!(names, ["話者なし"], "{ext}");
+            assert!(names.is_empty(), "{ext}");
             assert_eq!(actions.len(), DEFAULTS.len(), "{ext}");
         }
     }
@@ -320,12 +356,22 @@ mod tests {
     }
 
     #[test]
-    fn an_action_writes_or_removes_the_speaker() {
-        let press = |action| press(line(RowKind::Line, None), action, None);
-        assert_eq!(press("assign:b").unwrap().unwrap(), r#"{"speaker":"b"}"#);
-        assert_eq!(press(CLEAR).unwrap(), None);
-        assert!(press("assign:missing").is_err());
-        assert!(press("").is_err());
+    fn a_choice_writes_or_removes_the_speaker() {
+        let choose = |slot: &str, value| {
+            let event = Event::SlotChanged(SlotChange {
+                view: line(RowKind::Line, None),
+                slot: slot.into(),
+                value,
+            });
+            written(PlainSpeaker::update(event, context(None))?)
+        };
+        let texts = |ids: &[&str]| SlotValue::Texts(ids.iter().map(|&id| id.into()).collect());
+        let chosen = choose(SPEAKER, texts(&["b"])).unwrap();
+        assert_eq!(chosen.unwrap(), r#"{"speaker":"b"}"#);
+        assert_eq!(choose(SPEAKER, SlotValue::Unset).unwrap(), None);
+        assert!(choose(SPEAKER, texts(&["missing"])).is_err());
+        assert!(choose("", SlotValue::Unset).is_err());
+        assert!(press(script(), "", None).is_err());
     }
 
     #[test]
@@ -349,8 +395,8 @@ mod tests {
             line(RowKind::Line, Some(r#"{"speaker":"s0"}"#)),
             cast.as_deref(),
         );
-        assert_eq!(names, ["ずんだ"]);
-        assert_eq!(actions, ["assign:a", "assign:b", "assign:c", "clear"]);
+        assert_eq!(names, ["s0"]);
+        assert_eq!(actions, ["話者 A", "話者 B", "話者 C", "ずんだ"]);
     }
 
     #[test]

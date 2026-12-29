@@ -4,28 +4,38 @@ use std::collections::BTreeSet;
 
 use common::*;
 use viiiv_core::{Body, ClientMessage, Connection, Host, HostMessage, Request};
-use viiiv_plugin_host::{Error, Event, Plugin, Tier, UiKind};
+use viiiv_plugin_host::{Error, Event, Plugin, SlotValue, Tier, UiKind};
 
-fn shown(host: &Host, plugin: &Plugin) -> (String, Vec<String>) {
+const SPEAKER: &str = "speaker";
+
+/// The name of a speaker who was removed, what is chosen and what there is to choose from.
+fn shown(host: &Host, plugin: &Plugin) -> (String, Vec<String>, Vec<String>) {
     let tree = plugin.render(host.script(), FIRST).unwrap().recv().unwrap();
     let mut name = String::new();
-    let mut actions = Vec::new();
+    let (mut chosen, mut speakers) = (Vec::new(), Vec::new());
     for node in tree.unwrap().nodes() {
         match &node.kind {
             UiKind::Text { text } => name.clone_from(text),
-            UiKind::Button { action, .. } => actions.push(action.clone()),
+            UiKind::ToggleGroup(group) => {
+                chosen.clone_from(&group.values);
+                speakers.extend(group.options.iter().map(|choice| choice.value.clone()));
+            }
             _ => {}
         }
     }
-    (name, actions)
+    (name, chosen, speakers)
 }
 
-fn press(host: &mut Host, plugin: &Plugin, connection: &Connection, seq: u64, action: &str) {
-    let event = Event::Action {
+fn choose(value: SlotValue) -> Event {
+    Event::SlotChanged {
         view: FIRST.into(),
-        action: action.into(),
-    };
-    let answer = plugin.update(host.script(), event).unwrap();
+        slot: SPEAKER.into(),
+        value,
+    }
+}
+
+fn send(host: &mut Host, plugin: &Plugin, connection: &Connection, seq: u64, value: SlotValue) {
+    let answer = plugin.update(host.script(), choose(value)).unwrap();
     let edits = answer.recv().unwrap().unwrap().edits;
     let request = Request {
         seq,
@@ -44,19 +54,18 @@ fn choosing_a_speaker_reaches_the_script() {
     let plugin = f.load(&f.shipped("plain_speaker"), Tier::BuiltIn);
     let mut host = Host::new(f.script);
     let connection = host.connect(author(), BTreeSet::from([ns("speaker")]));
-    let (name, actions) = shown(&host, &plugin);
-    assert_eq!(name, "話者なし");
-    assert_eq!(actions.len(), 4);
+    let (_, chosen, speakers) = shown(&host, &plugin);
+    assert!(chosen.is_empty());
+    assert_eq!(speakers.len(), 4);
 
-    press(&mut host, &plugin, &connection, 1, &actions[0]);
+    let first = SlotValue::Texts(vec![speakers[0].clone()]);
+    send(&mut host, &plugin, &connection, 1, first);
     let ext = host.script().ext(FIRST, &ns("speaker")).unwrap().unwrap();
     assert_eq!(ext.value.as_json(), r#"{"speaker":"narrator"}"#);
     assert!(!ext.auto);
-    let (name, actions) = shown(&host, &plugin);
-    assert_eq!(name, "ナレーション");
-    assert_eq!(actions.last().unwrap(), "clear");
+    assert_eq!(shown(&host, &plugin).1, ["narrator"]);
 
-    press(&mut host, &plugin, &connection, 2, "clear");
+    send(&mut host, &plugin, &connection, 2, SlotValue::Unset);
     assert_eq!(host.script().ext(FIRST, &ns("speaker")).unwrap(), None);
 }
 
@@ -65,11 +74,8 @@ fn an_unknown_speaker_is_shown_and_kept() {
     let mut f = Fixture::new();
     f.set_ext("speaker", r#"{"speaker":"guest"}"#);
     let plugin = f.load(&f.shipped("plain_speaker"), Tier::BuiltIn);
-    let event = Event::Action {
-        view: FIRST.into(),
-        action: "assign:missing".into(),
-    };
-    let answer = plugin.update(&f.script, event).unwrap();
+    let missing = choose(SlotValue::Texts(vec!["missing".into()]));
+    let answer = plugin.update(&f.script, missing).unwrap();
     assert!(matches!(answer.recv().unwrap(), Err(Error::Refused(_))));
     let host = Host::new(f.script);
     assert_eq!(shown(&host, &plugin).0, "guest");

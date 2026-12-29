@@ -597,10 +597,10 @@ fn clients_of_one_script_share_it_and_other_scripts_stay_apart() {
     assert_eq!(desk.open_scripts().len(), 3);
 
     let plain: PluginId = "viiiv.plain-speaker".to_owned().try_into().unwrap();
-    let action = "assign:ナレーター".to_owned();
-    let event = Event::Action {
+    let event = Event::SlotChanged {
         view: row.into(),
-        action,
+        slot: "speaker".to_owned(),
+        value: SlotValue::Texts(vec!["ナレーター".to_owned()]),
     };
     let _ = second.send(
         &author(),
