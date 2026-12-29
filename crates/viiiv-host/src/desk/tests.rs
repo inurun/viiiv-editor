@@ -8,13 +8,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::{Value, json};
 use viiiv_core::{ClientId, Kind, RowId, Ver};
-use viiiv_plugin_host::{Capability, Event, Origin, SlotValue, View};
+use viiiv_plugin_host::{Capability, Event, Origin, SlotValue, Surface, View};
 
 use super::*;
 use crate::people::{Place, Role};
 use crate::permit::Permit;
 use crate::projects::default_script;
 use crate::session::Session;
+
+mod built_in;
 
 const WAIT: Duration = Duration::from_secs(20);
 const WAV_HEAD_BYTES: usize = 44;

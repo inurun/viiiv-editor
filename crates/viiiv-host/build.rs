@@ -6,7 +6,14 @@ use std::{env, fs};
 use wit_component::ComponentEncoder;
 
 const ROOT: &str = "../..";
-const PLUGINS: [&str; 2] = ["plain-speaker", "voicevox"];
+const PLUGINS: [&str; 6] = [
+    "audio-export",
+    "plain-speaker",
+    "subtitle",
+    "templates",
+    "timeline",
+    "voicevox",
+];
 const SOURCES: [&str; 5] = [
     "Cargo.lock",
     "Cargo.toml",

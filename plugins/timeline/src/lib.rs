@@ -1,0 +1,221 @@
+mod clock;
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use viiiv_plugin::{
+    Action, Context, Direction, Event, Guest, Manifest, Request, Row, RowKind, Script, Slider,
+    SlotChange, SlotValue, Subject, Surface, TextField, Tier, Time, TimeWrite, UiKind, UiNode,
+    View, button, node,
+};
+
+const POSITION: &str = "position";
+const START: &str = "start:";
+const END: &str = "end:";
+const START_HERE: &str = "start-here:";
+const END_HERE: &str = "end-here:";
+
+const MIN_LENGTH_MS: u32 = 60_000;
+/// Room to move the position on from the last line.
+const MARGIN_MS: u32 = 10_000;
+const MAX_LABEL_CHARS: usize = 24;
+const MAX_POSITIONS: usize = 100;
+
+/// Where the person has stopped in each script.
+#[derive(Default, Serialize, Deserialize)]
+struct Data {
+    positions: BTreeMap<String, u32>,
+}
+
+impl Data {
+    fn of(context: &Context) -> Self {
+        let data = context.data.as_deref();
+        data.and_then(|data| serde_json::from_str(data).ok())
+            .unwrap_or_default()
+    }
+
+    fn position(&self, script: &Script) -> u32 {
+        self.positions.get(&script.name).copied().unwrap_or(0)
+    }
+}
+
+struct Timeline;
+
+impl Guest for Timeline {
+    fn describe() -> Manifest {
+        Manifest {
+            id: "viiiv.timeline".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            tier: Tier::BuiltIn,
+            namespace: "timeline".into(),
+            surfaces: vec![Surface::BottomPanel],
+            capabilities: Vec::new(),
+        }
+    }
+
+    fn render(view: View, context: Context) -> Vec<UiNode> {
+        let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Column))];
+        let Subject::Script(script) = view.subject else {
+            return nodes;
+        };
+        let position = Data::of(&context).position(&script);
+        nodes.extend(show_position(&script, position));
+        for row in &script.rows {
+            nodes.extend(show(row, position));
+        }
+        let shown = script.rows.len();
+        if (shown as u64) < u64::from(script.total) {
+            let note = format!("全 {} 行のうち、選んだ行の前後 {shown} 行", script.total);
+            nodes.push(node("rest", Some("root"), UiKind::Text(note)));
+        }
+        nodes
+    }
+
+    fn update(event: Event, context: Context) -> Result<Vec<Request>, String> {
+        match event {
+            Event::Action(Action { view, action }) => {
+                let script = script(view)?;
+                let position = Some(Data::of(&context).position(&script));
+                if let Some(row) = find(&script, &action, START_HERE) {
+                    return set(row, position, row.time.end_ms);
+                }
+                if let Some(row) = find(&script, &action, END_HERE) {
+                    return set(row, row.time.start_ms, position);
+                }
+                Err(format!("不明な操作です：{action}"))
+            }
+            Event::SlotChanged(SlotChange { view, slot, value }) => {
+                let script = script(view)?;
+                if slot == POSITION {
+                    return seek(&script, &value, Data::of(&context));
+                }
+                let time = || match &value {
+                    SlotValue::Unset => Ok(None),
+                    SlotValue::Text(text) if text.trim().is_empty() => Ok(None),
+                    SlotValue::Text(text) => clock::parse(text)
+                        .map(Some)
+                        .ok_or("時刻は 1:23.456 の形で入力してください"),
+                    _ => Err("時刻は 1:23.456 の形で入力してください"),
+                };
+                if let Some(row) = find(&script, &slot, START) {
+                    return set(row, time()?, row.time.end_ms);
+                }
+                if let Some(row) = find(&script, &slot, END) {
+                    return set(row, row.time.start_ms, time()?);
+                }
+                Err(format!("不明な入力です：{slot}"))
+            }
+            Event::Rows(_) | Event::JobFinished(_) | Event::Export(_) => Ok(Vec::new()),
+        }
+    }
+}
+
+fn script(view: View) -> Result<Script, String> {
+    match view.subject {
+        Subject::Script(script) => Ok(script),
+        Subject::Row(_) | Subject::None => Err("台本を開いてください".into()),
+    }
+}
+
+/// The line that a name such as `start:12` is about.
+fn find<'a>(script: &'a Script, name: &str, prefix: &str) -> Option<&'a Row> {
+    let id: u64 = name.strip_prefix(prefix)?.parse().ok()?;
+    let mut rows = script.rows.iter();
+    rows.find(|row| row.id == id && row.kind == RowKind::Line)
+}
+
+fn set(row: &Row, start_ms: Option<u32>, end_ms: Option<u32>) -> Result<Vec<Request>, String> {
+    if let (Some(start), Some(end)) = (start_ms, end_ms)
+        && end < start
+    {
+        let (start, end) = (clock::format(start), clock::format(end));
+        return Err(format!(
+            "終わり（{end}）が始まり（{start}）より前になります"
+        ));
+    }
+    Ok(vec![Request::WriteTime(TimeWrite {
+        row: row.id,
+        time: Time { start_ms, end_ms },
+    })])
+}
+
+fn seek(script: &Script, value: &SlotValue, mut data: Data) -> Result<Vec<Request>, String> {
+    data.positions.remove(&script.name);
+    if let SlotValue::Number(position) = value {
+        if data.positions.len() >= MAX_POSITIONS {
+            data.positions.clear();
+        }
+        // Rounds NaN and what is out of range to the nearest valid position.
+        let position = position.round() as u32;
+        data.positions.insert(script.name.clone(), position);
+    } else if !matches!(value, SlotValue::Unset) {
+        return Err("再生位置が正しくありません".into());
+    }
+    let data = serde_json::to_string(&data).map_err(|error| error.to_string())?;
+    Ok(vec![Request::WriteData(Some(data))])
+}
+
+fn show_position(script: &Script, position: u32) -> [UiNode; 3] {
+    let times = script.rows.iter().map(|row| row.time);
+    let ends = times.filter_map(|time| time.end_ms.or(time.start_ms));
+    let last = ends.max().unwrap_or(0).max(position);
+    let max = last.saturating_add(MARGIN_MS).max(MIN_LENGTH_MS);
+    let label = format!("再生位置 {}", clock::format(position));
+    let slider = UiKind::Slider(Slider {
+        slot: POSITION.into(),
+        value: position.into(),
+        fallback: 0.0,
+        min: 0.0,
+        max: max.into(),
+    });
+    [
+        node("time", Some("root"), UiKind::Stack(Direction::Row)),
+        node("label", Some("time"), UiKind::Text(label)),
+        node(POSITION, Some("time"), slider),
+    ]
+}
+
+fn show(row: &Row, position: u32) -> Vec<UiNode> {
+    let Row { id, time, .. } = row;
+    let line = format!("row:{id}");
+    let mut label: String = row.text.chars().take(MAX_LABEL_CHARS).collect();
+    if row.kind == RowKind::Section {
+        return vec![node(
+            &line,
+            Some("root"),
+            UiKind::Text(format!("■ {label}")),
+        )];
+    }
+    if label.len() < row.text.len() {
+        label.push('…');
+    }
+    let is_heard = time.start_ms.is_some_and(|start| start <= position)
+        && time.end_ms.is_some_and(|end| position < end);
+    if is_heard {
+        label.insert_str(0, "▶ ");
+    }
+    let field = |prefix: &str, label: &str, time: Option<u32>| {
+        let slot = format!("{prefix}{id}");
+        let field = UiKind::TextField(TextField {
+            slot: slot.clone(),
+            label: label.into(),
+            value: time.map(clock::format).unwrap_or_default(),
+            placeholder: "0:00.000".into(),
+            is_multiline: false,
+        });
+        node(&slot, Some(&line), field)
+    };
+    vec![
+        node(&line, Some("root"), UiKind::Stack(Direction::Row)),
+        node(&format!("text:{id}"), Some(&line), UiKind::Text(label)),
+        field(START, "始まり", time.start_ms),
+        field(END, "終わり", time.end_ms),
+        button(&format!("{START_HERE}{id}"), &line, "ここから"),
+        button(&format!("{END_HERE}{id}"), &line, "ここまで"),
+    ]
+}
+
+viiiv_plugin::export!(Timeline);
+
+#[cfg(test)]
+mod tests;

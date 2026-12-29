@@ -1230,6 +1230,37 @@ fn an_owner_that_becomes_a_guest_loses_the_store_and_cannot_manage() {
 }
 
 #[test]
+fn a_guest_uses_no_surface_that_shows_more_than_the_script() {
+    let mut host = Host::start(1);
+    let settings = json!({ "surface": "settings-page", "row": null });
+    let mut ask = |grant: &Grant| {
+        let phone = host.pair(grant);
+        let rows = host.show(&phone, None);
+        let mut show = show(&ScriptKey::default(), None);
+        show["view"] = settings.clone();
+        host.tell(&phone, &show);
+        let action = json!({
+            "type": "act", "plugin": "viiiv.templates", "view": settings, "action": "x",
+        });
+        host.tell(&phone, &request(&rows, 1, &action));
+        let mut panels = 0;
+        loop {
+            let (message, _) = host.hear(&phone);
+            match message["type"].as_str().unwrap() {
+                "panel" => panels += 1,
+                "reply" => return (panels, message["error"].as_str().unwrap().to_owned()),
+                _ => {}
+            }
+        }
+    };
+    let (panels, refused) = ask(&guest(Scope::AllProjects));
+    assert_eq!(panels, 0);
+    let (panels, unknown) = ask(&Grant::everything());
+    assert_eq!(panels, 1);
+    assert_ne!(refused, unknown, "the plugin itself refused only the owner");
+}
+
+#[test]
 fn an_owner_gets_into_the_projects_that_it_makes_and_sees_no_path() {
     let mut host = Host::start(1);
     let outside = tempfile::tempdir().unwrap();

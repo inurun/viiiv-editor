@@ -137,6 +137,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "audio-export"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "viiiv-plugin",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3836,6 +3845,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "subtitle"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "viiiv-plugin",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4266,6 +4284,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "templates"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "viiiv-plugin",
+]
+
+[[package]]
 name = "tendril"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4360,6 +4387,15 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "timeline"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "viiiv-plugin",
 ]
 
 [[package]]

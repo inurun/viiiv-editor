@@ -165,6 +165,37 @@ describe("one Host", { concurrency: false }, () => {
     }
   });
 
+  test("a phone sets a time on the timeline and imports lines", () =>
+    withHost(3, async (_host, start) => {
+      const phone = await start();
+      const { rows, slots, look, act, panel, surface } = phone.workspace();
+      const set = async (view: SurfaceView, plugin: string, slot: string, value: string) => {
+        const key = pluginSlot(view, plugin, slot);
+        slots.input(key, value);
+        await slots.commit(key);
+        return slots.get(key);
+      };
+      look("bottom-panel");
+      await until(() => panel.get()?.view.surface === "bottom-panel");
+      assert.equal(panel.get()?.row, null);
+      const timeline: SurfaceView = { surface: "bottom-panel", row: null };
+      assert.equal(await set(timeline, "viiiv.timeline", "end:2", "0:01.5"), undefined);
+      assert.deepEqual(rows.get(2)?.time, { endMs: 1_500 });
+      const late = await set(timeline, "viiiv.timeline", "start:2", "0:02");
+      assert.equal(late?.state, "rejected");
+
+      look("export-target");
+      const target: SurfaceView = { surface: "export-target", row: null };
+      const srt = "1\n00:00:03,000 --> 00:00:04,000\n取り込んだ行\n";
+      assert.equal(await set(target, "viiiv.subtitle", "paste", srt), undefined);
+      act(target, "viiiv.subtitle", "import");
+      await until(() => rows.view().total === 4);
+      const last = rows.get(rows.view().ids[3]!);
+      assert.equal(last?.text, "取り込んだ行");
+      assert.deepEqual(last?.time, { startMs: 3_000, endMs: 4_000 });
+      assert.equal(surface.get(), "export-target");
+    }));
+
   test("a phone installs, approves, updates and removes a plugin", async () => {
     const id = "com.example.hostile";
     const catalog = await startCatalog();

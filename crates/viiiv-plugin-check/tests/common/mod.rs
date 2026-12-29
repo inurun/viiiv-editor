@@ -17,7 +17,16 @@ use viiiv_plugin_host::{Capability, Folders, Grant, Installed, Limits, Plugin, R
 
 pub const FIRST: RowId = RowId(1);
 
-const PACKAGES: [&str; 4] = ["hostile-plugin", "my-plugin", "plain-speaker", "voicevox"];
+const PACKAGES: [&str; 8] = [
+    "audio-export",
+    "hostile-plugin",
+    "my-plugin",
+    "plain-speaker",
+    "subtitle",
+    "templates",
+    "timeline",
+    "voicevox",
+];
 
 fn module(name: &str) -> Vec<u8> {
     static TARGET: OnceLock<PathBuf> = OnceLock::new();

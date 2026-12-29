@@ -8,7 +8,11 @@ use viiiv_plugin_host::Tier;
 fn shipped_plugins_conform() {
     let f = Fixture::new();
     for (wasm, tier) in [
+        (f.shipped("audio_export"), Tier::BuiltIn),
         (f.shipped("plain_speaker"), Tier::BuiltIn),
+        (f.shipped("subtitle"), Tier::BuiltIn),
+        (f.shipped("templates"), Tier::BuiltIn),
+        (f.shipped("timeline"), Tier::BuiltIn),
         (f.shipped("voicevox"), Tier::Official),
         (f.shipped("my_plugin"), Tier::ThirdParty),
         (f.hostile("none"), Tier::ThirdParty),

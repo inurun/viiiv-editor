@@ -123,6 +123,30 @@ impl Shelf {
                 "行に話者の名前を付ける",
             ),
             (
+                embedded!("timeline"),
+                Tier::BuiltIn,
+                "タイムライン",
+                "行の始まりと終わりの時刻を付ける",
+            ),
+            (
+                embedded!("templates"),
+                Tier::BuiltIn,
+                "テンプレート",
+                "台本の設定を保存して、ほかの台本に使う",
+            ),
+            (
+                embedded!("audio-export"),
+                Tier::BuiltIn,
+                "音声の書き出し",
+                "行の音声をつなげて 1 つの WAV にする",
+            ),
+            (
+                embedded!("subtitle"),
+                Tier::BuiltIn,
+                "字幕",
+                "SRT / VTT の字幕を書き出す・取り込む",
+            ),
+            (
                 embedded!("voicevox"),
                 Tier::Official,
                 "VOICEVOX",
