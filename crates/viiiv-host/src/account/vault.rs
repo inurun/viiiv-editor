@@ -16,7 +16,7 @@ const MARGIN: Duration = Duration::from_mins(1);
 pub struct Token(String);
 
 impl Token {
-    /// Only for the header of a request.
+    /// Only for the header or the body of a request.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -38,79 +38,74 @@ pub(crate) struct User {
     pub(crate) plan: Plan,
 }
 
-/// What the cloud answers to a sign-in and to a refresh.
+/// What the sign-in server knows this app as. A refresh token works only for the one that it was made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Client {
+    #[serde(rename = "viiiv-desktop")]
+    Desktop,
+    #[serde(rename = "viiiv-mobile")]
+    Mobile,
+}
+
+impl Client {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Desktop => "viiiv-desktop",
+            Self::Mobile => "viiiv-mobile",
+        }
+    }
+}
+
+/// What the sign-in server answers to a sign-in and to a refresh.
 #[derive(Deserialize)]
 pub(crate) struct Issued {
     access_token: Token,
     expires_in: u64,
-    pub(crate) refresh_token: Token,
-    refresh_expires_in: u64,
+    refresh_token: Token,
     user: User,
 }
 
+impl Issued {
+    pub(crate) fn split(self, client: Client) -> (Session, Pass) {
+        let session = Session {
+            client,
+            user: self.user,
+            refresh_token: self.refresh_token,
+        };
+        let pass = Pass {
+            token: self.access_token,
+            expires_at: now().saturating_add(self.expires_in),
+            is_refused_for_plan: false,
+        };
+        (session, pass)
+    }
+}
+
+/// All that is saved.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Session {
+    pub(crate) client: Client,
     pub(crate) user: User,
-    pub(crate) access_token: Token,
-    access_expires_at: u64,
     pub(crate) refresh_token: Token,
-    refresh_expires_at: u64,
 }
 
-/// What the cloud answers to a request for a token of the relay.
-#[derive(Deserialize)]
-pub(crate) struct IssuedPass {
-    relay_token: Token,
-    expires_in: u64,
-}
-
-/// Lets the Host of one user into the official relay, and does nothing else. It is never saved.
-pub(crate) struct RelayPass {
-    user: String,
+/// Lets the person into one server for a while. It is never saved.
+pub(crate) struct Pass {
     pub(crate) token: Token,
     expires_at: u64,
+    /// The API wants a subscription, although the token was just renewed.
+    pub(crate) is_refused_for_plan: bool,
 }
 
-impl RelayPass {
-    pub(crate) fn new(user: String, issued: IssuedPass) -> Self {
-        Self {
-            user,
-            token: issued.relay_token,
-            expires_at: now().saturating_add(issued.expires_in),
-        }
+impl Pass {
+    pub(crate) fn is_fresh(&self) -> bool {
+        self.expires_at > now().saturating_add(MARGIN.as_secs())
     }
-
-    pub(crate) fn is_fresh_for(&self, user: &str) -> bool {
-        self.user == user && is_fresh(self.expires_at)
-    }
-}
-
-fn is_fresh(expires_at: u64) -> bool {
-    expires_at > now().saturating_add(MARGIN.as_secs())
 }
 
 fn now() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     now.unwrap_or_default().as_secs()
-}
-
-impl Session {
-    pub(crate) fn is_fresh(&self) -> bool {
-        is_fresh(self.access_expires_at)
-    }
-}
-
-impl From<Issued> for Session {
-    fn from(issued: Issued) -> Self {
-        let now = now();
-        Self {
-            user: issued.user,
-            access_token: issued.access_token,
-            access_expires_at: now.saturating_add(issued.expires_in),
-            refresh_token: issued.refresh_token,
-            refresh_expires_at: now.saturating_add(issued.refresh_expires_in),
-        }
-    }
 }
 
 /// The session on this PC. The file must be out of reach of plugins and projects.
@@ -129,7 +124,7 @@ impl Vault {
         Self { path }
     }
 
-    /// Waits for another viiiv on this PC, since using a refresh token twice ends the session.
+    /// Waits for another viiiv on this PC, since using a refresh token twice ends every session of the person.
     pub(crate) fn unlock(&self) -> io::Result<Unlocked<'_>> {
         if let Some(folder) = self.path.parent() {
             fs::create_dir_all(folder)?;

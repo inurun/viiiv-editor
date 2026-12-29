@@ -50,9 +50,18 @@ pnpm --filter @viiiv/relay dev
 
 `pnpm --filter @viiiv/relay run deploy --mode official` ignores them and deploys the official Relay, whose values are in [`cloudflare.config.ts`](relay/cloudflare.config.ts). A deployed Relay turns away an IP address (a /48 network of IPv6) that connects more than about 120 times in a minute.
 
-A Host gets a token for the Relay from `POST /v1/auth/relay-token` of the cloud. It offers the token as the WebSocket subprotocol `viiiv.jwt.<token>` next to `viiiv.relay.v1`, and only to the official Relay. The address of another Relay is set in the desktop client and needs no account.
+A Host gets a token for the Relay from the sign-in server, with `resource=https://relay.viiiv.inurun.work` ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)). It offers the token as the WebSocket subprotocol `viiiv.jwt.<token>` next to `viiiv.relay.v1`, and only to the official Relay. The address of another Relay is set in the desktop client and needs no account.
 
-Debug builds of the desktop client read `VIIIV_API_URL` and `VIIIV_RELAY_URL` to try another cloud and official Relay.
+## Account
+
+People sign in at `https://auth.viiiv.inurun.work` in the browser of the system, with OAuth 2.1 and PKCE. The Host holds the verifier and the tokens. The browser goes back to one of these:
+
+| Client | `client_id` | Redirect URI |
+| --- | --- | --- |
+| Desktop | `viiiv-desktop` | `http://127.0.0.1:<port>/callback`, where the Host listens |
+| Mobile | `viiiv-mobile` | `work.inurun.viiiv:/oauth/callback`, which the app hands to the Host. Expo Go on Android does not get it, so use a development build or paste the URL |
+
+Debug builds of the desktop client read `VIIIV_AUTH_URL`, `VIIIV_API_URL` and `VIIIV_RELAY_URL` to try other servers than the official ones. Set `EXPO_PUBLIC_VIIIV_AUTH_URL` to the same sign-in server for `expo start`, since the mobile client opens no other one.
 
 ## Releases
 

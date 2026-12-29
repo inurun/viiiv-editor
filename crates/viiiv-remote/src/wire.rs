@@ -98,14 +98,14 @@ pub(crate) enum Manage {
     UpdateApp {
         version: String,
     },
-    StartEmail {
-        email: String,
-    },
-    VerifyEmail {
-        code: String,
-    },
     /// The browser opens on the PC of the Host.
-    StartGoogle,
+    StartSignIn,
+    /// The browser opens on the device, which gets the page with `ToDevice::Managed`.
+    StartSignInOnDevice,
+    /// `url` is where the browser went back to.
+    FinishSignIn {
+        url: String,
+    },
     CancelSignIn,
     RefreshAccount,
     SignOut,
@@ -258,6 +258,9 @@ pub(crate) enum ToDevice<'a> {
     Managed {
         id: u32,
         error: Option<String>,
+        /// What the device has to open now.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
     },
 }
 

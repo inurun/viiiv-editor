@@ -45,3 +45,15 @@ export class File {
     files.delete(this.uri);
   }
 }
+
+type AuthResult = { type: "success"; url: string } | { type: "cancel" };
+// What the person does in the browser of this device.
+export const browser = {
+  opened: [] as string[],
+  answer: { type: "cancel" } as AuthResult,
+};
+export const openBrowserAsync = async (url: string) => void browser.opened.push(url);
+export async function openAuthSessionAsync(url: string) {
+  browser.opened.push(url);
+  return browser.answer;
+}

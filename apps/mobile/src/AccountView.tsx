@@ -1,19 +1,13 @@
-import {
-  describeProblem,
-  PLANS,
-  SIGN_OUT_NOTE,
-  useValue,
-  type AccountManager,
-  type SignIn,
-} from "@viiiv/client";
+import { describeProblem, PLANS, RETURN_NOTE, SIGN_OUT_NOTE, useValue } from "@viiiv/client";
 import type { RemoteHost } from "@viiiv/remote";
 import { useState } from "react";
-import { Button, ScrollView, StyleSheet, Text, TextInput, type TextInputProps } from "react-native";
+import { Button, ScrollView, StyleSheet, Text, TextInput } from "react-native";
 
 import { confirm, Failure, useAction } from "./action";
 import { Sheet } from "./Sheet";
+import { openAccountPage, signIn } from "./signIn";
 
-type AccountAccess = Pick<RemoteHost, "account" | "accountManager">;
+type AccountAccess = Pick<RemoteHost, "state" | "account" | "accountManager">;
 
 type Action = ReturnType<typeof useAction>;
 
@@ -37,7 +31,7 @@ function AccountView({ host, isOnline }: Props) {
   const action = useAction();
   if (!account) return null;
   const { accountManager: manager } = host;
-  const { signIn, problem } = account;
+  const { isSigningIn, problem } = account;
   const shown = action.error || (action.isPending ? null : problem);
   return (
     <ScrollView
@@ -56,104 +50,61 @@ function AccountView({ host, isOnline }: Props) {
             title="プランを更新"
           />
           <Button
+            disabled={action.isPending}
+            onPress={() => action.run(openAccountPage)}
+            title="アカウントの画面をブラウザで開く"
+          />
+          <Button
             disabled={action.isPending || !isOnline}
             onPress={() => confirm("ログアウト", SIGN_OUT_NOTE, () => action.run(manager.signOut))}
             title="ログアウト"
           />
         </>
-      ) : signIn ? (
-        <Waiting action={action} isOnline={isOnline} manager={manager} signIn={signIn} />
+      ) : isSigningIn ? (
+        <Waiting action={action} host={host} isOnline={isOnline} />
       ) : (
-        <Start action={action} isOnline={isOnline} manager={manager} />
+        <Button
+          disabled={action.isPending || !isOnline}
+          onPress={() => action.run(() => signIn(host))}
+          title="ブラウザでログイン"
+        />
       )}
       {shown !== null && <Failure error={describeProblem(shown)} />}
     </ScrollView>
   );
 }
 
-type FormProps = { action: Action; isOnline: boolean; manager: AccountManager };
-
-function Start({ action, isOnline, manager }: FormProps) {
+function Waiting({ action, host, isOnline }: Props & { action: Action }) {
+  const [url, setUrl] = useState("");
+  const { accountManager: manager } = host;
+  const isBlocked = action.isPending || !isOnline;
   return (
     <>
-      <Field
-        action={action}
-        autoComplete="email"
-        isOnline={isOnline}
-        keyboardType="email-address"
-        label="メールアドレス"
-        send={manager.startEmail}
-        submit="コードを送る"
+      <Text>ブラウザでログインを続けてください。</Text>
+      <Button
+        disabled={isBlocked}
+        onPress={() => action.run(() => signIn(host))}
+        title="もう一度ブラウザを開く"
+      />
+      <Text>{RETURN_NOTE}</Text>
+      <TextInput
+        accessibilityLabel="ログイン用の URL"
+        autoCapitalize="none"
+        autoCorrect={false}
+        onChangeText={setUrl}
+        placeholder="ログイン用の URL"
+        style={styles.input}
+        value={url}
       />
       <Button
-        disabled={action.isPending || !isOnline}
-        onPress={() => action.run(manager.startGoogle)}
-        title="PC のブラウザを開いて Google でログイン"
+        disabled={isBlocked || url.trim() === ""}
+        onPress={() => action.run(() => manager.finishSignIn(url.trim()))}
+        title="ログイン"
       />
-    </>
-  );
-}
-
-function Waiting({ action, isOnline, manager, signIn }: FormProps & { signIn: SignIn }) {
-  return (
-    <>
-      {signIn.type === "google" ? (
-        <Text>PC のブラウザでログインを続けてください。</Text>
-      ) : (
-        <>
-          <Text>{signIn.email} に 6 桁のコードを送りました。10 分以内に入力してください。</Text>
-          <Field
-            action={action}
-            autoComplete="one-time-code"
-            isOnline={isOnline}
-            keyboardType="number-pad"
-            label="コード"
-            send={manager.verifyEmail}
-            submit="ログイン"
-          />
-          <Button
-            disabled={action.isPending || !isOnline}
-            onPress={() => action.run(() => manager.startEmail(signIn.email))}
-            title="もう一度送る"
-          />
-        </>
-      )}
       <Button
         disabled={!isOnline}
         onPress={() => action.run(manager.cancelSignIn)}
         title="やめる"
-      />
-    </>
-  );
-}
-
-type FieldProps = Pick<TextInputProps, "autoComplete" | "keyboardType"> & {
-  action: Action;
-  isOnline: boolean;
-  label: string;
-  submit: string;
-  send: (value: string) => Promise<void>;
-};
-
-function Field({ action, isOnline, label, submit, send, ...input }: FieldProps) {
-  const [value, setValue] = useState("");
-  const isBlocked = action.isPending || !isOnline || value.trim() === "";
-  return (
-    <>
-      <TextInput
-        {...input}
-        accessibilityLabel={label}
-        autoCapitalize="none"
-        autoCorrect={false}
-        onChangeText={setValue}
-        placeholder={label}
-        style={styles.input}
-        value={value}
-      />
-      <Button
-        disabled={isBlocked}
-        onPress={() => action.run(() => send(value.trim()))}
-        title={submit}
       />
     </>
   );

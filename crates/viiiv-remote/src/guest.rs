@@ -980,13 +980,17 @@ impl Keeper {
                 }
                 Errand::Wake => self.is_stale.woke(),
                 Errand::Manage(id, action) => {
-                    let error = if self.is_allowed() {
-                        self.manage(action).err()
+                    let managed = if self.is_allowed() {
+                        self.manage(action)
                     } else {
-                        Some(NOT_ALLOWED.to_owned())
+                        Err(NOT_ALLOWED.to_owned())
                     };
                     self.update();
-                    self.stage.send(&ToDevice::Managed { id, error });
+                    let (page, error) = match managed {
+                        Ok(page) => (page, None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    self.stage.send(&ToDevice::Managed { id, error, page });
                 }
             }
             if self.is_stale.take() != 0 {
@@ -1020,13 +1024,14 @@ impl Keeper {
         }
     }
 
-    fn manage(&self, action: Manage) -> Reported<()> {
+    /// Returns a page that the device has to open.
+    fn manage(&self, action: Manage) -> Reported<Option<String>> {
         let desk = &self.stage.visit.desk;
         let account = &self.stage.visit.account;
-        match action {
-            Manage::StartEmail { email } => account.start_email(&email),
-            Manage::VerifyEmail { code } => account.verify_email(&code),
-            Manage::StartGoogle => account.start_google(),
+        let done = match action {
+            Manage::StartSignInOnDevice => return account.start_sign_in_on_device().map(Some),
+            Manage::StartSignIn => account.start_sign_in(),
+            Manage::FinishSignIn { url } => account.finish_sign_in(&url),
             Manage::CancelSignIn => {
                 account.cancel_sign_in();
                 Ok(())
@@ -1060,6 +1065,7 @@ impl Keeper {
             }),
             Manage::Reload { plugin } => desk.decide(&plugin, |_, _| Ok(())),
             Manage::UpdateApp { version } => desk.update_app(&version),
-        }
+        };
+        done.map(|()| None)
     }
 }

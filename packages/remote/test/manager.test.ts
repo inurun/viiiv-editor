@@ -34,3 +34,16 @@ test("an action ends once, with its own answer or the end of the connection", as
   assert.match(await outcome(manager.refresh()), /接続していません/);
   assert.equal(sent.length, 3);
 });
+
+test("a sign-in on this device starts with a page of the Host", async () => {
+  const { accountManager, receive } = createManager(
+    () => {},
+    () => true,
+  );
+  const page = accountManager.startSignInOnDevice();
+  receive(1, null, "https://auth.example/");
+  assert.equal(await page, "https://auth.example/");
+  const refused = accountManager.startSignInOnDevice();
+  receive(2, "already_signed_in");
+  await assert.rejects(refused, (reason) => reason === "already_signed_in");
+});

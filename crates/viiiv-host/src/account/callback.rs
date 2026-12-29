@@ -17,12 +17,6 @@ const DONE: &str = "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><ti
 const NOT_FOUND: &str = "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>viiiv</title>\
 <p>このページは使えません。viiiv でログインをやり直してください。</p></html>";
 
-/// What the browser brings back.
-pub(crate) enum Returned {
-    Code(String),
-    Denied,
-}
-
 /// Waits on this PC for the browser to come back from the sign-in.
 pub(crate) struct Callback {
     listener: TcpListener,
@@ -41,20 +35,20 @@ impl Callback {
         format!("http://{}:{}{PATH}", Ipv4Addr::LOCALHOST, self.port)
     }
 
-    /// Nothing if the person did not come back in time or `is_wanted` says no.
-    pub(crate) fn wait(
+    /// Hands every page that the browser opens here to `take`, until one is taken or `is_wanted` says no.
+    pub(crate) fn wait<T>(
         &self,
-        state: &str,
-        limit: Duration,
+        take: impl Fn(&Url) -> Option<T>,
         is_wanted: impl Fn() -> bool,
-    ) -> Option<Returned> {
-        let start = Instant::now();
-        while start.elapsed() < limit && is_wanted() {
+    ) -> Option<T> {
+        let origin = Url::parse(&self.redirect_uri()).ok()?;
+        while is_wanted() {
             // Every page on this PC can ask here, so whatever does not know the state changes nothing.
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Ok(Some(returned)) = answer(stream, state) {
-                        return Some(returned);
+                    let take = |target: &str| take(&origin.join(target).ok()?);
+                    if let Ok(Some(taken)) = answer(stream, take) {
+                        return Some(taken);
                     }
                 }
                 Err(_) => sleep(POLL),
@@ -64,11 +58,11 @@ impl Callback {
     }
 }
 
-fn answer(mut stream: TcpStream, state: &str) -> io::Result<Option<Returned>> {
+fn answer<T>(mut stream: TcpStream, take: impl Fn(&str) -> Option<T>) -> io::Result<Option<T>> {
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(READ_LIMIT))?;
-    let returned = target(&mut stream)?.and_then(|target| read(&target, state));
-    let (status, page) = match returned {
+    let taken = target(&mut stream)?.and_then(|target| take(&target));
+    let (status, page) = match taken {
         Some(_) => ("200 OK", DONE),
         None => ("404 Not Found", NOT_FOUND),
     };
@@ -85,7 +79,7 @@ fn answer(mut stream: TcpStream, state: &str) -> io::Result<Option<Returned>> {
     );
     // The sign-in goes on even if the browser does not wait for the page.
     let _ = stream.write_all(response.as_bytes());
-    Ok(returned)
+    Ok(taken)
 }
 
 /// The target of a complete `GET` request.
@@ -111,23 +105,4 @@ fn target(stream: &mut TcpStream) -> io::Result<Option<String>> {
         .strip_prefix("GET ")
         .and_then(|rest| rest.split(' ').next());
     Ok(target.map(str::to_owned))
-}
-
-fn read(target: &str, state: &str) -> Option<Returned> {
-    let url = Url::parse("http://127.0.0.1").ok()?.join(target).ok()?;
-    if url.path() != PATH {
-        return None;
-    }
-    let only = |name: &str| {
-        let mut values = url.query_pairs().filter(|(key, _)| key == name);
-        let value = values.next().map(|(_, value)| value.into_owned());
-        value.filter(|_| values.next().is_none())
-    };
-    if only("state")? != state {
-        return None;
-    }
-    match only("code").filter(|code| !code.is_empty()) {
-        Some(code) => Some(Returned::Code(code)),
-        None => only("error").map(|_| Returned::Denied),
-    }
 }

@@ -2,30 +2,31 @@ import { useMutation } from "@tanstack/react-query";
 import {
   describeProblem,
   PLANS,
+  RETURN_NOTE,
   SIGN_OUT_NOTE,
   useValue,
   type AccountManager,
-  type SignIn,
 } from "@viiiv/client";
 
 import { useHost } from "./host";
+import { openAccountPage } from "./ipc";
 
 const useAction = () => useMutation({ mutationFn: (run: () => Promise<void>) => run() });
 
 type Action = ReturnType<typeof useAction>;
 
-const inputOf = (form: HTMLFormElement, name: string) => String(new FormData(form).get(name));
-
-export function AccountSettings() {
+// `isElsewhere` tells that the Host is on another PC, whose browser opens to sign in.
+export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean }) {
   const host = useHost();
   const account = useValue(host.account);
   const { accountManager } = host;
   const action = useAction();
 
   if (!account) return null;
-  const { signIn, problem } = account;
+  const { isSigningIn, problem } = account;
   // What a person has just done says more than what happened before.
   const shown = action.error ?? (action.isPending ? null : problem);
+  const browser = isElsewhere ? "相手の PC のブラウザ" : "ブラウザ";
 
   return (
     <details>
@@ -42,6 +43,14 @@ export function AccountSettings() {
           </button>
           <button
             disabled={action.isPending}
+            onClick={() => action.mutate(openAccountPage)}
+            title="全端末のログアウトやアカウントの削除は、ブラウザの画面で行います。"
+            type="button"
+          >
+            アカウントの画面を開く
+          </button>
+          <button
+            disabled={action.isPending}
             onClick={() => action.mutate(accountManager.signOut)}
             title={SIGN_OUT_NOTE}
             type="button"
@@ -49,77 +58,51 @@ export function AccountSettings() {
             ログアウト
           </button>
         </>
-      ) : signIn ? (
-        <Waiting accountManager={accountManager} action={action} signIn={signIn} />
+      ) : isSigningIn ? (
+        <Waiting accountManager={accountManager} action={action} browser={browser} />
       ) : (
-        <Start accountManager={accountManager} action={action} />
+        <button
+          disabled={action.isPending}
+          onClick={() => action.mutate(accountManager.startSignIn)}
+          type="button"
+        >
+          {browser}でログイン
+        </button>
       )}
       {shown !== null && <p role="alert">{describeProblem(shown)}</p>}
     </details>
   );
 }
 
-type FormProps = { action: Action; accountManager: AccountManager };
+type WaitingProps = { action: Action; accountManager: AccountManager; browser: string };
 
-function Start({ action, accountManager }: FormProps) {
+function Waiting({ action, accountManager, browser }: WaitingProps) {
   return (
     <>
+      <p>{browser}でログインを続けてください。</p>
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          const email = inputOf(event.currentTarget, "email");
-          action.mutate(() => accountManager.startEmail(email));
+          const url = String(new FormData(event.currentTarget).get("url"));
+          action.mutate(() => accountManager.finishSignIn(url));
         }}
       >
+        <p>{RETURN_NOTE}</p>
         <label>
-          メールアドレス
-          <input autoComplete="email" name="email" required type="email" />
+          ログイン用の URL
+          <input autoComplete="off" name="url" required />
         </label>
         <button disabled={action.isPending} type="submit">
-          コードを送る
+          ログイン
         </button>
       </form>
       <button
         disabled={action.isPending}
-        onClick={() => action.mutate(accountManager.startGoogle)}
+        onClick={() => action.mutate(accountManager.startSignIn)}
         type="button"
       >
-        Google でログイン
+        もう一度ブラウザを開く
       </button>
-    </>
-  );
-}
-
-function Waiting({ signIn, action, accountManager }: FormProps & { signIn: SignIn }) {
-  return (
-    <>
-      {signIn.type === "google" ? (
-        <p>ブラウザでログインを続けてください。</p>
-      ) : (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            const code = inputOf(event.currentTarget, "code");
-            action.mutate(() => accountManager.verifyEmail(code));
-          }}
-        >
-          <p>{signIn.email} に 6 桁のコードを送りました。10 分以内に入力してください。</p>
-          <label>
-            コード
-            <input autoComplete="one-time-code" inputMode="numeric" name="code" required />
-          </label>
-          <button disabled={action.isPending} type="submit">
-            ログイン
-          </button>
-          <button
-            disabled={action.isPending}
-            onClick={() => action.mutate(() => accountManager.startEmail(signIn.email))}
-            type="button"
-          >
-            もう一度送る
-          </button>
-        </form>
-      )}
       <button onClick={() => action.mutate(accountManager.cancelSignIn)} type="button">
         やめる
       </button>

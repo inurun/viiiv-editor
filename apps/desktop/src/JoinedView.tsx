@@ -115,7 +115,7 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
       </header>
       {notice && <p role="alert">{notice}</p>}
       <Desk isOnline={isOnline} session={null} workspace={workspace}>
-        <AccountSettings />
+        <AccountSettings isElsewhere />
         <StoreView />
       </Desk>
     </HostContext>

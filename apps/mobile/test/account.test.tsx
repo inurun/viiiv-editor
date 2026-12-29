@@ -1,31 +1,37 @@
 // @vitest-environment jsdom
 import { createValue, SIGN_OUT_NOTE, type Account } from "@viiiv/client";
+import type { LinkState, RemoteHost } from "@viiiv/remote";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
 import { AccountButton } from "../src/AccountView";
-import { alerts } from "./react-native";
+import { connection } from "../src/connection";
+import { browser } from "./expo";
+import { alerts, links, Platform } from "./react-native";
 
-const SIGNED_OUT: Account = { plan: "none", signIn: null, problem: null };
+const SIGNED_OUT: Account = { plan: "none", isSigningIn: false, problem: null };
+const PAGE = "https://auth.viiiv.inurun.work/api/auth/oauth2/authorize?state=a";
+const BACK = "work.inurun.viiiv:/oauth/callback?code=b&state=a";
 
 const account = createValue<Account | null>(null);
 const done = () => vi.fn<() => Promise<void>>(async () => {});
 const accountManager = {
-  startEmail: done(),
-  verifyEmail: done(),
-  startGoogle: done(),
+  startSignIn: done(),
+  startSignInOnDevice: vi.fn<() => Promise<string>>(async () => PAGE),
+  finishSignIn: vi.fn<(url: string) => Promise<void>>(async () => {}),
   cancelSignIn: done(),
   refresh: done(),
   signOut: done(),
 };
 
+const state = createValue<LinkState>("online");
+const host = { state, account, accountManager };
+
 const container = document.body.appendChild(document.createElement("div"));
 const root = createRoot(container);
 const render = (isOnline: boolean) =>
-  act(async () =>
-    root.render(<AccountButton host={{ account, accountManager }} isOnline={isOnline} />),
-  );
+  act(async () => root.render(<AccountButton host={host} isOnline={isOnline} />));
 const button = (label: string) =>
   [...container.querySelectorAll("button")].find((found) => found.textContent === label)!;
 const press = (label: string) => act(async () => button(label).click());
@@ -52,32 +58,80 @@ test("there is nothing to open until the PC tells about its account", async () =
   expect(container.textContent).toContain("未ログイン");
 });
 
-test("a code from an email signs in the PC, and a wrong one is told in words", async () => {
-  await type("メールアドレス", " person@example.com ");
-  await press("コードを送る");
-  expect(accountManager.startEmail).toHaveBeenCalledWith("person@example.com");
-  await tell({ ...SIGNED_OUT, signIn: { type: "code", email: "person@example.com" } });
-  accountManager.verifyEmail.mockImplementationOnce(() => Promise.reject("invalid_code"));
-  await type("コード", "123456");
-  await press("ログイン");
-  expect(accountManager.verifyEmail).toHaveBeenCalledWith("123456");
-  expect(container.textContent).toContain("コードが違うか、期限が切れています");
+test("the browser of this device signs in the PC", async () => {
+  browser.answer = { type: "success", url: BACK };
+  await press("ブラウザでログイン");
+  expect(browser.opened).toEqual([PAGE]);
+  expect(accountManager.finishSignIn).toHaveBeenCalledExactlyOnceWith(BACK);
+  expect(accountManager.startSignIn).not.toHaveBeenCalled();
 });
 
-test("Google is asked on the PC and can be canceled", async () => {
-  await tell(SIGNED_OUT);
-  await press("PC のブラウザを開いて Google でログイン");
-  expect(accountManager.startGoogle).toHaveBeenCalledTimes(1);
-  await tell({ ...SIGNED_OUT, signIn: { type: "google" } });
+test("a page of another server is not opened", async () => {
+  browser.opened = [];
+  for (const page of [
+    "https://auth.example/api/auth/oauth2/authorize?state=a",
+    "https://auth.viiiv.inurun.work.example/api/auth/oauth2/authorize?state=a",
+    "file:///etc/passwd",
+  ]) {
+    accountManager.startSignInOnDevice.mockResolvedValueOnce(page);
+    // oxlint-disable-next-line no-await-in-loop
+    await press("ブラウザでログイン");
+  }
+  expect(browser.opened).toEqual([]);
+  expect(accountManager.cancelSignIn).toHaveBeenCalledTimes(3);
+  expect(container.textContent).toContain("ログインできませんでした");
+});
+
+test("what comes back waits for the connection and is sent again if it was lost", async () => {
+  accountManager.finishSignIn.mockClear();
+  accountManager.finishSignIn.mockImplementationOnce(async () => {
+    state.set("connecting");
+    throw "lost";
+  });
+  await press("ブラウザでログイン");
+  expect(accountManager.finishSignIn).toHaveBeenCalledTimes(1);
+  await act(async () => state.set("online"));
+  expect(accountManager.finishSignIn).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toContain("lost");
+});
+
+test("on Android it comes back as a link", async () => {
+  accountManager.finishSignIn.mockClear();
+  connection.set(host as unknown as RemoteHost);
+  Platform.OS = "android";
+  await press("ブラウザでログイン");
+  Platform.OS = "ios";
+  expect(browser.opened.at(-1)).toBe(PAGE);
+  expect(accountManager.finishSignIn).not.toHaveBeenCalled();
+  await act(async () => {
+    links.arrive("exp://127.0.0.1:8081");
+    links.arrive("work.inurun.viiiv:/other?code=b");
+    links.arrive(BACK);
+  });
+  expect(accountManager.finishSignIn).toHaveBeenCalledExactlyOnceWith(BACK);
+  connection.set(null);
+});
+
+test("a copied URL finishes the sign-in, and a wrong one is told in words", async () => {
+  accountManager.cancelSignIn.mockClear();
+  accountManager.finishSignIn.mockClear();
+  await tell({ ...SIGNED_OUT, isSigningIn: true });
+  accountManager.finishSignIn.mockImplementationOnce(() => Promise.reject("wrong_return"));
+  await type("ログイン用の URL", ` ${BACK} `);
+  await press("ログイン");
+  expect(accountManager.finishSignIn).toHaveBeenCalledWith(BACK);
+  expect(container.textContent).toContain("この URL ではログインできません");
   await press("やめる");
   expect(accountManager.cancelSignIn).toHaveBeenCalledTimes(1);
 });
 
 test("the plan is shown, and signing out warns first", async () => {
-  await tell({ plan: "pro", email: "person@example.com", signIn: null, problem: null });
+  await tell({ plan: "pro", email: "person@example.com", isSigningIn: false, problem: null });
   expect(container.textContent).toContain("プラン：サブスク");
   await press("プランを更新");
   expect(accountManager.refresh).toHaveBeenCalledTimes(1);
+  await press("アカウントの画面をブラウザで開く");
+  expect(links.opened).toEqual(["https://auth.viiiv.inurun.work/account"]);
   await press("ログアウト");
   expect(accountManager.signOut).not.toHaveBeenCalled();
   const shown = alerts.pop()!;
@@ -91,5 +145,5 @@ test("an ended session and a lost connection are told", async () => {
   await render(false);
   expect(container.textContent).toContain("もう一度ログインしてください");
   expect(container.textContent).toContain("PC に接続していません");
-  expect(button("コードを送る").disabled).toBe(true);
+  expect(button("ブラウザでログイン").disabled).toBe(true);
 });

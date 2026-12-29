@@ -1,81 +1,98 @@
-import { json } from "node:stream/consumers";
+import { createHash } from "node:crypto";
+import { text } from "node:stream/consumers";
 
 import { AUDIENCE, createKey, issue, ISSUER, listenLocally } from "../issuer.ts";
 
-export const CODE = "012345";
-// What the cloud itself accepts. No Relay may take such a token.
-const CLOUD_AUDIENCE = "viiiv";
+// What the API accepts. No Relay may take such a token.
+const API_AUDIENCE = "https://api.viiiv.inurun.work";
+const AUTHORIZE = "/api/auth/oauth2/authorize";
+const NOBODY = { status: 400, body: { error: "invalid_grant", error_description: "" } };
 
-const subjectOf = (bearer: string): string =>
-  JSON.parse(Buffer.from(bearer.split(".")[1]!, "base64url").toString()).sub;
+type Client = { id: string; email: string };
 
-// Issues accounts like the cloud of viiiv, one for each address.
+// Signs people in like the sign-in server of viiiv, but asks nobody for anything.
 export async function startCloud() {
   const key = createKey();
-  const sessions = new Map<string, string>();
+  const sessions = new Map<string, Client>();
+  const codes = new Map<string, { asked: URLSearchParams; email: string }>();
   const tokens: string[] = [];
   const plans = new Map<string, string>();
-  const challenges = new Map<string, string>();
 
-  const user = (email: string) => ({ id: email, email, plan: plans.get(email) ?? "free" });
-  function enter(email: string) {
-    const access = issue(key, { aud: CLOUD_AUDIENCE, sub: email, jti: `${tokens.length}` });
-    const refresh = `refresh-${tokens.length}`;
-    sessions.set(refresh, email);
-    tokens.push(access, refresh);
-    return {
+  function enter(client: Client, resource: string) {
+    const { id, email } = client;
+    const plan = plans.get(email) ?? "free";
+    const isApi = resource === API_AUDIENCE;
+    const claims = { aud: resource, sub: email, client_id: id, azp: id, ...(isApi && { plan }) };
+    const access = issue(key, claims);
+    const refreshToken = `refresh-${tokens.length}`;
+    sessions.set(refreshToken, client);
+    tokens.push(access, refreshToken);
+    const user = { id: email, email, plan, created_at: "2026-01-01T00:00:00.000Z" };
+    const body = {
       access_token: access,
       token_type: "Bearer",
       expires_in: 900,
-      refresh_token: refresh,
-      refresh_expires_in: 5_184_000,
-      user: user(email),
+      refresh_token: refreshToken,
+      scope: "offline_access",
+      user,
     };
+    return { status: 200, body };
   }
 
-  const paths: Record<string, (body: Record<string, string>, bearer: string) => unknown> = {
-    "/.well-known/jwks.json": () => ({ keys: [key.jwk] }),
-    "/v1/auth/email/start"({ email }) {
-      const id = `challenge-${challenges.size}`;
-      challenges.set(id, email!);
-      return { status: "sent", challenge_id: id, expires_in: 600 };
-    },
-    "/v1/auth/email/verify"({ challenge_id: id, code }) {
-      const email = challenges.get(id!);
-      return email !== undefined && code === CODE ? enter(email) : "invalid_code";
-    },
-    "/v1/auth/relay-token"(_, bearer) {
-      const token = issue(key, { sub: subjectOf(bearer), jti: `${tokens.length}` });
-      tokens.push(token);
-      return { relay_token: token, token_type: "Bearer", expires_in: 900 };
-    },
-    "/v1/auth/refresh"({ refresh_token: token }) {
-      const email = sessions.get(token!);
-      sessions.delete(token!);
-      return email ? enter(email) : "refresh_token_reused";
-    },
-    "/v1/auth/me"(_, bearer) {
-      return user(subjectOf(bearer));
-    },
-    "/v1/auth/logout"({ refresh_token: token }) {
-      sessions.delete(token!);
-      return { status: "logged_out" };
-    },
-  };
-  const server = await listenLocally(async (request, response) => {
-    const body = request.headers["content-type"] ? await json(request) : {};
-    const answer = paths[request.url!]!(
-      body as Record<string, string>,
-      request.headers.authorization ?? "",
+  function exchange(form: URLSearchParams) {
+    const code = codes.get(form.get("code")!);
+    codes.delete(form.get("code")!);
+    if (!code) return NOBODY;
+    const { asked, email } = code;
+    const challenge = createHash("sha256").update(form.get("code_verifier")!).digest("base64url");
+    const isSame = ["client_id", "redirect_uri"].every(
+      (name) => asked.get(name) === form.get(name),
     );
-    const isRefused = typeof answer === "string";
-    response.writeHead(isRefused ? 401 : 200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify(isRefused ? { error: { code: answer, message: "" } } : answer));
+    if (!isSame || asked.get("code_challenge") !== challenge) return NOBODY;
+    if (!asked.getAll("resource").includes(form.get("resource")!)) return NOBODY;
+    return enter({ id: form.get("client_id")!, email }, form.get("resource")!);
+  }
+
+  function refresh(form: URLSearchParams) {
+    const session = sessions.get(form.get("refresh_token")!);
+    sessions.delete(form.get("refresh_token")!);
+    if (session?.id !== form.get("client_id")) return NOBODY;
+    return enter(session!, form.get("resource")!);
+  }
+
+  const answer = (path: string, form: URLSearchParams) => {
+    switch (path) {
+      case "/.well-known/jwks.json":
+        return { status: 200, body: { keys: [key.jwk] } };
+      case "/api/auth/oauth2/token":
+        return form.get("grant_type") === "refresh_token" ? refresh(form) : exchange(form);
+      case "/api/auth/oauth2/revoke":
+        sessions.delete(form.get("token")!);
+        return { status: 200, body: {} };
+      default:
+        return { status: 404, body: {} };
+    }
+  };
+
+  const server = await listenLocally(async (request, response) => {
+    const { status, body } = answer(request.url!, new URLSearchParams(await text(request)));
+    response.writeHead(status, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(body));
   });
   return {
     ...server,
     tokens,
     subscribe: (email: string) => plans.set(email, "pro"),
+    // Where the browser goes back to after the person has signed in on this page.
+    enter(page: string, email: string) {
+      const { origin, pathname, searchParams: asked } = new URL(page);
+      if (origin !== server.url || pathname !== AUTHORIZE)
+        throw new Error(`not to sign in: ${page}`);
+      const code = `code-${codes.size}-${tokens.length}`;
+      codes.set(code, { asked, email });
+      const result = new URLSearchParams({ code, state: asked.get("state")!, iss: server.url });
+      return `${asked.get("redirect_uri")}?${result}`;
+    },
     // What a Relay needs to know to accept these accounts.
     relayVars: {
       AUTH_JWKS_URL: `${server.url}/.well-known/jwks.json`,

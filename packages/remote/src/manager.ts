@@ -11,15 +11,22 @@ type Action =
   | { type: "approve"; plugin: string; shown: Capability[] }
   | { type: "setOrigin"; plugin: string; endpoint: string; origin: string | null }
   | { type: "updateApp"; version: string }
-  | { type: "startEmail"; email: string }
-  | { type: "verifyEmail"; code: string }
-  | { type: "startGoogle" | "cancelSignIn" | "refreshAccount" | "signOut" };
+  | { type: "finishSignIn"; url: string }
+  | {
+      type: "startSignIn" | "startSignInOnDevice" | "cancelSignIn" | "refreshAccount" | "signOut";
+    };
+
+export type DeviceAccountManager = AccountManager & {
+  // Returns the page to open in the browser of this device instead of the PC.
+  startSignInOnDevice: () => Promise<string>;
+};
 
 // After a lost connection the store shows what came of the actions.
 export function createManager(send: (message: unknown) => void, isOnline: () => boolean) {
-  const waiting = createWaiting<void>(isOnline);
+  const waiting = createWaiting<string | undefined>(isOnline);
 
-  const run = (action: Action) => waiting.ask((id) => send({ type: "manage", id, action }));
+  const ask = (action: Action) => waiting.ask((id) => send({ type: "manage", id, action }));
+  const run = async (action: Action) => void (await ask(action));
 
   const manager: Manager = {
     refresh: () => run({ type: "refresh" }),
@@ -34,10 +41,14 @@ export function createManager(send: (message: unknown) => void, isOnline: () => 
     updateApp: (version) => run({ type: "updateApp", version }),
   };
 
-  const accountManager: AccountManager = {
-    startEmail: (email) => run({ type: "startEmail", email }),
-    verifyEmail: (code) => run({ type: "verifyEmail", code }),
-    startGoogle: () => run({ type: "startGoogle" }),
+  const accountManager: DeviceAccountManager = {
+    startSignIn: () => run({ type: "startSignIn" }),
+    async startSignInOnDevice() {
+      const page = await ask({ type: "startSignInOnDevice" });
+      if (page === undefined) throw new Error("no page to open");
+      return page;
+    },
+    finishSignIn: (url) => run({ type: "finishSignIn", url }),
     cancelSignIn: () => run({ type: "cancelSignIn" }),
     refresh: () => run({ type: "refreshAccount" }),
     signOut: () => run({ type: "signOut" }),
@@ -46,7 +57,7 @@ export function createManager(send: (message: unknown) => void, isOnline: () => 
   return {
     manager,
     accountManager,
-    receive: (id: number, error: string | null) => waiting.settle(id, undefined, error),
+    receive: (id: number, error: string | null, page?: string) => waiting.settle(id, page, error),
     failAll: waiting.failAll,
   };
 }

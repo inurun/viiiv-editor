@@ -1,32 +1,66 @@
 mod callback;
 mod cloud;
+mod sign_in;
 mod vault;
 
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::thread::sleep;
+use std::time::{Duration, SystemTime};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tracing::{info, warn};
+use url::Url;
 use viiiv_plugin_host::Address;
 
 use crate::desk::Reported;
-use callback::{Callback, Returned};
-use cloud::{Call, Cloud, Failure};
-use vault::{Issued, Plan, RelayPass, Session, Unlocked, User, Vault};
+use callback::Callback;
+use cloud::{Cloud, Failure, parse};
+use sign_in::{Pending, Resource, Returned};
+use vault::{Client, Issued, Pass, Plan, Session, Unlocked, User, Vault};
 
 pub use vault::Token;
 
-pub const OFFICIAL_CLOUD: &str = "https://api.viiiv.inurun.work";
+/// The servers of viiiv that the account talks to.
+#[derive(Clone, Copy, Debug)]
+pub struct Servers<'a> {
+    /// Signs people in and gives out the tokens.
+    pub auth: &'a str,
+    pub api: &'a str,
+}
 
-const CODE_DIGITS: usize = 6;
-const MAX_GOOGLE_LIMIT: Duration = Duration::from_mins(10);
+impl Servers<'static> {
+    pub const OFFICIAL: Self = Self {
+        auth: "https://auth.viiiv.inurun.work",
+        api: "https://api.viiiv.inurun.work",
+    };
+}
+
+const TOKEN: &str = "/api/auth/oauth2/token";
+const REVOKE: &str = "/api/auth/oauth2/revoke";
+const ACCOUNT_PAGE: &str = "/account";
+
+/// Where the browser of a phone goes back to the app. The app registers the scheme.
+const DEVICE_REDIRECT_URI: &str = "work.inurun.viiiv:/oauth/callback";
+const DEVICE_POLL: Duration = Duration::from_secs(1);
+
+/// The sign-in server repeats its answer to a refresh for this long. Later, the same request counts as
+/// theft and ends the sessions of the person on every device.
+const RESEND_LIMIT: Duration = if cfg!(test) {
+    Duration::from_millis(400)
+} else {
+    Duration::from_mins(1)
+};
+/// It may still be busy with the request whose answer was lost, and refuses the same one meanwhile.
+const RESEND_PAUSE: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_millis(2_500)
+};
 
 /// Shows a URL to the person. It must not wait until the browser is closed.
 pub type Browser = Box<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
@@ -34,14 +68,15 @@ pub type Browser = Box<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
 /// Problems that the cloud does not know. Clients turn the codes into words.
 const ALREADY_SIGNED_IN: &str = "already_signed_in";
 const CANCELED: &str = "sign_in_canceled";
-const GOOGLE_DENIED: &str = "google_denied";
-const GOOGLE_TIMEOUT: &str = "google_timeout";
-const INVALID_CODE: &str = "invalid_code";
+const DENIED: &str = "sign_in_denied";
+const FAILED: &str = "sign_in_failed";
 const NO_BROWSER: &str = "browser_not_opened";
 const NOT_READABLE: &str = "not_readable";
 const NOT_SAVED: &str = "not_saved";
 const SESSION_ENDED: &str = "session_ended";
 const SIGNED_OUT: &str = "signed_out";
+const TIMEOUT: &str = "sign_in_timeout";
+const WRONG_RETURN: &str = "wrong_return";
 
 fn not_saved<E>(_: E) -> String {
     NOT_SAVED.to_owned()
@@ -70,33 +105,20 @@ impl From<Failure> for NoToken {
     }
 }
 
-/// A sign-in that waits for the person.
-enum Pending {
-    /// Only this challenge accepts the code from the email. It stays on the Host.
-    Code {
-        email: String,
-        challenge: String,
+struct SignIn {
+    pending: Pending,
+    /// The browser came back, and the code may be used only once.
+    is_finishing: bool,
+}
+
+/// The browser came back from the current sign-in.
+enum Taken {
+    First {
+        attempt: u64,
+        pending: Pending,
+        returned: Returned,
     },
-    Google,
-}
-
-impl Pending {
-    fn view(&self) -> SignIn {
-        match self {
-            Self::Code { email, .. } => SignIn::Code {
-                email: email.clone(),
-            },
-            Self::Google => SignIn::Google,
-        }
-    }
-}
-
-/// What clients learn about `Pending`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-enum SignIn {
-    Code { email: String },
-    Google,
+    Again,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -113,7 +135,7 @@ enum Status {
 pub struct AccountView {
     #[serde(flatten)]
     status: Status,
-    sign_in: Option<SignIn>,
+    is_signing_in: bool,
     /// What went wrong while nobody waited for an answer.
     problem: Option<String>,
 }
@@ -121,28 +143,16 @@ pub struct AccountView {
 #[derive(Default)]
 struct State {
     session: Option<Session>,
-    relay_pass: Option<RelayPass>,
-    sign_in: Option<Pending>,
+    passes: HashMap<Resource, Pass>,
+    sign_in: Option<SignIn>,
     /// Tells the current sign-in from the ones that were given up.
     attempt: u64,
-    /// The token that is still in the vault, because the session after it could not be saved.
+    /// The refresh token that is still in the vault, because the one after it could not be saved.
     unsaved_over: Option<Token>,
     problem: Option<String>,
 }
 
 type Watcher = Box<dyn Fn() + Send>;
-
-#[derive(Deserialize)]
-struct EmailStart {
-    challenge_id: String,
-}
-
-#[derive(Deserialize)]
-struct GoogleStart {
-    authorization_url: String,
-    state: String,
-    expires_in: u64,
-}
 
 /// The account of the person on this PC. Only this holds the tokens, and only this uses them.
 pub struct Account {
@@ -156,10 +166,11 @@ pub struct Account {
 }
 
 impl Account {
-    /// `dir` is the folder for data of this app on this PC. `cloud` may be `http` only on this PC.
+    /// `dir` is the folder for data of this app on this PC. The servers may be `http` only on this PC.
     /// Starts signed out if the session cannot be read.
-    pub fn open(dir: &Path, cloud: &str, browser: Browser) -> Reported<Arc<Self>> {
-        let address = Address::parse_for_development(cloud).map_err(|error| error.to_string())?;
+    pub fn open(dir: &Path, servers: Servers, browser: Browser) -> Reported<Arc<Self>> {
+        let address = |url| Address::parse_for_development(url).map_err(|error| error.to_string());
+        let cloud = Cloud::new(address(servers.auth)?, address(servers.api)?);
         let vault = Vault::new(dir.join("account.json"));
         let (session, problem) = match vault.read() {
             Ok(session) => (session, None),
@@ -169,7 +180,7 @@ impl Account {
             }
         };
         Ok(Arc::new(Self {
-            cloud: Cloud::new(address),
+            cloud,
             vault,
             browser,
             turn: Mutex::default(),
@@ -199,7 +210,7 @@ impl Account {
         };
         AccountView {
             status,
-            sign_in: state.sign_in.as_ref().map(Pending::view),
+            is_signing_in: state.sign_in.is_some(),
             problem: state.problem.clone(),
         }
     }
@@ -213,94 +224,123 @@ impl Account {
             .map(|session| session.user.id.clone())
     }
 
-    /// Sends a code to the address.
-    pub fn start_email(&self, email: &str) -> Reported<()> {
-        let email = email.trim();
-        self.refuse_second_sign_in()?;
-        let body = json!({ "email": email });
-        let call = Call::Post("/v1/auth/email/start", &body);
-        let start: EmailStart = self.cloud.send(call, None)?;
-        self.begin(Pending::Code {
-            email: email.to_owned(),
-            challenge: start.challenge_id,
-        })?;
-        Ok(())
-    }
-
-    /// Signs in with the code that was sent last.
-    pub fn verify_email(&self, code: &str) -> Reported<()> {
-        let state = self.state();
-        let Some(Pending::Code { challenge, .. }) = &state.sign_in else {
-            return Err(CANCELED.to_owned());
-        };
-        let code = digits(code).ok_or(INVALID_CODE)?;
-        let body = json!({ "challenge_id": challenge, "code": code });
-        let attempt = state.attempt;
-        drop(state);
-        let call = Call::Post("/v1/auth/email/verify", &body);
-        let issued = self.cloud.send(call, None)?;
-        self.accept(attempt, issued)
-    }
-
-    /// Returns once the browser is asked to open. The view shows what comes of it.
-    pub fn start_google(self: &Arc<Self>) -> Reported<()> {
-        self.refuse_second_sign_in()?;
-        let mut verifier = [0; 32];
-        getrandom::fill(&mut verifier).map_err(|error| error.to_string())?;
-        let verifier = URL_SAFE_NO_PAD.encode(verifier);
+    /// Returns once the browser of this PC is asked to open. The view shows what comes of it.
+    pub fn start_sign_in(self: &Arc<Self>) -> Reported<()> {
         let callback = Callback::bind().map_err(|error| error.to_string())?;
-        let body = json!({
-            "redirect_uri": callback.redirect_uri(),
-            "code_challenge": URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier)),
-            "code_challenge_method": "S256",
-        });
-        let call = Call::Post("/v1/auth/google/start", &body);
-        let start: GoogleStart = self.cloud.send(call, None)?;
-        // Anything but a web page would start another program.
-        let url = if self.cloud.is_for_development() {
-            Address::parse_for_development(&start.authorization_url)
-        } else {
-            Address::parse(&start.authorization_url)
-        };
-        let url = url.map_err(|_| String::from(Failure::Unexpected))?;
-        let attempt = self.begin(Pending::Google)?;
-        if (self.browser)(url.as_str()).is_err() {
+        let pending = Pending::new(Client::Desktop, callback.redirect_uri());
+        let (attempt, page) = self.begin(pending)?;
+        if (self.browser)(&page).is_err() {
             self.give_up(attempt, NO_BROWSER);
             return Err(NO_BROWSER.to_owned());
         }
         let account = self.clone();
         std::thread::spawn(move || {
-            let finished = account.finish_google(attempt, &callback, &start, &verifier);
-            if let Err(problem) = finished {
-                account.give_up(attempt, &problem);
+            let taken = callback.wait(|url| account.take(url), || account.is_waiting(attempt));
+            drop(callback);
+            match taken {
+                // The view shows the problem.
+                Some(taken) => drop(account.finish(taken)),
+                None => account.give_up_waiting(attempt),
             }
         });
         Ok(())
     }
 
-    fn finish_google(
-        &self,
-        attempt: u64,
-        callback: &Callback,
-        start: &GoogleStart,
-        verifier: &str,
-    ) -> Reported<()> {
-        let limit = MAX_GOOGLE_LIMIT.min(Duration::from_secs(start.expires_in));
-        let is_wanted = || self.state().attempt == attempt;
-        let code = match callback.wait(&start.state, limit, is_wanted) {
-            Some(Returned::Code(code)) => code,
-            Some(Returned::Denied) => return Err(GOOGLE_DENIED.to_owned()),
-            None => return Err(GOOGLE_TIMEOUT.to_owned()),
-        };
-        let body = json!({
-            "state": start.state,
-            "code": code,
-            "code_verifier": verifier,
-            "redirect_uri": callback.redirect_uri(),
+    /// Returns the page that a phone opens in its own browser. The phone hands what comes back to
+    /// `finish_sign_in`, which is worth nothing without the verifier that stays here.
+    pub fn start_sign_in_on_device(self: &Arc<Self>) -> Reported<String> {
+        let pending = Pending::new(Client::Mobile, DEVICE_REDIRECT_URI.to_owned());
+        let (attempt, page) = self.begin(pending)?;
+        let account = self.clone();
+        std::thread::spawn(move || {
+            while account.is_waiting(attempt) {
+                sleep(DEVICE_POLL);
+            }
+            account.give_up_waiting(attempt);
         });
-        let call = Call::Post("/v1/auth/google/exchange", &body);
-        let issued = self.cloud.send(call, None)?;
-        self.accept(attempt, issued)
+        Ok(page)
+    }
+
+    /// `url` is where the browser went back to, even if a person had to copy it.
+    /// The same one may come twice, such as after a lost connection.
+    pub fn finish_sign_in(&self, url: &str) -> Reported<()> {
+        self.refuse_second_sign_in()?;
+        if self.state().sign_in.is_none() {
+            return Err(CANCELED.to_owned());
+        }
+        let url = Url::parse(url.trim()).map_err(|_| WRONG_RETURN)?;
+        let taken = self.take(&url).ok_or(WRONG_RETURN)?;
+        self.finish(taken)
+    }
+
+    /// Whoever comes first with a valid return uses it, since a code that is used twice ends the session.
+    fn take(&self, url: &Url) -> Option<Taken> {
+        let mut state = self.state();
+        let attempt = state.attempt;
+        let sign_in = state.sign_in.as_mut()?;
+        let returned = sign_in.pending.read(url, self.cloud.issuer())?;
+        if std::mem::replace(&mut sign_in.is_finishing, true) {
+            return Some(Taken::Again);
+        }
+        Some(Taken::First {
+            attempt,
+            pending: sign_in.pending.clone(),
+            returned,
+        })
+    }
+
+    fn finish(&self, taken: Taken) -> Reported<()> {
+        let Taken::First {
+            attempt,
+            pending,
+            returned,
+        } = taken
+        else {
+            return Ok(());
+        };
+        let finished = match returned {
+            Returned::Code(code) => self.exchange(attempt, &pending, &code),
+            Returned::Denied => Err(DENIED.to_owned()),
+            Returned::Failed => Err(FAILED.to_owned()),
+        };
+        if let Err(problem) = &finished {
+            self.give_up(attempt, problem);
+        }
+        finished
+    }
+
+    /// It is never repeated, because a second use of the code would end the session.
+    fn exchange(&self, attempt: u64, pending: &Pending, code: &str) -> Reported<()> {
+        let form = [
+            ("grant_type", "authorization_code"),
+            ("client_id", pending.client.id()),
+            ("code", code),
+            ("redirect_uri", &pending.redirect_uri),
+            ("code_verifier", &pending.verifier),
+            ("resource", Resource::Api.name()),
+        ];
+        let issued: Issued = parse(&self.cloud.auth(TOKEN, &form)?)?;
+        self.accept(attempt, pending.client, issued)
+    }
+
+    fn is_waiting(&self, attempt: u64) -> bool {
+        let state = self.state();
+        let sign_in = state.sign_in.as_ref();
+        let is_open =
+            sign_in.is_some_and(|sign_in| !sign_in.is_finishing && !sign_in.pending.is_late());
+        state.attempt == attempt && is_open
+    }
+
+    /// Whoever has the return already goes on.
+    fn give_up_waiting(&self, attempt: u64) {
+        let is_finishing = self
+            .state()
+            .sign_in
+            .as_ref()
+            .is_some_and(|sign_in| sign_in.is_finishing);
+        if !is_finishing {
+            self.give_up(attempt, TIMEOUT);
+        }
     }
 
     pub fn cancel_sign_in(&self) {
@@ -312,14 +352,16 @@ impl Account {
         self.changed();
     }
 
-    /// Asks the cloud for the plan of today.
+    /// Shows where the person changes the account itself, such as to sign out everywhere or to delete it.
+    pub fn open_account_page(&self) -> Reported<()> {
+        let page = format!("{}{ACCOUNT_PAGE}", self.cloud.issuer());
+        (self.browser)(&page).map_err(|_| NO_BROWSER.to_owned())
+    }
+
+    /// Asks the cloud for the plan of today, which comes with a new token.
     pub fn refresh(&self) -> Reported<()> {
-        let user: User = self.call(Call::Get("/v1/auth/me"))?;
-        let session = self.state().session.clone();
-        if let Some(session) = session.filter(|session| session.user != user) {
-            // The token names the plan as well.
-            self.renew(&session.access_token)?;
-        }
+        let old = self.kept(Resource::Api);
+        self.renew(Resource::Api, old.as_ref())?;
         Ok(())
     }
 
@@ -327,15 +369,9 @@ impl Account {
     pub fn sign_out(&self) -> Reported<()> {
         let (session, cleared) = self.forget();
         if let Some(session) = session {
-            self.revoke(&session.refresh_token);
+            self.revoke(session.client, &session.refresh_token);
         }
         cleared
-    }
-
-    /// Ends the sessions on every device, such as after one was lost. Nothing changes if the cloud cannot be told.
-    pub fn sign_out_everywhere(&self) -> Reported<()> {
-        self.call::<Value>(Call::Ask("/v1/auth/logout-all"))?;
-        self.forget().1
     }
 
     /// Returns the session that has ended, and whether nothing of it is left on this PC.
@@ -362,101 +398,140 @@ impl Account {
         (session, cleared)
     }
 
-    /// A token that only the official relay accepts. It is kept, because the cloud gives out only so many.
+    /// A token that only the official relay accepts.
     pub fn relay_token(&self) -> Result<Token, NoToken> {
-        let user = self.user_id().ok_or(NoToken::SignedOut)?;
-        let state = self.state();
-        let kept = state.relay_pass.as_ref();
-        if let Some(pass) = kept.filter(|pass| pass.is_fresh_for(&user)) {
-            return Ok(pass.token.clone());
-        }
-        drop(state);
-        let issued = self.call(Call::Ask("/v1/auth/relay-token"))?;
-        let mut state = self.state();
-        // The person may have signed out meanwhile.
-        if state.session.as_ref().map(|session| &session.user.id) != Some(&user) {
-            return Err(NoToken::SignedOut);
-        }
-        let pass = state.relay_pass.insert(RelayPass::new(user, issued));
-        Ok(pass.token.clone())
+        self.token(Resource::Relay)
     }
 
     /// Makes sure that a token which the relay refused is not used again.
     pub fn drop_relay_token(&self, refused: &Token) {
         let mut state = self.state();
-        state.relay_pass.take_if(|pass| pass.token == *refused);
-    }
-
-    /// The token for the cloud. It is renewed if it is about to expire.
-    fn token(&self) -> Result<Token, NoToken> {
-        let session = self.state().session.clone().ok_or(NoToken::SignedOut)?;
-        if session.is_fresh() {
-            return Ok(session.access_token);
+        let kept = state.passes.get(&Resource::Relay);
+        if kept.is_some_and(|pass| pass.token == *refused) {
+            state.passes.remove(&Resource::Relay);
         }
-        self.renew(&session.access_token)
     }
 
-    /// Replaces a token that was refused or is about to expire, unless that has happened already.
-    fn renew(&self, old: &Token) -> Result<Token, NoToken> {
-        let unavailable = |_| NoToken::Unavailable(NOT_SAVED.to_owned());
-        let _turn = self.take_turn();
-        let vault = self.vault.unlock().map_err(unavailable)?;
-        // Another viiiv on this PC may have renewed or ended the session.
-        let Some(saved) = self.latest(&vault).map_err(unavailable)? else {
-            self.set_session(None);
-            return Err(NoToken::SignedOut);
+    /// Asks the API as the person. Whoever needs it goes through here and never sees a token.
+    pub fn call<T: DeserializeOwned>(
+        &self,
+        path: &'static str,
+        body: &Value,
+    ) -> Result<T, NoToken> {
+        let token = self.token(Resource::Api)?;
+        let answer = self.cloud.api(path, body, &token);
+        let may_be_old = match &answer {
+            Err(failure) if failure.is_unauthorized() => true,
+            // The plan may have changed since the token was made.
+            Err(failure) if failure.needs_subscription() => !self.is_refused_for_plan(&token),
+            _ => false,
         };
-        if saved.access_token != *old && saved.is_fresh() {
-            if self.state().unsaved_over.is_some() {
-                return Ok(self.store(&vault, saved));
-            }
-            let token = saved.access_token.clone();
-            self.set_session(Some(saved));
-            return Ok(token);
+        if !may_be_old {
+            return Ok(answer?);
         }
-        let body = json!({ "refresh_token": saved.refresh_token });
-        match self
-            .cloud
-            .send::<Issued>(Call::Post("/v1/auth/refresh", &body), None)
-        {
-            Ok(issued) => Ok(self.store(&vault, Session::from(issued))),
-            Err(failure) if failure.is_unauthorized() => {
-                warn!("the cloud ended the session");
-                let _ = vault.clear();
-                self.state().problem = Some(SESSION_ENDED.to_owned());
-                self.set_session(None);
-                Err(NoToken::SignedOut)
-            }
-            Err(failure) => Err(failure.into()),
-        }
-    }
-
-    /// Asks the cloud as the person. Whoever needs the cloud goes through here and never sees a token.
-    fn call<T: serde::de::DeserializeOwned>(&self, call: Call) -> Result<T, NoToken> {
-        let token = self.token()?;
-        let answer = self.cloud.send(call, Some(&token));
-        match &answer {
-            Err(failure) if failure.is_unauthorized() || failure.needs_subscription() => {}
-            _ => return Ok(answer?),
-        }
-        // The plan may have changed since the token was made.
-        let token = self.renew(&token)?;
-        let answer = self.cloud.send(call, Some(&token));
+        let token = self.renew(Resource::Api, Some(&token))?;
+        let answer = self.cloud.api(path, body, &token);
         if matches!(&answer, Err(failure) if failure.needs_subscription()) {
             self.lower_plan(&token);
         }
         Ok(answer?)
     }
 
+    fn kept(&self, resource: Resource) -> Option<Token> {
+        let state = self.state();
+        let pass = state.passes.get(&resource).filter(|pass| pass.is_fresh());
+        pass.map(|pass| pass.token.clone())
+    }
+
+    /// The token for the server. It is renewed if it is about to expire.
+    fn token(&self, resource: Resource) -> Result<Token, NoToken> {
+        self.kept(resource)
+            .map_or_else(|| self.renew(resource, None), Ok)
+    }
+
+    /// Gets a token that is not the `refused` one, unless somebody else has done so meanwhile.
+    fn renew(&self, resource: Resource, refused: Option<&Token>) -> Result<Token, NoToken> {
+        let unavailable = |_| NoToken::Unavailable(NOT_SAVED.to_owned());
+        let _turn = self.take_turn();
+        if self.state().session.is_none() {
+            return Err(NoToken::SignedOut);
+        }
+        let kept = self.kept(resource);
+        if let Some(token) = kept.filter(|token| Some(token) != refused) {
+            return Ok(token);
+        }
+        let vault = self.vault.unlock().map_err(unavailable)?;
+        // Another viiiv on this PC may have used the refresh token or ended the session.
+        let Some(saved) = self.latest(&vault).map_err(unavailable)? else {
+            self.end_session(None);
+            return Err(NoToken::SignedOut);
+        };
+        match self.rotate(resource, &saved) {
+            Ok(issued) => {
+                let (session, pass) = issued.split(saved.client);
+                let token = pass.token.clone();
+                self.store(&vault, session, Some((resource, pass)));
+                Ok(token)
+            }
+            Err(failure) if failure.is_invalid_grant() => {
+                warn!("the cloud ended the session");
+                let _ = vault.clear();
+                self.end_session(Some(SESSION_ENDED));
+                Err(NoToken::SignedOut)
+            }
+            Err(failure) => Err(failure.into()),
+        }
+    }
+
+    /// Uses up the refresh token. If the answer is lost, the token may be used up all the same,
+    /// so the same request is sent again while the cloud still repeats its answer.
+    fn rotate(&self, resource: Resource, session: &Session) -> Result<Issued, Failure> {
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("client_id", session.client.id()),
+            ("refresh_token", session.refresh_token.expose()),
+            ("resource", resource.name()),
+        ];
+        // Unlike `Instant`, it goes on while the PC sleeps.
+        let start = SystemTime::now();
+        let mut is_in_doubt = false;
+        loop {
+            let answer = self.cloud.auth(TOKEN, &form);
+            let failure = match answer.and_then(|body| parse(&body)) {
+                Ok(issued) => return Ok(issued),
+                Err(failure) => failure,
+            };
+            is_in_doubt |= failure.leaves_doubt();
+            let is_in_time = |spent: Duration| spent + RESEND_PAUSE < RESEND_LIMIT;
+            if !is_in_doubt || !start.elapsed().is_ok_and(is_in_time) {
+                return Err(failure);
+            }
+            sleep(RESEND_PAUSE);
+        }
+    }
+
+    fn is_refused_for_plan(&self, token: &Token) -> bool {
+        let state = self.state();
+        let pass = state.passes.get(&Resource::Api);
+        pass.is_some_and(|pass| pass.token == *token && pass.is_refused_for_plan)
+    }
+
+    /// Believes the API rather than the token, and does not renew this token for the plan again.
     fn lower_plan(&self, token: &Token) {
         let _turn = self.take_turn();
         let Ok(vault) = self.vault.unlock() else {
             return;
         };
-        let saved = self.latest(&vault).ok().flatten();
-        if let Some(mut session) = saved.filter(|session| session.access_token == *token) {
+        let mut state = self.state();
+        let pass = state.passes.get_mut(&Resource::Api);
+        let Some(pass) = pass.filter(|pass| pass.token == *token) else {
+            return;
+        };
+        pass.is_refused_for_plan = true;
+        drop(state);
+        if let Ok(Some(mut session)) = self.latest(&vault) {
             session.user.plan = Plan::Free;
-            self.store(&vault, session);
+            self.store(&vault, session, None);
         }
     }
 
@@ -467,17 +542,22 @@ impl Account {
         }
     }
 
-    /// Gives up the sign-in before.
-    fn begin(&self, sign_in: Pending) -> Reported<u64> {
+    /// Gives up the sign-in before. Returns the page to open.
+    fn begin(&self, pending: io::Result<Pending>) -> Reported<(u64, String)> {
+        let pending = pending.map_err(|error| error.to_string())?;
         self.refuse_second_sign_in()?;
+        let page = pending.page(self.cloud.issuer());
         let mut state = self.state();
         state.attempt += 1;
-        state.sign_in = Some(sign_in);
+        state.sign_in = Some(SignIn {
+            pending,
+            is_finishing: false,
+        });
         state.problem = None;
         let attempt = state.attempt;
         drop(state);
         self.changed();
-        Ok(attempt)
+        Ok((attempt, page))
     }
 
     fn give_up(&self, attempt: u64, problem: &str) {
@@ -494,17 +574,17 @@ impl Account {
     }
 
     /// Ends the new session at once if the person gave up meanwhile.
-    fn accept(&self, attempt: u64, issued: Issued) -> Reported<()> {
-        let session = Session::from(issued);
+    fn accept(&self, attempt: u64, client: Client, issued: Issued) -> Reported<()> {
+        let (session, pass) = issued.split(client);
         let refresh_token = session.refresh_token.clone();
-        let kept = self.keep(attempt, session);
+        let kept = self.keep(attempt, session, pass);
         if kept.is_err() {
-            self.revoke(&refresh_token);
+            self.revoke(client, &refresh_token);
         }
         kept
     }
 
-    fn keep(&self, attempt: u64, session: Session) -> Reported<()> {
+    fn keep(&self, attempt: u64, session: Session, pass: Pass) -> Reported<()> {
         let _turn = self.take_turn();
         let vault = self.vault.unlock().map_err(not_saved)?;
         let mut state = self.state();
@@ -515,6 +595,7 @@ impl Account {
         info!(plan = ?session.user.plan, "signed in");
         *state = State {
             session: Some(session),
+            passes: HashMap::from([(Resource::Api, pass)]),
             attempt: attempt + 1,
             ..State::default()
         };
@@ -523,10 +604,13 @@ impl Account {
         Ok(())
     }
 
-    fn revoke(&self, refresh_token: &Token) {
-        let body = json!({ "refresh_token": refresh_token });
-        let call = Call::Post("/v1/auth/logout", &body);
-        if let Err(failure) = self.cloud.send::<Value>(call, None) {
+    fn revoke(&self, client: Client, refresh_token: &Token) {
+        let form = [
+            ("client_id", client.id()),
+            ("token_type_hint", "refresh_token"),
+            ("token", refresh_token.expose()),
+        ];
+        if let Err(failure) = self.cloud.auth(REVOKE, &form) {
             warn!(code = failure.code(), "the cloud was not told to sign out");
         }
     }
@@ -535,34 +619,42 @@ impl Account {
     fn latest(&self, vault: &Unlocked) -> io::Result<Option<Session>> {
         let saved = vault.read()?;
         let state = self.state();
-        let kept = saved.as_ref().map(|saved| &saved.access_token);
+        let kept = saved.as_ref().map(|saved| &saved.refresh_token);
         let is_old = kept.is_some() && kept == state.unsaved_over.as_ref();
         Ok(if is_old { state.session.clone() } else { saved })
     }
 
     /// Keeps the session even if it cannot be saved, because the one in the vault does not work anymore.
-    fn store(&self, vault: &Unlocked, session: Session) -> Token {
-        let token = session.access_token.clone();
+    fn store(&self, vault: &Unlocked, session: Session, pass: Option<(Resource, Pass)>) {
         let saved = vault.save(&session);
         let mut state = self.state();
         if let Err(error) = saved {
             warn!(kind = ?error.kind(), "the session is not saved");
             let old = vault.read().ok().flatten();
-            state.unsaved_over = old.map(|old| old.access_token);
+            state.unsaved_over = old.map(|old| old.refresh_token);
             state.problem = Some(NOT_SAVED.to_owned());
         } else if state.unsaved_over.take().is_some() {
             state.problem = None;
         }
-        state.session = Some(session);
+        let before = state.session.replace(session);
+        // Another viiiv on this PC may have signed in somebody else.
+        if before.map(|before| before.user.id)
+            != state.session.as_ref().map(|now| now.user.id.clone())
+        {
+            state.passes.clear();
+        }
+        state.passes.extend(pass);
         drop(state);
         self.changed();
-        token
     }
 
-    fn set_session(&self, session: Option<Session>) {
+    fn end_session(&self, problem: Option<&str>) {
         let mut state = self.state();
-        state.session = session;
-        state.unsaved_over = None;
+        *state = State {
+            attempt: state.attempt,
+            problem: problem.map(str::to_owned),
+            ..State::default()
+        };
         drop(state);
         self.changed();
     }
@@ -582,21 +674,6 @@ impl Account {
     fn watchers(&self) -> MutexGuard<'_, HashMap<String, Watcher>> {
         self.watchers.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// Japanese keyboards type wide digits, and people copy spaces along.
-fn digits(code: &str) -> Option<String> {
-    let narrow = |char: char| match char {
-        '０'..='９' => char::from_u32(char as u32 - '０' as u32 + '0' as u32),
-        char => Some(char),
-    };
-    let code: String = code
-        .chars()
-        .filter(|char| !char.is_whitespace())
-        .filter_map(narrow)
-        .collect();
-    let is_code = code.len() == CODE_DIGITS && code.bytes().all(|byte| byte.is_ascii_digit());
-    is_code.then_some(code)
 }
 
 #[cfg(test)]

@@ -37,20 +37,16 @@ beforeAll(async () => {
   await shows("アカウント（未ログイン）");
 });
 
-test("a code from an email signs in, and the official Relay follows the account", async () => {
+test("the browser signs in, and the official Relay follows the account", async () => {
   await press("公式 Relay を使う");
   await shows("Relay：ログインが必要です");
   await shows("アカウントにログインしてください");
   expect(container.textContent).not.toContain("unknown command");
 
-  await submit("email", "person@example.com");
-  await shows("person@example.com に 6 桁のコードを送りました");
-  await submit("code", "000000");
-  await shows("コードが違うか、期限が切れています");
-  await submit("code", "123456");
+  await press("ブラウザでログイン");
+  await shows("ブラウザでログインを続けてください");
   await shows("アカウント（無料）");
   expect(container.textContent).toContain("person@example.com");
-  expect(container.textContent).not.toContain("コードが違う");
   await shows("Relay：接続済み");
 
   await press("プランを更新");
@@ -60,12 +56,30 @@ test("a code from an email signs in, and the official Relay follows the account"
   await shows("Relay：ログインが必要です");
 });
 
-test("a sign-in with Google is canceled and repeated", async () => {
-  await press("Google でログイン");
+test("a sign-in is canceled, and a copied URL finishes another one", async () => {
+  await press("ブラウザでログイン");
   await shows("ブラウザでログインを続けてください");
   await press("やめる");
-  await shows("コードを送る");
-  await press("Google でログイン");
+  await vi.waitFor(() => expect(button("ブラウザでログイン")).toBeDefined());
+
+  await press("ブラウザでログイン");
+  await shows("ほかの人に渡さないでください");
+  await submit("url", "https://example.com/");
+  await shows("この URL ではログインできません");
+  await submit("url", "http://127.0.0.1:1/callback?code=a");
   await shows("アカウント（無料）");
-  expect(container.textContent).toContain("google@example.com");
+  expect(container.textContent).not.toContain("この URL では");
+});
+
+test("the account itself is managed in the browser", async () => {
+  const open = vi.fn<typeof globalThis.open>(() => null);
+  vi.stubGlobal("open", open);
+  await press("アカウントの画面を開く");
+  await vi.waitFor(() =>
+    expect(open).toHaveBeenCalledWith(
+      "https://auth.viiiv.inurun.work/account",
+      "_blank",
+      "noopener",
+    ),
+  );
 });

@@ -1,19 +1,17 @@
-export type SignIn = { type: "code"; email: string } | { type: "google" };
-
 // All that the Host tells about the account. The tokens stay there.
 export type Account = {
-  // Waits for the person.
-  signIn: SignIn | null;
+  // A browser is open for the person, here or on another device.
+  isSigningIn: boolean;
   // Why the last sign-in or the session ended by itself.
   problem: string | null;
 } & ({ plan: "none" } | { plan: "free" | "pro"; email: string });
 
 // What a person can do with the account. Each rejects with a code for `describeProblem`.
 export type AccountManager = {
-  startEmail: (email: string) => Promise<void>;
-  verifyEmail: (code: string) => Promise<void>;
   // Ends once the browser of the PC opens.
-  startGoogle: () => Promise<void>;
+  startSignIn: () => Promise<void>;
+  // Takes the URL that the browser went back to.
+  finishSignIn: (url: string) => Promise<void>;
   cancelSignIn: () => Promise<void>;
   refresh: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -28,32 +26,29 @@ export const PLANS: Record<Account["plan"], string> = {
 export const SIGN_OUT_NOTE =
   "公式 Relay を使っているときは、もう一度ログインするまで、Mobile と PC の接続が切れます。";
 
+export const RETURN_NOTE =
+  "自動で戻らないときは、ブラウザの画面でログイン用の URL をコピーして、ここに貼り付けてください。この URL はほかの人に渡さないでください。";
+
 const PROBLEMS: Record<string, string> = {
-  account_conflict: "このメールアドレスには別の Google アカウントが結び付いています",
   already_signed_in: "すでにログインしています",
-  auth_not_configured: "いまはログインを使えません",
-  browser_not_opened: "PC のブラウザを開けません",
-  email_not_configured: "いまはメールでログインできません",
-  email_not_verified:
-    "Google がこのメールアドレスを確かめていません。メールのコードを使ってください",
-  email_send_failed: "メールを送れません。時間をおいてやり直してください",
-  email_sign_in_required:
-    "この Google アカウントでは使えません。メールのコードでログインしてください",
-  google_auth_failed: "Google でログインできません。もう一度やり直してください",
-  google_denied: "Google でのログインが取り消されました",
-  google_not_configured: "いまは Google でログインできません",
-  google_timeout: "時間内に Google でのログインが終わりませんでした",
-  invalid_code: "コードが違うか、期限が切れています",
-  invalid_email: "メールアドレスの形が正しくありません",
-  invalid_state: "ログインの期限が切れています。もう一度やり直してください",
+  browser_not_opened: "ブラウザを開けません",
+  invalid_grant: "ログインの期限が切れています。もう一度やり直してください",
   not_saved: "ログインの状態をこの PC に保存できません",
   not_readable:
     "この PC に保存したログインの状態を読めません。ファイルの権限を確かめて viiiv を起動し直すか、もう一度ログインしてください",
   offline: "サーバーに接続できません",
+  rate_limit_exceeded: "回数の上限に達しました。時間をおいてやり直してください",
   rate_limited: "回数の上限に達しました。時間をおいてやり直してください",
   session_ended: "ログインの期限が切れました。もう一度ログインしてください",
   sign_in_canceled: "このログインは取り消されています。もう一度やり直してください",
+  sign_in_denied: "ログインが取り消されました",
+  sign_in_failed: "ログインできませんでした。もう一度やり直してください",
+  sign_in_timeout: "時間内にログインが終わりませんでした。もう一度やり直してください",
   signed_out: "ログインしていません",
+  subscription_required: "サブスクが必要です",
+  upstream_unavailable: "いまはサーバーを使えません。時間をおいてやり直してください",
+  wrong_return:
+    "この URL ではログインできません。今回のログインでコピーした URL を貼り付けてください",
 };
 
 // Other texts already say what is wrong, such as that the PC is out of reach.

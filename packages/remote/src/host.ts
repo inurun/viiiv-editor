@@ -47,7 +47,7 @@ type Message =
   | { type: "artifactFailed"; id: number; error: string }
   | { type: "store"; store: Store }
   | { type: "account"; account: Account }
-  | { type: "managed"; id: number; error: string | null };
+  | { type: "managed"; id: number; error: string | null; page?: string };
 
 export type RemoteHost = ReturnType<typeof connectHost>;
 
@@ -202,7 +202,7 @@ export function connectHost({
         account.set(message.account);
         return;
       case "managed":
-        management.receive(message.id, message.error);
+        management.receive(message.id, message.error, message.page);
     }
   }
 

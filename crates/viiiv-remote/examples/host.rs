@@ -5,13 +5,13 @@
 //! Every line on stdin is a command that is answered with one line of JSON.
 
 use std::error::Error;
-use std::io::{ErrorKind, Write, stdin, stdout};
+use std::io::{Write, stdin, stdout};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use viiiv_core::{ClientId, Durability, Edit, Kind, NewRow, RowId, Script, Ver};
-use viiiv_host::{Account, Desk, OFFICIAL_CLOUD, Place, Role, ScriptKey, default_script};
+use viiiv_host::{Account, Desk, Place, Role, ScriptKey, Servers, default_script};
 use viiiv_plugin_host::{Origin, PluginId};
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote};
 
@@ -36,15 +36,14 @@ text <row> <text>     change a row as the desktop does
 store                 show the plugins and the offers
 voicevox [origin]     install and approve the VOICEVOX plugin
 account               show the account
-email <address>       ask for a code to sign in
-code <code>           sign in with the code
+sign-in               start to sign in, and show the page that a browser has to open on this PC
+return <url>          finish to sign in with the URL that the browser went back to
 refresh               ask for the current plan
 sign-out              forget the account
-sign-out-all          end the sessions of the account on every device
 
 The relay may be `official`, which needs an account.
 VIIIV_CATALOG_URL names another catalog than the one of the last release.
-VIIIV_API_URL and VIIIV_RELAY_URL name another cloud and official relay.";
+VIIIV_AUTH_URL, VIIIV_API_URL and VIIIV_RELAY_URL name other servers than the official ones.";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -67,14 +66,22 @@ fn main() -> Result<()> {
     let desk = Arc::new(desk);
     let mut place = sit(&desk, &ScriptKey::default())?;
     let named = |name, official: &str| std::env::var(name).unwrap_or(official.to_owned());
-    let cloud = named("VIIIV_API_URL", OFFICIAL_CLOUD);
-    let no_browser = |_: &str| Err(ErrorKind::Unsupported.into());
-    let account = Account::open(dir, &cloud, Box::new(no_browser))?;
+    let servers = Servers {
+        auth: &named("VIIIV_AUTH_URL", Servers::OFFICIAL.auth),
+        api: &named("VIIIV_API_URL", Servers::OFFICIAL.api),
+    };
+    let page = Arc::new(Mutex::new(String::new()));
+    let shown = page.clone();
+    let browser = move |url: &str| {
+        url.clone_into(&mut shown.lock().expect("no thread panics"));
+        Ok(())
+    };
+    let account = Account::open(dir, servers, Box::new(browser))?;
     let official = named("VIIIV_RELAY_URL", OFFICIAL_RELAY);
     let remote = Remote::start(desk.clone(), account.clone(), &official, dir)?;
     remote.set_relay(Some(relay.clone()))?;
     for line in stdin().lines() {
-        let answer = run(&desk, &mut place, &account, &remote, line?.trim());
+        let answer = run(&desk, &mut place, &account, &page, &remote, line?.trim());
         let answer = answer.unwrap_or_else(|error| json!({ "error": error.to_string() }));
         writeln!(stdout(), "{answer}")?;
     }
@@ -113,7 +120,8 @@ fn grant(json: &str) -> Result<Grant> {
 fn run(
     desk: &Arc<Desk>,
     place: &mut Place,
-    account: &Account,
+    account: &Arc<Account>,
+    page: &Mutex<String>,
     remote: &Remote,
     line: &str,
 ) -> Result<Value> {
@@ -168,11 +176,14 @@ fn run(
             })?;
         }
         "account" => return Ok(serde_json::to_value(account.view())?),
-        "email" => account.start_email(rest)?,
-        "code" => account.verify_email(rest)?,
+        "sign-in" => {
+            account.start_sign_in()?;
+            let page = page.lock().expect("no thread panics");
+            return Ok(json!({ "page": *page }));
+        }
+        "return" => account.finish_sign_in(rest)?,
         "refresh" => account.refresh()?,
         "sign-out" => account.sign_out()?,
-        "sign-out-all" => account.sign_out_everywhere()?,
         "store" => return Ok(serde_json::to_value(desk.store()?)?),
         "voicevox" => {
             let id = PluginId::try_from("viiiv.voicevox".to_owned())?;

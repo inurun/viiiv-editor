@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tracing_subscriber::fmt::MakeWriter;
-use viiiv_host::{Account, Desk};
+use viiiv_host::{Account, Desk, Servers};
 use viiiv_remote::Remote;
 
 #[derive(Clone, Default)]
@@ -43,13 +43,19 @@ fn cloud() -> String {
     std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         drop(listener);
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
+        let mut request = Vec::new();
+        while !request.ends_with(b"relay.viiiv.inurun.work") {
             let mut part = [0; 4096];
             let length = stream.read(&mut part).unwrap();
-            head.extend_from_slice(&part[..length]);
+            request.extend_from_slice(&part[..length]);
         }
-        let body = r#"{"relay_token":"private.relay.token","expires_in":900}"#;
+        let body = json!({
+            "access_token": "private.relay.token",
+            "expires_in": 900,
+            "refresh_token": "private-refresh-token-2",
+            "user": { "id": "private-id", "email": "private@example.com", "plan": "pro" },
+        });
+        let body = body.to_string();
         let length = body.len();
         let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}");
         stream.write_all(answer.as_bytes()).unwrap();
@@ -70,14 +76,17 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
     let dir = tempfile::tempdir().unwrap();
     let desk = Arc::new(Desk::new(dir.path().to_owned()));
     let account = json!({
+        "client": "viiiv-desktop",
         "user": { "id": "private-id", "email": "private@example.com", "plan": "pro" },
-        "access_token": "private.access.token",
-        "access_expires_at": u32::MAX,
         "refresh_token": "private-refresh-token",
-        "refresh_expires_at": u32::MAX,
     });
     fs::write(dir.path().join("account.json"), account.to_string()).unwrap();
-    let account = Account::open(dir.path(), &cloud(), Box::new(|_| Ok(()))).unwrap();
+    let cloud = cloud();
+    let servers = Servers {
+        auth: &cloud,
+        api: &cloud,
+    };
+    let account = Account::open(dir.path(), servers, Box::new(|_| Ok(()))).unwrap();
     let relay = "ws://127.0.0.1:1";
     let remote = Remote::start(desk, account.clone(), relay, dir.path()).unwrap();
     remote.set_relay(Some("official".to_owned())).unwrap();
@@ -96,7 +105,14 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
     account.drop_relay_token(&token);
     assert!(account.relay_token().is_err());
     account.sign_out().unwrap();
-    assert!(account.start_email("private@example.com").is_err());
+    let page = account.start_sign_in_on_device().unwrap();
+    let (_, state) = page.split_once("&state=").unwrap();
+    let state = state.split('&').next().unwrap();
+    let returned = format!("work.inurun.viiiv:/oauth/callback?code=private-code&state={state}");
+    assert!(account.finish_sign_in(&returned).is_err());
+    let issuer = cloud.replace(':', "%3A").replace('/', "%2F");
+    let failed = account.finish_sign_in(&format!("{returned}&iss={issuer}"));
+    assert_eq!(failed.unwrap_err(), "offline");
 
     let code = remote.view().offer.unwrap().code;
     let settings = fs::read(dir.path().join("remote.json")).unwrap();
@@ -111,6 +127,7 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
         settings["keys"]["private"].as_str().unwrap(),
         settings["room_secret"].as_str().unwrap(),
         "127.0.0.1:1",
+        state,
     ] {
         assert!(!log.contains(private), "{private}");
     }

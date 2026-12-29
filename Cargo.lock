@@ -4840,6 +4840,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "ureq",
  "url",
  "viiiv-core",
  "viiiv-plugin-check",

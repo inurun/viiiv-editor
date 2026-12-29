@@ -1,152 +1,180 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Instant;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde_json::json;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
-use url::Url;
 
 use super::*;
 
 const WAIT: Duration = Duration::from_secs(10);
 const EMAIL: &str = "person@example.com";
+const API: &str = "https://api.viiiv.inurun.work";
+const RELAY: &str = "https://relay.viiiv.inurun.work";
+const REFRESH: &str = "refresh api";
+const REFRESH_RELAY: &str = "refresh relay";
+const CALL: &str = "/v1/anything";
+
+type Form = HashMap<String, String>;
 
 struct Request {
     path: String,
     token: Option<String>,
-    body: Value,
+    body: String,
 }
 
-/// What the cloud knows. Tokens carry the number of their issue.
+/// What happens to one request instead of an answer.
+#[derive(Clone, Copy)]
+enum Trouble {
+    /// It is done, but nobody hears of it.
+    Lost,
+    /// The one before is still being done.
+    Busy,
+    Status(u16),
+}
+
+/// What the servers know. Tokens carry the number of their issue.
 struct Server {
     asked: Vec<String>,
     issued: usize,
-    /// Refresh tokens that still work.
-    live: Vec<String>,
+    /// Refresh tokens that still work, and the client that each was made for.
+    live: Vec<(String, String)>,
+    /// The last refresh token that was used up, with the answer that is repeated for a while.
+    used: Option<(String, Value)>,
     /// The access token that is accepted last.
     accepted: String,
     plan: &'static str,
     expires_in: u64,
     is_down: bool,
-    google: Option<Value>,
     needs_subscription: bool,
-    /// Every challenge that was sent and does still work.
-    challenges: Vec<String>,
-    passes: usize,
+    troubles: Vec<Trouble>,
+    /// The page that the browser was asked to open last.
+    page: Option<Url>,
 }
 
 type Shared = Arc<Mutex<Server>>;
 
 fn refusal(status: u16, code: &str) -> (u16, Value) {
+    let detail = "secret detail";
+    (
+        status,
+        json!({ "error": code, "error_description": detail }),
+    )
+}
+
+fn api_refusal(status: u16, code: &str) -> (u16, Value) {
     let error = json!({ "code": code, "message": "secret detail" });
     (status, json!({ "error": error }))
 }
 
 impl Server {
-    fn issue(&mut self) -> (u16, Value) {
+    fn issue(&mut self, client: &str) -> Value {
         self.issued += 1;
         let number = self.issued;
-        self.live.push(format!("refresh-{number}"));
+        self.live
+            .push((format!("refresh-{number}"), client.to_owned()));
         self.accepted = format!("access-{number}");
-        let answer = json!({
+        let created_at = "2026-01-01T00:00:00.000Z";
+        json!({
             "access_token": self.accepted,
             "token_type": "Bearer",
             "expires_in": self.expires_in,
+            "expires_at": 1,
             "refresh_token": format!("refresh-{number}"),
-            "refresh_expires_in": 5_184_000,
-            "user": self.user(),
+            "scope": "offline_access",
+            "user": { "id": "1", "email": EMAIL, "plan": self.plan, "created_at": created_at },
+        })
+    }
+
+    /// Nothing if the connection just ends.
+    fn answer(&mut self, request: &Request) -> Option<(u16, Value)> {
+        let form: Form = url::form_urlencoded::parse(request.body.as_bytes())
+            .into_owned()
+            .collect();
+        let resources = request.body.matches("resource=").count();
+        self.asked.push(match request.path.as_str() {
+            TOKEN if form["grant_type"] == "refresh_token" && form["resource"] == API => {
+                REFRESH.to_owned()
+            }
+            TOKEN if form["grant_type"] == "refresh_token" => REFRESH_RELAY.to_owned(),
+            path => path.to_owned(),
         });
-        (200, answer)
-    }
-
-    fn user(&self) -> Value {
-        let created_at = "2026-01-01T00:00:00.000Z";
-        json!({ "id": "1", "email": EMAIL, "plan": self.plan, "created_at": created_at })
-    }
-
-    fn answer(&mut self, request: &Request) -> (u16, Value) {
-        self.asked.push(request.path.clone());
         if self.is_down {
-            return refusal(503, "auth_not_configured");
+            return Some((503, Value::Null));
         }
-        let body = &request.body;
-        match request.path.as_str() {
-            "/v1/auth/email/start" if body["email"] == EMAIL => {
-                let challenge = format!("challenge-{}", self.asked.len());
-                self.challenges.push(challenge.clone());
-                let answer =
-                    json!({ "status": "sent", "challenge_id": challenge, "expires_in": 600 });
-                (200, answer)
-            }
-            "/v1/auth/email/start" => refusal(422, "invalid_email"),
-            "/v1/auth/email/verify" => {
-                assert!(body["email"].is_null());
-                let sent = (self.challenges.iter()).position(|sent| body["challenge_id"] == **sent);
-                match sent.filter(|_| body["code"] == "012345") {
-                    Some(at) => {
-                        self.challenges.remove(at);
-                        self.issue()
-                    }
-                    None => refusal(401, "invalid_code"),
+        let trouble = (!self.troubles.is_empty()).then(|| self.troubles.remove(0));
+        match trouble {
+            Some(Trouble::Busy) => return Some(refusal(400, "invalid_grant")),
+            Some(Trouble::Status(status)) => return Some((status, json!({ "message": "a" }))),
+            Some(Trouble::Lost) | None => {}
+        }
+        let answer = match request.path.as_str() {
+            TOKEN => {
+                assert_eq!(resources, 1);
+                assert!(request.token.is_none());
+                match form["grant_type"].as_str() {
+                    "authorization_code" => self.exchange(&form),
+                    "refresh_token" => self.refresh(&form),
+                    grant => panic!("{grant}"),
                 }
             }
-            "/v1/auth/google/start" => {
-                assert_eq!(body["code_challenge_method"], "S256");
-                self.google = Some(body.clone());
-                let url = "http://127.0.0.1:1/authorize?a=b";
-                let answer =
-                    json!({ "authorization_url": url, "state": "state+1", "expires_in": 600 });
-                (200, answer)
+            REVOKE => {
+                assert_eq!(form["token_type_hint"], "refresh_token");
+                let ended = (form["token"].clone(), form["client_id"].clone());
+                self.live.retain(|live| *live != ended);
+                (200, Value::Null)
             }
-            "/v1/auth/google/exchange" => {
-                let start = self.google.take().unwrap();
-                let verifier = body["code_verifier"].as_str().unwrap();
-                let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier));
-                assert_eq!(start["code_challenge"], challenge.as_str());
-                assert_eq!(start["redirect_uri"], body["redirect_uri"]);
-                assert_eq!(body["state"], "state+1");
-                match body["code"].as_str().unwrap() {
-                    "good" => self.issue(),
-                    _ => refusal(409, "email_sign_in_required"),
-                }
+            CALL if request.token.as_ref() != Some(&self.accepted) => {
+                api_refusal(401, "unauthorized")
             }
-            "/v1/auth/refresh" => {
-                let token = body["refresh_token"].as_str().unwrap();
-                let live = self.live.iter().position(|live| live == token);
-                match live {
-                    Some(at) => {
-                        self.live.remove(at);
-                        self.issue()
-                    }
-                    None => {
-                        self.live.clear();
-                        refusal(401, "refresh_token_reused")
-                    }
-                }
-            }
-            "/v1/auth/logout" => {
-                self.live.retain(|live| body["refresh_token"] != *live);
-                (200, json!({ "status": "logged_out" }))
-            }
-            "/v1/auth/me" | "/v1/auth/relay-token" | "/v1/auth/logout-all"
-                if request.token.as_ref() != Some(&self.accepted) =>
-            {
-                refusal(401, "unauthorized")
-            }
-            "/v1/auth/relay-token" => {
-                self.passes += 1;
-                let token = format!("relay-{}", self.passes);
-                let answer = json!({ "relay_token": token, "token_type": "Bearer", "expires_in": self.expires_in });
-                (200, answer)
-            }
-            "/v1/auth/logout-all" => {
-                self.live.clear();
-                (200, json!({ "status": "logged_out" }))
-            }
-            "/v1/auth/me" if self.needs_subscription => refusal(403, "subscription_required"),
-            "/v1/auth/me" => (200, self.user()),
+            CALL if self.needs_subscription => api_refusal(403, "subscription_required"),
+            CALL => (200, serde_json::from_str(&request.body).unwrap()),
             path => panic!("{path}"),
+        };
+        (!matches!(trouble, Some(Trouble::Lost))).then_some(answer)
+    }
+
+    fn exchange(&mut self, form: &Form) -> (u16, Value) {
+        let asked: Form = self
+            .page
+            .take()
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&form["code_verifier"]));
+        assert_eq!(asked["code_challenge"], challenge);
+        for same in ["client_id", "redirect_uri"] {
+            assert_eq!(asked[same], form[same]);
         }
+        assert_eq!(form["resource"], API);
+        match form["code"].as_str() {
+            "good" => (200, self.issue(&form["client_id"])),
+            _ => refusal(400, "invalid_grant"),
+        }
+    }
+
+    fn refresh(&mut self, form: &Form) -> (u16, Value) {
+        assert!([API, RELAY].contains(&form["resource"].as_str()));
+        let token = (form["refresh_token"].clone(), form["client_id"].clone());
+        if let Some((used, answer)) = &self.used
+            && *used == token.0
+        {
+            return (200, answer.clone());
+        }
+        let Some(at) = self.live.iter().position(|live| *live == token) else {
+            self.live.clear();
+            return refusal(400, "invalid_grant");
+        };
+        self.live.remove(at);
+        let answer = self.issue(&token.1);
+        self.used = Some((token.0, answer.clone()));
+        (200, answer)
     }
 }
 
@@ -164,11 +192,12 @@ fn receive(stream: &mut TcpStream) -> Option<Request> {
             };
             let length = header("content-length").map_or(0, |length| length.parse().unwrap());
             if body.len() >= length {
+                assert!(header("origin").is_none() && header("cookie").is_none());
                 let token = header("authorization");
                 return Some(Request {
                     path: head.split(' ').nth(1)?.to_owned(),
                     token: token.map(|token| token.strip_prefix("Bearer ").unwrap().to_owned()),
-                    body: serde_json::from_str(body).unwrap_or_default(),
+                    body: body.to_owned(),
                 });
             }
         }
@@ -184,14 +213,14 @@ fn serve() -> (String, Shared) {
         asked: Vec::new(),
         issued: 0,
         live: Vec::new(),
+        used: None,
         accepted: String::new(),
         plan: "free",
         expires_in: 900,
         is_down: false,
-        google: None,
         needs_subscription: false,
-        challenges: Vec::new(),
-        passes: 0,
+        troubles: Vec::new(),
+        page: None,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -202,11 +231,13 @@ fn serve() -> (String, Shared) {
             let Some(request) = receive(&mut stream) else {
                 continue;
             };
-            let (status, body) = shared.lock().unwrap().answer(&request);
+            let Some((status, body)) = shared.lock().unwrap().answer(&request) else {
+                continue;
+            };
             let body = body.to_string();
             let length = body.len();
             let head = format!(
-                "HTTP/1.1 {status} X\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 {status} X\r\nContent-Length: {length}\r\nRetry-After: 60\r\nConnection: close\r\n\r\n"
             );
             let _ = stream.write_all(format!("{head}{body}").as_bytes());
         }
@@ -225,7 +256,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (url, server) = serve();
-        let account = open(&dir, &url);
+        let account = open(&dir, &url, &server);
         Self {
             dir,
             url,
@@ -234,12 +265,19 @@ impl Fixture {
         }
     }
 
+    /// Signed in on this PC, with the first of all tokens.
     fn signed_in() -> Self {
         let fixture = Self::new();
-        fixture.account.start_email(EMAIL).unwrap();
-        fixture.account.verify_email("012345").unwrap();
+        fixture.account.start_sign_in().unwrap();
+        browse(&fixture.back("code=good"));
+        fixture.until(|view| view["plan"] != "none");
         fixture.server().asked.clear();
         fixture
+    }
+
+    /// Another viiiv on this PC.
+    fn another(&self) -> Arc<Account> {
+        open(&self.dir, &self.url, &self.server)
     }
 
     fn server(&self) -> MutexGuard<'_, Server> {
@@ -254,11 +292,9 @@ impl Fixture {
         fs::read_to_string(self.dir.path().join("account.json")).ok()
     }
 
-    /// Where the browser is sent back to.
-    fn callback(&self) -> String {
-        let server = self.server();
-        let start = server.google.as_ref().unwrap();
-        start["redirect_uri"].as_str().unwrap().to_owned()
+    /// Where the sign-in server sends the browser back to.
+    fn back(&self, result: &str) -> String {
+        back(self.server().page.as_ref().unwrap(), &self.url, result)
     }
 
     fn until(&self, is_done: impl Fn(&Value) -> bool) -> Value {
@@ -269,21 +305,54 @@ impl Fixture {
                 return view;
             }
             assert!(Instant::now() < deadline, "{view}");
-            std::thread::sleep(Duration::from_millis(5));
+            sleep(Duration::from_millis(5));
         }
+    }
+
+    fn token(&self) -> String {
+        let token = self.account.token(Resource::Api);
+        token.ok().unwrap().expose().to_owned()
+    }
+
+    fn renew(&self) -> Result<Token, NoToken> {
+        let old = self.account.kept(Resource::Api);
+        self.account.renew(Resource::Api, old.as_ref())
+    }
+
+    fn call(&self) -> Result<Value, NoToken> {
+        self.account.call(CALL, &json!({ "a": 1 }))
     }
 }
 
-fn open(dir: &TempDir, url: &str) -> Arc<Account> {
-    Account::open(dir.path(), url, Box::new(|_| Ok(()))).unwrap()
+fn servers(url: &str) -> Servers<'_> {
+    Servers {
+        auth: url,
+        api: url,
+    }
+}
+
+fn open(dir: &TempDir, url: &str, server: &Shared) -> Arc<Account> {
+    let server = server.clone();
+    let browser = move |page: &str| {
+        server.lock().unwrap().page = Some(Url::parse(page).unwrap());
+        Ok(())
+    };
+    Account::open(dir.path(), servers(url), Box::new(browser)).unwrap()
+}
+
+fn back(page: &Url, issuer: &str, result: &str) -> String {
+    let asked: Form = page.query_pairs().into_owned().collect();
+    let issuer: String = url::form_urlencoded::byte_serialize(issuer.as_bytes()).collect();
+    let (target, state) = (&asked["redirect_uri"], &asked["state"]);
+    format!("{target}?{result}&state={state}&iss={issuer}")
 }
 
 fn shown(plan: &str) -> Value {
-    json!({ "plan": plan, "email": EMAIL, "signIn": null, "problem": null })
+    json!({ "plan": plan, "email": EMAIL, "isSigningIn": false, "problem": null })
 }
 
 fn signed_out(problem: Option<&str>) -> Value {
-    json!({ "plan": "none", "signIn": null, "problem": problem })
+    json!({ "plan": "none", "isSigningIn": false, "problem": problem })
 }
 
 fn browse(url: &str) -> String {
@@ -298,30 +367,97 @@ fn browse(url: &str) -> String {
 }
 
 #[test]
-fn a_code_from_an_email_signs_in_and_survives_a_restart() {
+fn the_browser_gets_a_page_that_asks_for_both_servers() {
     let fixture = Fixture::new();
-    let account = &fixture.account;
-    assert_eq!(fixture.view(), signed_out(None));
-    assert_eq!(account.verify_email("012345").unwrap_err(), CANCELED);
-    assert_eq!(account.start_email("nobody").unwrap_err(), "invalid_email");
-    account.start_email(&format!(" {EMAIL} ")).unwrap();
-    assert_eq!(
-        fixture.view()["signIn"],
-        json!({ "type": "code", "email": EMAIL })
+    fixture.account.start_sign_in().unwrap();
+    let page = fixture.server().page.clone().unwrap();
+    assert!(
+        page.as_str()
+            .starts_with(&format!("{}/api/auth/oauth2/authorize?", fixture.url))
     );
+    let resources = page.query_pairs().filter(|(key, _)| key == "resource");
+    let resources: Vec<_> = resources.map(|(_, value)| value.into_owned()).collect();
+    assert_eq!(resources, [API, RELAY]);
+    let asked: Form = page.query_pairs().into_owned().collect();
+    for (key, value) in [
+        ("response_type", "code"),
+        ("client_id", "viiiv-desktop"),
+        ("scope", "offline_access"),
+        ("code_challenge_method", "S256"),
+    ] {
+        assert_eq!(asked[key], value);
+    }
+    assert!(asked["redirect_uri"].starts_with("http://127.0.0.1:"));
+    assert!(asked["redirect_uri"].ends_with("/callback"));
+    assert_eq!(
+        (asked["state"].len(), asked["code_challenge"].len()),
+        (43, 43)
+    );
+    assert!(fixture.server().asked.is_empty());
 
-    fixture.server().asked.clear();
-    assert_eq!(account.verify_email("12345").unwrap_err(), INVALID_CODE);
-    assert!(fixture.server().asked.is_empty(), "a try was wasted");
-    assert_eq!(account.verify_email("999999").unwrap_err(), INVALID_CODE);
-    assert_eq!(account.verify_email(" ０１２ 345\n"), Ok(()));
-    assert_eq!(fixture.view(), shown("free"));
-    assert_eq!(account.start_email(EMAIL).unwrap_err(), ALREADY_SIGNED_IN);
-    assert_eq!(account.start_google().unwrap_err(), ALREADY_SIGNED_IN);
+    fixture.account.open_account_page().unwrap();
+    let page = fixture.server().page.clone().unwrap();
+    assert_eq!(page.as_str(), format!("{}/account", fixture.url));
+}
 
-    let opened = open(&fixture.dir, &fixture.url);
+#[test]
+fn only_the_return_of_this_sign_in_signs_in_and_it_survives_a_restart() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.view(), signed_out(None));
+    fixture.account.start_sign_in().unwrap();
+    assert_eq!(fixture.view()["isSigningIn"], true);
+    let good = fixture.back("code=good");
+    let (callback, query) = good.split_once('?').unwrap();
+    let base = callback.strip_suffix("/callback").unwrap();
+    let (rest, issuer) = query.split_once("&iss=").unwrap();
+    let (_, state) = rest.split_once("&state=").unwrap();
+    let wrong = [
+        format!("{callback}?code=good&state=other&iss={issuer}"),
+        format!("{callback}?code=good&iss={issuer}"),
+        format!("{callback}?state={state}&iss={issuer}"),
+        format!("{callback}?code=good&state=other&state={state}&iss={issuer}"),
+        format!("{callback}?error=access_denied&state=other&iss={issuer}"),
+        format!("{callback}?code=good&state={state}"),
+        format!("{callback}?code=good&state={state}&iss=https%3A%2F%2Fother.example"),
+        format!("{callback}?code=good&state={state}&iss={issuer}%2F"),
+        format!("{callback}?code=<script>alert(1)</script>&state=a&iss={issuer}"),
+        format!("{base}/?{query}"),
+        format!("{callback}/?{query}"),
+    ];
+    for wrong in &wrong {
+        let page = browse(wrong);
+        assert!(page.starts_with("HTTP/1.1 404 "), "{wrong}");
+        assert!(!page.contains("script>"), "{page}");
+        let pasted = fixture.account.finish_sign_in(wrong);
+        assert_eq!(pasted.unwrap_err(), WRONG_RETURN, "{wrong}");
+    }
+    let elsewhere = format!("http://127.0.0.1:1/callback?{query}");
+    for wrong in [elsewhere.as_str(), "", "not a URL"] {
+        let pasted = fixture.account.finish_sign_in(wrong);
+        assert_eq!(pasted.unwrap_err(), WRONG_RETURN, "{wrong}");
+    }
+    assert!(fixture.server().asked.is_empty());
+    assert_eq!(fixture.view()["isSigningIn"], true);
+
+    // A connection that is never used does not hold up the browser for long.
+    let idle = TcpStream::connect(base.strip_prefix("http://").unwrap()).unwrap();
+    let page = browse(&good);
+    drop(idle);
+    assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
+    assert!(page.contains("default-src 'none'"));
+    assert!(!page.contains("good"));
+    let view = fixture.until(|view| view["plan"] != "none");
+    assert_eq!(view, shown("free"));
+    let account = &fixture.account;
+    assert_eq!(account.start_sign_in().unwrap_err(), ALREADY_SIGNED_IN);
+    let again = account.start_sign_in_on_device();
+    assert_eq!(again.unwrap_err(), ALREADY_SIGNED_IN);
+
+    let saved = fixture.saved().unwrap();
+    assert!(saved.contains("refresh-1") && !saved.contains("access-1"));
+    let opened = fixture.another();
     assert_eq!(opened.view(), account.view());
-    assert!(opened.token().unwrap().expose() == "access-1");
+    assert!(opened.token(Resource::Api).unwrap().expose() == "access-2");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -331,18 +467,111 @@ fn a_code_from_an_email_signs_in_and_survives_a_restart() {
 }
 
 #[test]
-fn a_code_counts_only_for_the_challenge_that_was_sent_last() {
+fn a_copied_url_does_the_same_as_the_browser_and_only_once() {
     let fixture = Fixture::new();
-    let account = &fixture.account;
-    account.start_email(EMAIL).unwrap();
-    account.start_email(EMAIL).unwrap();
-    let last = fixture.server().challenges.pop().unwrap();
-    assert_eq!(account.verify_email("012345").unwrap_err(), INVALID_CODE);
-    // Another person who asks for a code to the same address does not get in the way.
-    fixture.server().challenges = vec![last, "of-another-person".to_owned()];
-    account.verify_email("012345").unwrap();
-    assert_eq!(fixture.server().challenges, ["of-another-person"]);
+    let nothing = fixture
+        .account
+        .finish_sign_in("http://127.0.0.1:1/callback");
+    assert_eq!(nothing.unwrap_err(), CANCELED);
+    fixture.account.start_sign_in().unwrap();
+    let good = format!(" {}\n", fixture.back("code=good"));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let finished = fixture.account.finish_sign_in(&good);
+                assert!(finished.is_ok() || finished.unwrap_err() == ALREADY_SIGNED_IN);
+            });
+        }
+    });
+    assert_eq!(fixture.until(|view| view["plan"] != "none"), shown("free"));
+    assert_eq!(fixture.server().asked, [TOKEN]);
+}
+
+#[test]
+fn a_device_signs_in_with_its_own_browser_and_learns_no_secret() {
+    let fixture = Fixture::new();
+    let page = fixture.account.start_sign_in_on_device().unwrap();
+    assert!(fixture.server().page.is_none(), "a browser opened here");
+    let page = Url::parse(&page).unwrap();
+    let verifier = {
+        let state = fixture.account.state();
+        state.sign_in.as_ref().unwrap().pending.verifier.clone()
+    };
+    assert!(!page.as_str().contains(&verifier));
+    fixture.server().page = Some(page);
+    let good = fixture.back("code=good");
+    assert!(good.starts_with("work.inurun.viiiv:/oauth/callback?code=good&"));
+    let other = good.replace("viiiv:/", "other:/");
+    let refused = fixture.account.finish_sign_in(&other);
+    assert_eq!(refused.unwrap_err(), WRONG_RETURN);
+    fixture.account.finish_sign_in(&good).unwrap();
     assert_eq!(fixture.view(), shown("free"));
+
+    // The tokens belong to the client that the device signed in as.
+    fixture.account.refresh().unwrap();
+    assert_eq!(fixture.server().live[0].1, "viiiv-mobile");
+    fixture.account.sign_out().unwrap();
+    assert!(fixture.server().live.is_empty());
+}
+
+#[test]
+fn a_sign_in_can_fail_be_denied_and_be_canceled() {
+    let fixture = Fixture::new();
+    for (result, problem) in [
+        ("error=access_denied", DENIED),
+        ("error=server_error", FAILED),
+        ("code=unknown", "invalid_grant"),
+    ] {
+        fixture.account.start_sign_in().unwrap();
+        browse(&fixture.back(result));
+        let view = fixture.until(|view| view["isSigningIn"] == false);
+        assert_eq!(view, signed_out(Some(problem)));
+    }
+
+    // A code that may have been used is never sent again.
+    fixture.server().asked.clear();
+    fixture.server().troubles = vec![Trouble::Lost];
+    fixture.account.start_sign_in().unwrap();
+    let back = fixture.back("code=good");
+    assert_eq!(
+        fixture.account.finish_sign_in(&back).unwrap_err(),
+        "offline"
+    );
+    assert_eq!(fixture.server().asked, [TOKEN]);
+    assert_eq!(fixture.view(), signed_out(Some("offline")));
+
+    fixture.account.start_sign_in().unwrap();
+    let address = fixture.back("code=good");
+    let address = address.strip_prefix("http://").unwrap();
+    let address = address.split('/').next().unwrap();
+    fixture.account.cancel_sign_in();
+    assert_eq!(fixture.view(), signed_out(None));
+    let deadline = Instant::now() + WAIT;
+    while TcpStream::connect(address).is_ok() {
+        assert!(Instant::now() < deadline, "still listening");
+        sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fixture.view(), signed_out(None));
+
+    let refuse: Browser = Box::new(|_| Err(io::ErrorKind::NotFound.into()));
+    let blind = Account::open(fixture.dir.path(), servers(&fixture.url), refuse).unwrap();
+    assert_eq!(blind.start_sign_in().unwrap_err(), NO_BROWSER);
+    assert_eq!(blind.open_account_page().unwrap_err(), NO_BROWSER);
+}
+
+#[test]
+fn a_sign_in_that_was_given_up_leaves_no_session() {
+    let fixture = Fixture::new();
+    fixture.account.start_sign_in_on_device().unwrap();
+    let issued = fixture.server().issue("viiiv-mobile");
+    let attempt = fixture.account.state().attempt;
+    fixture.account.cancel_sign_in();
+    let issued = serde_json::from_value(issued).unwrap();
+    let accepted = fixture.account.accept(attempt, Client::Mobile, issued);
+    assert_eq!(accepted.unwrap_err(), CANCELED);
+    assert!(fixture.server().live.is_empty());
+    assert!(fixture.saved().is_none());
+    assert_eq!(fixture.view(), signed_out(None));
 }
 
 #[test]
@@ -351,205 +580,165 @@ fn a_damaged_file_and_an_unknown_plan_do_no_harm() {
     let saved = fixture.saved().unwrap();
     let file = fixture.dir.path().join("account.json");
     fs::write(&file, saved.replace("\"free\"", "\"team\"")).unwrap();
-    let opened = open(&fixture.dir, &fixture.url);
-    assert_eq!(serde_json::to_value(opened.view()).unwrap(), shown("free"));
-    fs::write(&file, "{").unwrap();
-    let damaged = open(&fixture.dir, &fixture.url).view();
-    assert_eq!(serde_json::to_value(damaged).unwrap(), signed_out(None));
-}
-
-#[test]
-fn google_signs_in_only_with_the_state_of_this_sign_in() {
-    let fixture = Fixture::new();
-    fixture.account.start_google().unwrap();
-    assert_eq!(fixture.view()["signIn"], json!({ "type": "google" }));
-    let callback = fixture.callback();
-    assert!(callback.starts_with("http://127.0.0.1:"));
-    let base = callback.strip_suffix("/callback").unwrap();
-    for wrong in [
-        format!("{callback}?state=other&code=good"),
-        format!("{callback}?code=good"),
-        format!("{callback}?state=state%2B1"),
-        format!("{callback}?state=other&state=state%2B1&code=good"),
-        format!("{callback}?state=other&error=access_denied"),
-        format!("{callback}?state=<script>alert(1)</script>&code=good"),
-        format!("{base}/?state=state%2B1&code=good"),
-    ] {
-        let page = browse(&wrong);
-        assert!(page.starts_with("HTTP/1.1 404 "), "{wrong}");
-        assert!(!page.contains("script>"), "{page}");
+    let opened = fixture.another().view();
+    assert_eq!(serde_json::to_value(opened).unwrap(), shown("free"));
+    for damaged in ["{".to_owned(), saved.replace("viiiv-desktop", "other")] {
+        fs::write(&file, damaged).unwrap();
+        let opened = fixture.another().view();
+        assert_eq!(serde_json::to_value(opened).unwrap(), signed_out(None));
     }
-    // A connection that is never used does not hold up the browser for long.
-    let idle = TcpStream::connect(base.strip_prefix("http://").unwrap()).unwrap();
-    let page = browse(&format!("{callback}?state=state%2B1&code=good&scope=email"));
-    drop(idle);
-    assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
-    assert!(page.contains("default-src 'none'"));
-    assert!(!page.contains("good"));
-    let view = fixture.until(|view| view["plan"] != "none");
-    assert_eq!(view, shown("free"));
-}
-
-#[test]
-fn google_can_fail_be_denied_and_be_canceled() {
-    let fixture = Fixture::new();
-    for (query, problem) in [
-        ("error=access_denied", GOOGLE_DENIED),
-        ("code=unknown", "email_sign_in_required"),
-    ] {
-        fixture.account.start_google().unwrap();
-        browse(&format!("{}?state=state%2B1&{query}", fixture.callback()));
-        let view = fixture.until(|view| view["signIn"].is_null());
-        assert_eq!(view, signed_out(Some(problem)));
-    }
-
-    fixture.account.start_google().unwrap();
-    let address = fixture.callback();
-    let address = address.strip_prefix("http://").unwrap();
-    let address = address.strip_suffix("/callback").unwrap();
-    fixture.account.cancel_sign_in();
-    assert_eq!(fixture.view(), signed_out(None));
-    let deadline = Instant::now() + WAIT;
-    while TcpStream::connect(address).is_ok() {
-        assert!(Instant::now() < deadline, "still listening");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(fixture.view(), signed_out(None));
-
-    let refuse: Browser = Box::new(|_| Err(io::ErrorKind::NotFound.into()));
-    let blind = Account::open(fixture.dir.path(), &fixture.url, refuse).unwrap();
-    assert_eq!(blind.start_google().unwrap_err(), NO_BROWSER);
-}
-
-#[test]
-fn a_sign_in_that_was_given_up_leaves_no_session() {
-    let fixture = Fixture::new();
-    fixture.account.start_email(EMAIL).unwrap();
-    let (_, issued) = fixture.server().issue();
-    let attempt = fixture.account.state().attempt;
-    fixture.account.cancel_sign_in();
-    let issued = serde_json::from_value(issued).unwrap();
-    let accepted = fixture.account.accept(attempt, issued);
-    assert_eq!(accepted.unwrap_err(), CANCELED);
-    assert!(fixture.server().live.is_empty());
-    assert!(fixture.saved().is_none());
-    assert_eq!(fixture.view(), signed_out(None));
 }
 
 #[test]
 fn a_token_is_renewed_once_however_many_ask() {
     let fixture = Fixture::signed_in();
-    let old = fixture.account.token().unwrap();
+    let old = fixture.account.kept(Resource::Api);
     std::thread::scope(|scope| {
         for _ in 0..8 {
-            scope.spawn(|| assert!(fixture.account.renew(&old).unwrap().expose() == "access-2"));
+            scope.spawn(|| {
+                let renewed = fixture.account.renew(Resource::Api, old.as_ref());
+                assert!(renewed.unwrap().expose() == "access-2");
+            });
         }
     });
-    // Another viiiv on this PC has the token from before.
-    let other = open(&fixture.dir, &fixture.url);
-    let current = fixture.account.token().unwrap();
-    assert!(fixture.account.renew(&current).unwrap().expose() == "access-3");
-    assert!(other.renew(&current).unwrap().expose() == "access-3");
-    assert_eq!(
-        fixture.server().asked,
-        ["/v1/auth/refresh", "/v1/auth/refresh"]
-    );
+    assert_eq!(fixture.server().asked, [REFRESH]);
+
+    // Another viiiv on this PC uses up the refresh token, and neither goes back to an old one.
+    let other = fixture.another();
+    assert!(other.token(Resource::Api).unwrap().expose() == "access-3");
+    assert!(fixture.renew().unwrap().expose() == "access-4");
+    assert!(other.relay_token().unwrap().expose() == "access-5");
 
     fixture.server().expires_in = 30;
-    let current = fixture.account.token().unwrap();
-    fixture.account.renew(&current).unwrap();
+    fixture.renew().unwrap();
     fixture.server().asked.clear();
-    assert!(fixture.account.token().unwrap().expose() == "access-5");
-    assert_eq!(fixture.server().asked, ["/v1/auth/refresh"]);
+    assert_eq!(fixture.token(), "access-7", "about to expire");
+    assert_eq!(fixture.server().asked, [REFRESH]);
 }
 
 #[test]
-fn a_token_for_the_relay_is_kept_until_it_is_refused_or_expires() {
+fn the_relay_gets_its_own_token_that_is_kept_until_it_is_refused_or_expires() {
     let fixture = Fixture::new();
+    assert!(fixture.account.relay_token().err() == Some(NoToken::SignedOut));
+    let fixture = Fixture::signed_in();
     let account = &fixture.account;
-    assert!(account.relay_token().err() == Some(NoToken::SignedOut));
-    account.start_email(EMAIL).unwrap();
-    account.verify_email("012345").unwrap();
     let first = account.relay_token().unwrap();
-    assert!(first.expose() == "relay-1" && account.relay_token().unwrap() == first);
-    assert!(!fixture.saved().unwrap().contains("relay-1"));
+    assert!(first.expose() == "access-2" && account.relay_token().unwrap() == first);
+    assert_eq!(fixture.token(), "access-1");
+    assert_eq!(fixture.server().asked, [REFRESH_RELAY]);
+    let saved = fixture.saved().unwrap();
+    assert!(saved.contains("refresh-2") && !saved.contains("access-2"));
 
     account.drop_relay_token(&first);
     let second = account.relay_token().unwrap();
-    assert!(second.expose() == "relay-2");
+    assert!(second.expose() == "access-3");
     account.drop_relay_token(&first);
     assert!(account.relay_token().unwrap() == second);
-
-    // The cloud does not know the token of this PC anymore, but renews it.
-    account.drop_relay_token(&second);
-    fixture.server().accepted = "another".to_owned();
-    fixture.server().expires_in = 30;
-    fixture.server().asked.clear();
-    assert!(account.relay_token().unwrap().expose() == "relay-3");
-    let renewed = [
-        "/v1/auth/relay-token",
-        "/v1/auth/refresh",
-        "/v1/auth/relay-token",
-    ];
-    assert_eq!(fixture.server().asked, renewed);
-    assert!(
-        account.relay_token().unwrap().expose() == "relay-4",
-        "about to expire"
-    );
 
     account.sign_out().unwrap();
     assert!(account.relay_token().err() == Some(NoToken::SignedOut));
 }
 
 #[test]
+fn a_refresh_whose_answer_was_lost_is_sent_again_until_the_cloud_repeats_it() {
+    let fixture = Fixture::signed_in();
+    fixture.server().troubles = vec![Trouble::Lost, Trouble::Busy, Trouble::Busy];
+    assert!(fixture.renew().unwrap().expose() == "access-2");
+    assert_eq!(fixture.server().asked, [REFRESH; 4]);
+    assert_eq!(fixture.server().live.len(), 1);
+    assert_eq!(fixture.view(), shown("free"));
+
+    fixture.server().troubles = vec![Trouble::Status(502), Trouble::Status(429)];
+    let limited = fixture.renew();
+    let reason = NoToken::Unavailable("rate_limited".to_owned());
+    assert!(limited.err() == Some(reason));
+    assert_eq!(fixture.view(), shown("free"));
+}
+
+#[test]
+fn a_refresh_that_stays_refused_ends_the_session_after_the_limit() {
+    let fixture = Fixture::signed_in();
+    fixture.server().troubles = [vec![Trouble::Lost], vec![Trouble::Busy; 100]].concat();
+    let start = Instant::now();
+    assert!(fixture.renew().err() == Some(NoToken::SignedOut));
+    let spent = start.elapsed();
+    assert!(spent > RESEND_LIMIT / 2 && spent < WAIT, "{spent:?}");
+    assert_eq!(fixture.view(), signed_out(Some(SESSION_ENDED)));
+}
+
+#[test]
 fn only_the_cloud_ends_a_session() {
     let fixture = Fixture::signed_in();
-    let token = fixture.account.token().unwrap();
     fixture.server().is_down = true;
-    let reason = NoToken::Unavailable("auth_not_configured".to_owned());
-    assert!(fixture.account.renew(&token).err() == Some(reason));
+    let reason = NoToken::Unavailable("unexpected_response".to_owned());
+    assert!(fixture.renew().err() == Some(reason));
     assert_eq!(fixture.view(), shown("free"));
 
     fixture.server().is_down = false;
+    fixture.server().asked.clear();
     fixture.server().live.clear();
-    assert!(fixture.account.renew(&token).err() == Some(NoToken::SignedOut));
+    assert!(fixture.renew().err() == Some(NoToken::SignedOut));
+    assert_eq!(fixture.server().asked, [REFRESH], "nothing was lost");
     assert_eq!(fixture.view(), signed_out(Some(SESSION_ENDED)));
     assert!(fixture.saved().is_none());
-    assert!(fixture.account.token().err() == Some(NoToken::SignedOut));
+    assert!(fixture.account.token(Resource::Api).err() == Some(NoToken::SignedOut));
 
-    let dir = tempfile::tempdir().unwrap();
-    let offline = open(&dir, "http://127.0.0.1:1");
-    assert_eq!(offline.start_email(EMAIL).unwrap_err(), "offline");
+    let fixture = Fixture::signed_in();
+    let nowhere = servers("http://127.0.0.1:1");
+    let offline = Account::open(fixture.dir.path(), nowhere, Box::new(|_| Ok(()))).unwrap();
+    let start = Instant::now();
+    let reason = NoToken::Unavailable("offline".to_owned());
+    assert!(offline.token(Resource::Api).err() == Some(reason));
+    assert!(start.elapsed() < RESEND_LIMIT / 2, "nothing was sent");
+}
+
+#[test]
+fn the_cloud_is_left_alone_for_as_long_as_it_asks() {
+    let fixture = Fixture::signed_in();
+    fixture.server().troubles = vec![Trouble::Status(429)];
+    let reason = NoToken::Unavailable("rate_limited".to_owned());
+    for _ in 0..3 {
+        assert!(fixture.renew().err() == Some(reason.clone()));
+    }
+    assert_eq!(fixture.server().asked, [REFRESH]);
+    assert_eq!(fixture.view(), shown("free"));
 }
 
 #[test]
 fn a_new_plan_arrives_with_a_new_token() {
     let fixture = Fixture::signed_in();
-    fixture.account.refresh().unwrap();
-    assert_eq!(fixture.server().asked, ["/v1/auth/me"]);
-
     fixture.server().plan = "pro";
     fixture.account.refresh().unwrap();
     assert_eq!(fixture.view(), shown("pro"));
-    assert!(fixture.account.token().unwrap().expose() == "access-2");
-
-    fixture.server().accepted = "another".to_owned();
-    fixture.account.refresh().unwrap();
-    assert!(fixture.account.token().unwrap().expose() == "access-3");
+    assert_eq!(fixture.token(), "access-2");
+    assert_eq!(fixture.server().asked, [REFRESH]);
 }
 
 #[test]
-fn a_call_that_needs_a_subscription_is_repeated_once() {
+fn a_call_is_repeated_once_with_a_new_token() {
     let fixture = Fixture::signed_in();
+    assert_eq!(fixture.call().unwrap(), json!({ "a": 1 }));
+    assert_eq!(fixture.server().asked, [CALL]);
+
+    fixture.server().asked.clear();
+    fixture.server().accepted = "another".to_owned();
+    assert_eq!(fixture.call().unwrap(), json!({ "a": 1 }));
+    assert_eq!(fixture.server().asked, [CALL, REFRESH, CALL]);
+
+    fixture.server().asked.clear();
     fixture.server().plan = "pro";
     fixture.server().needs_subscription = true;
-    let call = Call::Get("/v1/auth/me");
-    let answer = fixture.account.call::<Value>(call);
     let reason = NoToken::Unavailable("subscription_required".to_owned());
-    assert_eq!(answer.unwrap_err(), reason);
-    let asked = ["/v1/auth/me", "/v1/auth/refresh", "/v1/auth/me"];
-    assert_eq!(fixture.server().asked, asked);
+    assert_eq!(fixture.call().unwrap_err(), reason);
     assert_eq!(fixture.view(), shown("free"));
+    // The API has just said the same about a new token.
+    assert_eq!(fixture.call().unwrap_err(), reason);
+    assert_eq!(fixture.server().asked, [CALL, REFRESH, CALL, CALL]);
+
+    fixture.server().needs_subscription = false;
+    fixture.account.refresh().unwrap();
+    assert_eq!(fixture.view(), shown("pro"));
+    fixture.call().unwrap();
 }
 
 #[test]
@@ -559,34 +748,14 @@ fn signing_out_forgets_everything_even_offline() {
     assert_eq!(fixture.view(), signed_out(None));
     assert!(fixture.saved().is_none());
     assert!(fixture.server().live.is_empty());
-    assert_eq!(fixture.server().asked, ["/v1/auth/logout"]);
+    assert_eq!(fixture.server().asked, [REVOKE]);
+    assert_eq!(fixture.account.refresh().unwrap_err(), SIGNED_OUT);
 
     let fixture = Fixture::signed_in();
     fixture.server().is_down = true;
     fixture.account.sign_out().unwrap();
     assert!(fixture.saved().is_none());
-    assert_eq!(
-        open(&fixture.dir, &fixture.url).view(),
-        fixture.account.view()
-    );
-}
-
-#[test]
-fn signing_out_everywhere_needs_the_cloud() {
-    let fixture = Fixture::signed_in();
-    fixture.server().live.push("of-another-pc".to_owned());
-    fixture.server().is_down = true;
-    let refused = fixture.account.sign_out_everywhere();
-    assert_eq!(refused.unwrap_err(), "auth_not_configured");
-    assert_eq!(fixture.view(), shown("free"));
-
-    fixture.server().is_down = false;
-    fixture.account.sign_out_everywhere().unwrap();
-    assert!(fixture.server().live.is_empty());
-    assert!(fixture.saved().is_none());
-    assert_eq!(fixture.view(), signed_out(None));
-    let again = fixture.account.sign_out_everywhere();
-    assert_eq!(again.unwrap_err(), SIGNED_OUT);
+    assert_eq!(fixture.another().view(), fixture.account.view());
 }
 
 #[cfg(unix)]
@@ -598,29 +767,24 @@ fn a_renewed_session_that_cannot_be_saved_is_kept_and_saved_later() {
         let mode = fs::Permissions::from_mode(mode);
         fs::set_permissions(fixture.dir.path(), mode).unwrap();
     };
-    let first = fixture.account.token().unwrap();
-    fixture.account.renew(&first).unwrap();
+    fixture.renew().unwrap();
     let saved = fixture.saved();
 
     allow(0o500);
-    let second = fixture.account.token().unwrap();
-    let third = fixture.account.renew(&second).unwrap();
-    let fourth = fixture.account.renew(&third).unwrap();
+    fixture.renew().unwrap();
+    let kept = fixture.renew().unwrap();
     allow(0o700);
-    assert!(third.expose() == "access-3" && fourth.expose() == "access-4");
-    assert!(fixture.account.token().unwrap() == fourth);
+    assert!(kept.expose() == "access-4");
     assert!(fixture.saved() == saved);
     assert_eq!(fixture.view()["plan"], "free");
     assert_eq!(fixture.view()["problem"], NOT_SAVED);
 
-    let fifth = fixture.account.renew(&fourth).unwrap();
-    assert!(fifth.expose() == "access-5");
+    assert!(fixture.renew().unwrap().expose() == "access-5");
     assert_eq!(fixture.view(), shown("free"));
-    let opened = open(&fixture.dir, &fixture.url);
-    assert!(opened.token().unwrap() == fifth);
+    assert!(fixture.saved().unwrap().contains("refresh-5"));
 
     allow(0o500);
-    fixture.account.renew(&fifth).unwrap();
+    fixture.renew().unwrap();
     allow(0o700);
     fixture.account.sign_out().unwrap();
     assert!(
@@ -633,8 +797,8 @@ fn a_renewed_session_that_cannot_be_saved_is_kept_and_saved_later() {
 fn a_file_that_cannot_be_read_starts_signed_out_and_says_so() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.dir.path().join("account.json")).unwrap();
-    let opened = open(&fixture.dir, &fixture.url);
+    let opened = fixture.another();
     let view = serde_json::to_value(opened.view()).unwrap();
     assert_eq!(view, signed_out(Some(NOT_READABLE)));
-    assert!(opened.token().err() == Some(NoToken::SignedOut));
+    assert!(opened.token(Resource::Api).err() == Some(NoToken::SignedOut));
 }

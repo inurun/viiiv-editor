@@ -6,6 +6,18 @@ const RENDERED_ROWS = 100;
 
 export const AppState = { addEventListener: () => ({ remove: () => {} }) };
 export const Platform = { OS: "ios", isPad: false };
+const linkListeners: ((event: { url: string }) => void)[] = [];
+export const links = {
+  opened: [] as string[],
+  // As if the system had opened the app with this link.
+  arrive: (url: string) => linkListeners.forEach((listener) => listener({ url })),
+};
+export const Linking = {
+  addEventListener: (_: string, listener: (event: { url: string }) => void) =>
+    void linkListeners.push(listener),
+  getInitialURL: async () => null,
+  openURL: async (url: string) => void links.opened.push(url),
+};
 type Choice = { text: string; onPress?: () => void };
 export const alerts: { title: string; note: string; choices: Choice[] }[] = [];
 export const Alert = {

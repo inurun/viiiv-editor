@@ -3,7 +3,7 @@ import { after, before, test } from "node:test";
 
 import { MAX_ROOMS } from "../../src/limits.ts";
 import { startRelay } from "../relay.ts";
-import { CODE, startCloud } from "./cloud.ts";
+import { startCloud } from "./cloud.ts";
 import { startHost, until, type Host } from "./host.ts";
 import { startPhone } from "./phone.ts";
 
@@ -19,14 +19,15 @@ after(async () => {
 });
 
 const startOfficial = () =>
-  startHost("official", 1, { VIIIV_API_URL: cloud.url, VIIIV_RELAY_URL: relay.url });
+  startHost("official", 1, { VIIIV_AUTH_URL: cloud.url, VIIIV_RELAY_URL: relay.url });
 const linkOf = async (host: Host) => (await host.view()).link;
 const reaches = (host: Host, state: string) =>
   until(async () => (await linkOf(host)).state === state);
 
 async function signIn(host: Host, email: string) {
-  await host.run(`email ${email}`);
-  await host.run(`code ${CODE}`);
+  const { page } = await host.run<{ page: string }>("sign-in");
+  const back = await fetch(cloud.enter(page, email));
+  assert.equal(back.status, 200);
 }
 
 test("signing in opens the Relay to the Host and its phones, and signing out closes it", async () => {
@@ -34,10 +35,11 @@ test("signing in opens the Relay to the Host and its phones, and signing out clo
   const email = "person@example.com";
   try {
     assert.equal((await linkOf(host)).state, "signedOut");
-    await host.run(`email ${email}`);
-    await assert.rejects(host.run("code 999999"), /invalid_code/);
+    const { page } = await host.run<{ page: string }>("sign-in");
+    const back = cloud.enter(page, email);
+    assert.equal((await fetch(back.replace("state=", "state=a"))).status, 404);
     assert.equal((await linkOf(host)).state, "signedOut");
-    await host.run(`code ${CODE}`);
+    assert.equal((await fetch(back)).status, 200);
     await reaches(host, "online");
 
     const phone = startPhone(await host.offer());
@@ -45,7 +47,7 @@ test("signing in opens the Relay to the Host and its phones, and signing out clo
       await phone.ready();
       assert.equal(await phone.edit(1, "through the official Relay"), undefined);
       const { account, accountManager } = phone.host;
-      assert.deepEqual(account.get(), { plan: "free", email, signIn: null, problem: null });
+      assert.deepEqual(account.get(), { plan: "free", email, isSigningIn: false, problem: null });
       cloud.subscribe(email);
       await accountManager.refresh();
       await until(() => account.get()?.plan === "pro");
@@ -66,6 +68,33 @@ test("signing in opens the Relay to the Host and its phones, and signing out clo
     }
   } finally {
     await host.close();
+  }
+});
+
+test("a phone signs in the PC with its own browser over another Relay", async () => {
+  const open = await startRelay();
+  const host = await startHost(open.url, 1, {
+    VIIIV_AUTH_URL: cloud.url,
+    VIIIV_RELAY_URL: relay.url,
+  });
+  const phone = startPhone(await host.offer());
+  try {
+    await phone.ready();
+    const { account, accountManager } = phone.host;
+    const page = await accountManager.startSignInOnDevice();
+    await until(() => account.get()?.isSigningIn === true);
+    const back = cloud.enter(page, "phone@example.com");
+    assert.ok(back.startsWith("work.inurun.viiiv:/oauth/callback?"));
+    const wrong = accountManager.finishSignIn(back.replace("state=", "state=a"));
+    await assert.rejects(wrong, (reason) => reason === "wrong_return");
+    await accountManager.finishSignIn(back);
+    await until(() => account.get()?.plan === "free");
+    await host.run("relay official");
+    await reaches(host, "online");
+  } finally {
+    phone.host.stop();
+    await host.close();
+    await open.close();
   }
 });
 

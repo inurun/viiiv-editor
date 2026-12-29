@@ -1,10 +1,10 @@
 export {
   describeProblem,
   PLANS,
+  RETURN_NOTE,
   SIGN_OUT_NOTE,
   type Account,
   type AccountManager,
-  type SignIn,
 } from "./account.ts";
 export { useAudio } from "./audio.ts";
 export { COMMAND_WARNING, describe, runsCommand } from "./describe.ts";

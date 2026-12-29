@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use viiiv_core::{ClientId, Kind, RowId};
-use viiiv_host::{Desk, NO_SCRIPT, ProjectId, Role, ScriptKey, Seat};
+use viiiv_host::{Desk, NO_SCRIPT, ProjectId, Role, ScriptKey, Seat, Servers};
 use viiiv_plugin_host::{Origin, PluginId};
 
 use super::*;
@@ -18,11 +18,9 @@ const NO_CLOUD: &str = "http://127.0.0.1:1";
 
 fn sign_in(dir: &TempDir) {
     let session = json!({
+        "client": "viiiv-desktop",
         "user": { "id": "1", "email": "person@example.com", "plan": "pro" },
-        "access_token": "secret.access.token",
-        "access_expires_at": u32::MAX,
         "refresh_token": "secret-refresh-token",
-        "refresh_expires_at": u32::MAX,
     });
     std::fs::write(dir.path().join("account.json"), session.to_string()).unwrap();
 }
@@ -77,7 +75,11 @@ impl Host {
             })
             .unwrap();
         }
-        let account = Account::open(dir.path(), cloud, Box::new(|_| Ok(()))).unwrap();
+        let servers = Servers {
+            auth: cloud,
+            api: cloud,
+        };
+        let account = Account::open(dir.path(), servers, Box::new(|_| Ok(()))).unwrap();
         let remote = Remote::start(desk.clone(), account.clone(), official, dir.path()).unwrap();
         let (queue, waiting) = mpsc::channel(MAX_WAITING_FRAMES);
         Self {
@@ -591,7 +593,12 @@ fn refusing(status: &'static str) -> (String, std::sync::mpsc::Receiver<String>)
 /// A cloud that gives out numbered tokens for the relay.
 fn cloud() -> (String, std::sync::mpsc::Receiver<String>) {
     let (address, heard) = answering(|count| {
-        let body = json!({ "relay_token": format!("secret.relay.{count}"), "expires_in": 900 });
+        let body = json!({
+            "access_token": format!("secret.relay.{count}"),
+            "expires_in": 900,
+            "refresh_token": format!("secret-refresh-token-{count}"),
+            "user": { "id": "1", "email": "person@example.com", "plan": "pro" },
+        });
         let body = body.to_string();
         let length = body.len();
         format!("200 OK\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}")
@@ -609,20 +616,32 @@ fn answering(
     std::thread::spawn(move || {
         for (count, stream) in listener.incoming().enumerate() {
             let mut stream = stream.unwrap();
-            let mut head = Vec::new();
+            let mut request = Vec::new();
             let mut part = [0; 4096];
-            while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+            while !is_complete(&request) {
                 let length = stream.read(&mut part).unwrap();
-                head.extend_from_slice(&part[..length]);
+                request.extend_from_slice(&part[..length]);
             }
             let answer = format!("HTTP/1.1 {}", answer(count + 1));
             stream.write_all(answer.as_bytes()).unwrap();
-            if asked.send(String::from_utf8(head).unwrap()).is_err() {
+            if asked.send(String::from_utf8(request).unwrap()).is_err() {
                 return;
             }
         }
     });
     (address, heard)
+}
+
+fn is_complete(request: &[u8]) -> bool {
+    let request = String::from_utf8_lossy(request).to_ascii_lowercase();
+    request.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+        let length = head
+            .split_once("content-length: ")
+            .map_or("0", |(_, rest)| {
+                rest.split("\r\n").next().unwrap_or_default()
+            });
+        body.len() >= length.parse().unwrap()
+    })
 }
 
 #[test]
@@ -646,11 +665,13 @@ fn only_the_official_relay_gets_the_token() {
         let (line, headers) = request.split_once("\r\n").unwrap();
         assert!(!line.contains("secret"), "{line}");
         assert!(headers.contains("viiiv.relay.v1, viiiv.jwt.secret.relay.1\r\n"));
-        assert!(!headers.contains("secret.access"), "{headers}");
+        assert!(!headers.contains("secret-refresh"), "{headers}");
     }
     let request = asked_cloud.recv_timeout(WAIT).unwrap();
-    assert!(request.starts_with("POST /v1/auth/relay-token "));
-    assert!(request.contains("Bearer secret.access.token\r\n"));
+    assert!(request.starts_with("POST /api/auth/oauth2/token "));
+    let resource = "resource=https%3A%2F%2Frelay.viiiv.inurun.work";
+    assert!(request.ends_with(resource), "{request}");
+    assert!(request.contains("refresh_token=secret-refresh-token&"));
     assert!(
         asked_cloud.try_recv().is_err(),
         "a token was not used again"
@@ -733,7 +754,7 @@ fn a_device_sees_the_account_but_no_token() {
     let account = json!({
         "plan": "pro",
         "email": "person@example.com",
-        "signIn": null,
+        "isSigningIn": false,
         "problem": null,
     });
     assert_eq!(first, json!({ "type": "account", "account": account }));
@@ -742,9 +763,19 @@ fn a_device_sees_the_account_but_no_token() {
     let account = host.hear_a(&phone, "account")["account"].clone();
     assert_eq!(account["plan"], "none");
     assert_eq!(host.hear_a(&phone, "managed")["error"], Value::Null);
-    let start = json!({ "type": "startEmail", "email": "person@example.com" });
-    host.tell(&phone, &manage(2, &start));
-    assert_eq!(host.hear_a(&phone, "managed")["error"], "offline");
+    host.tell(
+        &phone,
+        &manage(2, &json!({ "type": "startSignInOnDevice" })),
+    );
+    let account = host.hear_a(&phone, "account")["account"].clone();
+    assert_eq!(account["isSigningIn"], true);
+    let managed = host.hear_a(&phone, "managed");
+    let page = managed["page"].as_str().unwrap();
+    assert!(page.contains("client_id=viiiv-mobile&redirect_uri=work.inurun.viiiv%3A%2Foauth"));
+    let url = "work.inurun.viiiv:/oauth/callback?code=a&state=b";
+    let finish = json!({ "type": "finishSignIn", "url": url });
+    host.tell(&phone, &manage(3, &finish));
+    assert_eq!(host.hear_a(&phone, "managed")["error"], "wrong_return");
 }
 
 const PLAIN: &str = "viiiv.plain-speaker";
@@ -859,7 +890,9 @@ fn a_guest_manages_nothing_and_never_sees_the_store_or_the_account() {
         json!({ "type": "reload", "plugin": PLAIN }),
         json!({ "type": "sideload", "from": "/etc/passwd" }),
         json!({ "type": "updateApp", "version": "1.0.0" }),
-        json!({ "type": "startEmail", "email": "person@example.com" }),
+        json!({ "type": "startSignIn" }),
+        json!({ "type": "startSignInOnDevice" }),
+        json!({ "type": "finishSignIn", "url": "work.inurun.viiiv:/oauth/callback" }),
         json!({ "type": "signOut" }),
     ];
     for (id, action) in (1..).zip(&actions) {

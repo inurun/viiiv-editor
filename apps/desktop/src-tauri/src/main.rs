@@ -15,8 +15,8 @@ use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Kind, RowId, Ver};
 use viiiv_host::{
-    Account, AccountView, App, Desk, Match, OFFICIAL_CLOUD, Panel, Permit, Person, ProjectId,
-    ProjectView, Reported, ScriptId, ScriptKey, Store, Window,
+    Account, AccountView, App, Desk, Match, Panel, Permit, Person, ProjectId, ProjectView,
+    Reported, ScriptId, ScriptKey, Servers, Store, Window,
 };
 use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, WasmHash};
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
@@ -453,18 +453,14 @@ async fn ask(
 }
 
 #[tauri::command]
-async fn start_email(account: SignedIn<'_>, email: String) -> Reported<()> {
-    ask(account, move |account| account.start_email(&email)).await
+async fn start_sign_in(account: SignedIn<'_>) -> Reported<()> {
+    ask(account, Account::start_sign_in).await
 }
 
+/// For a person who had to copy the URL, because the browser did not come back by itself.
 #[tauri::command]
-async fn verify_email(account: SignedIn<'_>, code: String) -> Reported<()> {
-    ask(account, move |account| account.verify_email(&code)).await
-}
-
-#[tauri::command]
-async fn start_google(account: SignedIn<'_>) -> Reported<()> {
-    ask(account, Account::start_google).await
+async fn finish_sign_in(account: SignedIn<'_>, url: String) -> Reported<()> {
+    ask(account, move |account| account.finish_sign_in(&url)).await
 }
 
 #[tauri::command(async)]
@@ -480,6 +476,11 @@ async fn refresh_account(account: SignedIn<'_>) -> Reported<()> {
 #[tauri::command]
 async fn sign_out(account: SignedIn<'_>) -> Reported<()> {
     ask(account, |account| account.sign_out()).await
+}
+
+#[tauri::command(async)]
+fn open_account_page(account: SignedIn) -> Reported<()> {
+    account.open_account_page()
 }
 
 /// A release asks only the official servers, because they get the tokens of the account.
@@ -540,12 +541,12 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         forget_joined,
         account,
         watch_account,
-        start_email,
-        verify_email,
-        start_google,
+        start_sign_in,
+        finish_sign_in,
         cancel_sign_in,
         refresh_account,
-        sign_out
+        sign_out,
+        open_account_page
     ]
 }
 
@@ -570,8 +571,11 @@ fn main() -> tauri::Result<()> {
                 desk = desk.with_catalog(catalog);
             }
             let desk = Arc::new(desk);
-            let cloud = server("VIIIV_API_URL", OFFICIAL_CLOUD);
-            let account = Account::open(&dir, &cloud, Box::new(browser::open))?;
+            let servers = Servers {
+                auth: &server("VIIIV_AUTH_URL", Servers::OFFICIAL.auth),
+                api: &server("VIIIV_API_URL", Servers::OFFICIAL.api),
+            };
+            let account = Account::open(&dir, servers, Box::new(browser::open))?;
             let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
             app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
             app.manage(Joined::new(&dir));

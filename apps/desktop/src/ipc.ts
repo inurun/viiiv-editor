@@ -150,13 +150,15 @@ export const ipc = {
 
 // The Host asks a server, which must not hold up edits.
 export const accountManager: AccountManager = {
-  startEmail: (email) => request<void>("start_email", { email }),
-  verifyEmail: (code) => request<void>("verify_email", { code }),
-  startGoogle: () => request<void>("start_google"),
+  startSignIn: () => request<void>("start_sign_in"),
+  finishSignIn: (url) => request<void>("finish_sign_in", { url }),
   cancelSignIn: () => request<void>("cancel_sign_in"),
   refresh: () => request<void>("refresh_account"),
   signOut: () => request<void>("sign_out"),
 };
+
+// Opens in the browser of this PC, even from the window of a joined Host.
+export const openAccountPage = () => request<void>("open_account_page");
 
 // Downloads take long on purpose, so they neither hold up edits nor count as slow.
 export const manager: Manager = {
