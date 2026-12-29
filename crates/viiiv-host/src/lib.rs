@@ -15,7 +15,9 @@ pub use desk::{Desk, MAX_OPEN_SCRIPTS, Reported, Store};
 pub use people::{Change, Person, Place, Role};
 pub use permit::Permit;
 pub use private::save_private;
-pub use projects::{NO_SCRIPT, ProjectId, ProjectView, ScriptId, ScriptKey, default_script};
+pub use projects::{
+    NO_SCRIPT, ProjectId, ProjectView, ScriptId, ScriptKey, ScriptView, default_script,
+};
 pub use seat::{Panel, Seat};
 pub use session::{Match, RowView, Session, Window, describe, last_of};
 pub use shelf::{CatalogState, OfferView, PluginView, StoreView};

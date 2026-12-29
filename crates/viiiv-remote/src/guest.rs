@@ -18,7 +18,7 @@ use crate::grant::Grant;
 use crate::link::Frames;
 use crate::remote::Remote;
 use crate::store::DeviceKey;
-use crate::wire::{FromDevice, Manage, Request, Shared, ToDevice, Work, artifact_header};
+use crate::wire::{FromDevice, Manage, Request, RowsWork, Shared, ToDevice, Work, artifact_header};
 
 const ARTIFACT_PART_BYTES: u64 = 48 << 10;
 const MAX_CLIENT_CHARS: usize = 64;
@@ -723,16 +723,19 @@ impl Rows {
         let author = ClientId::from(format!("{}/{client}", device.id()));
         standing.settle(&client, settled);
 
-        let (body, plugin) = match action.into() {
-            Work::Commit(body) => (body, None),
-            Work::Plugin(plugin, view, event) => {
-                let subject = view.subject().into_iter();
-                let inputs = subject.map(|row| (row, Field::Row)).collect();
-                (Body::Effect { inputs }, Some((plugin, view, event)))
+        // The edits of `rows` are made once the script is locked.
+        let (body, rows, plugin) = match action.into() {
+            Work::Commit(body) => (body, None, None),
+            Work::Rows(rows) => (Body::Edit(Vec::new()), Some(rows), None),
+            Work::Plugin(plugin, events) => {
+                let subjects = events.iter().filter_map(|(view, _)| view.subject());
+                let inputs = subjects.map(|row| (row, Field::Row)).collect();
+                (Body::Effect { inputs }, None, Some((plugin, events)))
             }
         };
-        let inserted = match &body {
-            Body::Edit(edits) => match edits.as_slice() {
+        let inserted = match (&body, &rows) {
+            (_, Some(RowsWork::InsertLike { texts, .. })) => texts.len() as u64,
+            (Body::Edit(edits), _) => match edits.as_slice() {
                 [Edit::Insert { rows, .. }] => rows.len() as u64,
                 _ => 0,
             },
@@ -742,7 +745,7 @@ impl Rows {
             Body::Undo | Body::Redo => NOTHING_TO_REPLAY,
             Body::Edit(_) | Body::Effect { .. } => CONFLICT,
         };
-        let request = viiiv_core::Request {
+        let mut request = viiiv_core::Request {
             seq,
             settled,
             base,
@@ -755,11 +758,20 @@ impl Rows {
             None => self.stage.seat(&at),
         };
         let handled = seat.and_then(|seat| {
+            let speakers = match &rows {
+                Some(RowsWork::InsertLike { .. }) => seat.speaker_namespaces()?,
+                _ => Vec::new(),
+            };
             let handled = seat.edit(&author, |session| {
                 // Other edits may have kept this one waiting. A new grant waits for this one.
                 let grant = standing.grant();
                 if !grant.as_ref().is_some_and(|grant| grant.allows(&at)) {
                     return Err(NOT_SHARED.to_owned());
+                }
+                if let Some(rows) = rows {
+                    // Nothing at all is refused like a conflict, and the number of the request is used up.
+                    let edits = rows.edits(session, &speakers).unwrap_or_default();
+                    request.body = Body::Edit(edits);
                 }
                 let handled = session.receive(&author, request);
                 handled.map_err(|error| describe(&error))
@@ -767,7 +779,7 @@ impl Rows {
             handled.map(|handled| (handled, seat))
         });
         let result = match (handled, plugin) {
-            (Ok((Handled::RunEffect, seat)), Some((plugin, view, event))) => {
+            (Ok((Handled::RunEffect, seat)), Some((plugin, events))) => {
                 let finished = Finished::default();
                 standing.with_ledger(&client, |all| all.insert(seq, finished.clone()));
                 let task = Task::Event {
@@ -778,8 +790,7 @@ impl Rows {
                     author,
                     base,
                     plugin,
-                    view,
-                    event,
+                    events,
                 };
                 let _ = self.tasks.send(task);
                 return;
@@ -828,8 +839,7 @@ enum Task {
         author: ClientId,
         base: Ver,
         plugin: PluginId,
-        view: View,
-        event: Event,
+        events: Vec<(View, Event)>,
     },
     /// The device missed the reply of an event.
     Repeat {
@@ -880,18 +890,17 @@ impl Plugins {
                 author,
                 base,
                 plugin,
-                view,
-                event,
+                events,
             } => {
-                let sent = if !self.stage.may_use(view.surface) {
+                let mut surfaces = events.iter().map(|(view, _)| view.surface);
+                let sent = if !surfaces.all(|surface| self.stage.may_use(surface)) {
                     Err(NOT_ALLOWED.to_owned())
                 } else if self.stage.may_show(seat.key()) {
-                    seat.send(
+                    seat.send_all(
                         &author,
                         base,
                         &plugin,
-                        view,
-                        event,
+                        events,
                         self.stage.permit(seat.key()),
                     )
                 } else {

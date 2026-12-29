@@ -1,14 +1,17 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
+use viiiv_core::{Kind, Row};
 use viiiv_plugin_host::{is_portable_name, is_shown};
 
 use crate::desk::Reported;
@@ -20,11 +23,15 @@ const PROJECTS: &str = "projects";
 const SCRIPTS: &str = "scripts";
 const SCRIPT_FILE: &str = "script.jsonl";
 const DEFAULT: &str = "default";
-const DEFAULT_NAME: &str = "既定の Project";
+const DEFAULT_NAME: &str = "Default Project";
 
 const MAX_NAME_CHARS: usize = 60;
 const MAX_PROJECTS: usize = 1_000;
 const MAX_SCRIPTS: usize = 1_000;
+const MAX_PREVIEW_CHARS: usize = 200;
+
+/// The app knows it by this, and asks whether to make one there.
+const NOT_A_PROJECT: &str = "this folder is not a Project yet";
 
 pub(crate) const NO_PROJECT: &str = "this Project does not exist";
 /// Also the answer to a device that may not know that the script exists.
@@ -136,6 +143,82 @@ pub struct ProjectView {
     /// Only for a folder that a person registered. No device may see it.
     pub path: Option<PathBuf>,
     pub scripts: Vec<ScriptId>,
+    /// When a window of this PC showed it last, in milliseconds since 1970.
+    pub opened_ms: Option<u64>,
+    /// The folder is not there, such as on a drive that was taken out.
+    pub is_missing: bool,
+}
+
+/// What a person sees of a script without opening it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptView {
+    id: ScriptId,
+    /// The first line that has a text.
+    preview: Box<str>,
+    lines: usize,
+    /// When the last line ends. Nothing if no line has a time.
+    length_ms: Option<u32>,
+    edited_ms: Option<u64>,
+    /// The first row that has the text that a person looks for.
+    found: Option<Box<str>>,
+}
+
+impl ScriptView {
+    pub(crate) fn is(&self, id: &ScriptId) -> bool {
+        self.id == *id
+    }
+
+    /// Takes `rows` instead of what the file has.
+    pub(crate) fn review<'a>(&mut self, rows: impl Iterator<Item = &'a Row>, query: &str) {
+        *self = Self::of(
+            self.id.clone(),
+            self.edited_ms,
+            rows.map(Cow::Borrowed),
+            query,
+        );
+    }
+
+    fn of<'a>(
+        id: ScriptId,
+        edited_ms: Option<u64>,
+        rows: impl Iterator<Item = Cow<'a, Row>>,
+        query: &str,
+    ) -> Self {
+        let query = query.to_lowercase();
+        let mut view = Self {
+            id,
+            preview: "".into(),
+            lines: 0,
+            length_ms: None,
+            edited_ms,
+            found: None,
+        };
+        for row in rows {
+            if view.found.is_none() && !query.is_empty() && row.text.to_lowercase().contains(&query)
+            {
+                view.found = Some(shorten(&row.text));
+            }
+            if row.kind != Kind::Line {
+                continue;
+            }
+            view.lines += 1;
+            view.length_ms = view.length_ms.max(row.time.end_ms());
+            if view.preview.is_empty() {
+                view.preview = shorten(row.text.trim());
+            }
+        }
+        view
+    }
+}
+
+fn shorten(text: &str) -> Box<str> {
+    text.chars().take(MAX_PREVIEW_CHARS).collect()
+}
+
+fn millis(time: SystemTime) -> Option<u64> {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    since.as_millis().try_into().ok()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -145,6 +228,8 @@ struct Entry {
     /// Nothing for a project in the folder of the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    opened_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -191,6 +276,7 @@ impl Projects {
                     id,
                     name,
                     path: None,
+                    opened_ms: None,
                 });
             }
         }
@@ -213,6 +299,8 @@ impl Projects {
         let entries = self.entries().clone();
         let view = |entry: Entry| ProjectView {
             scripts: scripts_in(&self.root_of(&entry)),
+            is_missing: !self.root_of(&entry).is_dir(),
+            opened_ms: entry.opened_ms,
             id: entry.id,
             name: entry.name,
             path: entry.path,
@@ -234,8 +322,93 @@ impl Projects {
         })
     }
 
-    /// Takes a folder of this PC as it is.
-    pub(crate) fn register(&self, path: &str) -> Reported<ProjectId> {
+    /// Takes a folder of this PC as it is, or makes it a project if `can_make`.
+    pub(crate) fn register(&self, path: &str, can_make: bool) -> Reported<ProjectId> {
+        let path = self.folder(path)?;
+        let known = |entry: &&Entry| entry.path.as_ref() == Some(&path);
+        if let Some(entry) = self.entries().iter().find(known) {
+            return Ok(entry.id.clone());
+        }
+        let is_new = scripts_of(&path).is_err();
+        if is_new && !can_make {
+            return Err(NOT_A_PROJECT.to_owned());
+        }
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = name.to_string_lossy();
+        let name = name.chars().take(MAX_NAME_CHARS).collect();
+        self.add(name, Some(path), |root| {
+            if is_new {
+                make_script(root, &ScriptId::default())?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Tells where a registered folder has gone.
+    pub(crate) fn relocate(&self, id: &ProjectId, path: &str) -> Reported<()> {
+        let path = self.folder(path)?;
+        scripts_of(&path).map_err(|_| NOT_A_PROJECT)?;
+        let is_taken = |entry: &Entry| entry.id != *id && entry.path.as_ref() == Some(&path);
+        if self.entries().iter().any(is_taken) {
+            return Err("this folder is another Project already".to_owned());
+        }
+        self.update(id, |entry| {
+            if entry.path.is_none() {
+                return Err("only a registered folder can be somewhere else".to_owned());
+            }
+            entry.path = Some(path);
+            Ok(())
+        })
+    }
+
+    /// Remembers that a window shows the project now.
+    pub(crate) fn opened(&self, id: &ProjectId) -> Reported<()> {
+        self.update(id, |entry| {
+            entry.opened_ms = millis(SystemTime::now());
+            Ok(())
+        })
+    }
+
+    fn update(
+        &self,
+        id: &ProjectId,
+        update: impl FnOnce(&mut Entry) -> Reported<()>,
+    ) -> Reported<()> {
+        let mut entries = self.entries();
+        let mut changed = entries.clone();
+        let found = changed.iter_mut().find(|entry| entry.id == *id);
+        update(found.ok_or(NO_PROJECT)?)?;
+        self.save(&changed).map_err(|error| error.to_string())?;
+        *entries = changed;
+        Ok(())
+    }
+
+    /// The scripts of a project as their files are. An edit that is only in the journal of one is missing.
+    pub(crate) fn scripts(&self, id: &ProjectId, query: &str) -> Reported<Vec<ScriptView>> {
+        let entries = self.entries();
+        let entry = entries.iter().find(|entry| entry.id == *id);
+        let root = self.root_of(entry.ok_or(NO_PROJECT)?);
+        drop(entries);
+        let folder = root.join(SCRIPTS);
+        let view = |id: ScriptId| {
+            let path = folder.join(id.as_str()).join(SCRIPT_FILE);
+            // A damaged file tells what is wrong once a person opens it.
+            let file = fs::File::open(&path).ok();
+            let edited = file.as_ref().and_then(|file| file.metadata().ok());
+            let edited = edited.and_then(|file| file.modified().ok());
+            let lines = file
+                .into_iter()
+                .flat_map(|file| BufReader::new(file).lines());
+            // The first line is about the file itself.
+            let rows = lines.skip(1).map_while(Result::ok);
+            let rows = rows.filter_map(|line| serde_json::from_str(&line).ok());
+            ScriptView::of(id, edited.and_then(millis), rows.map(Cow::Owned), query)
+        };
+        Ok(scripts_in(&root).into_iter().map(view).collect())
+    }
+
+    /// The full path of a folder that can be a project.
+    fn folder(&self, path: &str) -> Reported<PathBuf> {
         let path = Path::new(path.trim());
         if !path.is_absolute() {
             return Err("a Project needs the full path of its folder".to_owned());
@@ -252,14 +425,7 @@ impl Projects {
         if path.starts_with(&own) || own.starts_with(&path) {
             return Err("this folder belongs to viiiv itself".to_owned());
         }
-        let known = |entry: &&Entry| entry.path.as_ref() == Some(&path);
-        if let Some(entry) = self.entries().iter().find(known) {
-            return Ok(entry.id.clone());
-        }
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        let name = name.to_string_lossy();
-        let name = name.chars().take(MAX_NAME_CHARS).collect();
-        self.add(name, Some(path), |_| Ok(()))
+        Ok(path)
     }
 
     fn add(
@@ -274,7 +440,12 @@ impl Projects {
         }
         let added = || {
             let id = ProjectId::random()?;
-            let entry = Entry { id, name, path };
+            let entry = Entry {
+                id,
+                name,
+                path,
+                opened_ms: None,
+            };
             prepare(&self.root_of(&entry))?;
             let mut changed = entries.clone();
             changed.push(entry.clone());
@@ -471,8 +642,10 @@ mod tests {
         projects.create_script(&key).unwrap();
         assert!(projects.create_script(&key).is_err(), "there already");
         let outside = tempfile::tempdir().unwrap();
-        let external = projects.register(outside.path().to_str().unwrap()).unwrap();
-        let again = projects.register(outside.path().to_str().unwrap());
+        let external = projects
+            .register(outside.path().to_str().unwrap(), true)
+            .unwrap();
+        let again = projects.register(outside.path().to_str().unwrap(), true);
         assert_eq!(again.unwrap(), external);
         for name in ["", "  ", "a\u{202e}b"] {
             assert!(projects.create(name).is_err(), "{name:?}");
@@ -511,7 +684,7 @@ mod tests {
             Path::new("app"),
         ] {
             assert!(
-                projects.register(path.to_str().unwrap()).is_err(),
+                projects.register(path.to_str().unwrap(), true).is_err(),
                 "{path:?}"
             );
         }
@@ -538,8 +711,39 @@ mod tests {
 
         let other = tempfile::tempdir().unwrap();
         symlink(outside.path().join("scripts"), other.path().join("scripts")).unwrap();
-        let other = projects.register(other.path().to_str().unwrap()).unwrap();
-        assert!(projects.find(&key(&other)).is_err());
-        assert!(projects.create_script(&key(&other)).is_err());
+        for can_make in [false, true] {
+            let refused = projects.register(other.path().to_str().unwrap(), can_make);
+            assert!(refused.is_err(), "{can_make}");
+        }
+    }
+
+    #[test]
+    fn a_folder_becomes_a_project_only_if_a_person_wants_it_and_is_found_again() {
+        let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let projects = Projects::open(dir.path()).unwrap();
+        let (old, new) = (outside.path().join("old"), outside.path().join("new"));
+        fs::create_dir(&old).unwrap();
+        let refused = projects.register(old.to_str().unwrap(), false);
+        assert_eq!(refused, Err(NOT_A_PROJECT.to_owned()));
+        assert!(!old.join(SCRIPTS).exists());
+        let id = projects.register(old.to_str().unwrap(), true).unwrap();
+        let find = |id: &ProjectId| {
+            let mut all = projects.view().into_iter();
+            all.find(|view| view.id == *id).unwrap()
+        };
+        assert_eq!(find(&id).scripts, [ScriptId::default()]);
+        assert_eq!((find(&id).is_missing, find(&id).opened_ms), (false, None));
+        projects.opened(&id).unwrap();
+        assert!(find(&id).opened_ms.is_some());
+
+        fs::rename(&old, &new).unwrap();
+        assert!(find(&id).is_missing);
+        let empty = outside.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(projects.relocate(&id, empty.to_str().unwrap()).is_err());
+        projects.relocate(&id, new.to_str().unwrap()).unwrap();
+        assert!(!find(&id).is_missing);
+        let default = ProjectId::default();
+        assert!(projects.relocate(&default, new.to_str().unwrap()).is_err());
     }
 }

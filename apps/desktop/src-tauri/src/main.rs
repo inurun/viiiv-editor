@@ -17,9 +17,9 @@ use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
     Account, AccountView, App, Desk, Match, Panel, Permit, Person, ProjectId, ProjectView,
-    Reported, ScriptId, ScriptKey, Servers, Store, Window,
+    Reported, ScriptId, ScriptKey, ScriptView, Servers, Store, Window,
 };
-use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, View, WasmHash};
+use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, Surface, View, WasmHash};
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
 
 use crate::joined::{Joined, JoinedHost, JoinedName};
@@ -33,8 +33,13 @@ type Here<'a> = State<'a, Windows>;
 
 /// What this window is for. Only the window of a joined Host learns the key for it.
 #[tauri::command(async)]
-fn subject(window: WebviewWindow, hosts: Hosts) -> Reported<Subject> {
-    windows::subject(window.label(), &hosts)
+fn subject(window: WebviewWindow, desk: Managed, hosts: Hosts) -> Reported<Subject> {
+    let subject = windows::subject(window.label(), &hosts)?;
+    if let Subject::Project { id } = &subject {
+        // The window works without it.
+        let _ = desk.project_opened(id);
+    }
+    Ok(subject)
 }
 
 #[tauri::command(async)]
@@ -55,8 +60,19 @@ fn create_project(desk: Managed, name: String) -> Reported<ProjectId> {
 }
 
 #[tauri::command(async)]
-fn register_project(desk: Managed, path: String) -> Reported<ProjectId> {
-    desk.register_project(&path)
+fn register_project(desk: Managed, path: String, can_make: bool) -> Reported<ProjectId> {
+    desk.register_project(&path, can_make)
+}
+
+#[tauri::command(async)]
+fn relocate_project(desk: Managed, project: ProjectId, path: String) -> Reported<()> {
+    desk.relocate_project(&project, &path)
+}
+
+/// What the scripts of the project of this window are about.
+#[tauri::command(async)]
+fn script_views(window: WebviewWindow, desk: Managed, query: String) -> Reported<Vec<ScriptView>> {
+    desk.script_views(&windows::project_of(window.label())?, &query)
 }
 
 #[tauri::command(async)]
@@ -170,6 +186,10 @@ fn replace_text(
 }
 
 #[tauri::command(async)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a command gets every argument by its name"
+)]
 fn insert_rows(
     window: WebviewWindow,
     windows: Here,
@@ -178,12 +198,60 @@ fn insert_rows(
     after: Option<RowId>,
     kind: Kind,
     texts: Vec<Box<str>>,
+    like: Option<RowId>,
 ) -> Reported<RowId> {
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
+    let speakers = seat.speaker_namespaces()?;
     seat.edit(&author, |session| {
-        session.insert_all(&author, after, kind, texts)
+        session.insert_like(&author, after, kind, texts, like, &speakers)
     })
+}
+
+#[tauri::command(async)]
+fn duplicate_rows(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    ids: Vec<RowId>,
+    base: Ver,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| {
+        let copies = session.duplication(&ids)?;
+        session.commit(&author, copies, base)
+    })
+}
+
+#[tauri::command(async)]
+fn merge_rows(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    ids: Vec<RowId>,
+    base: Ver,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| {
+        let merged = session.merging(&ids)?;
+        session.commit(&author, merged, base)
+    })
+}
+
+#[tauri::command(async)]
+fn row_texts(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    ids: Vec<RowId>,
+) -> Reported<Vec<Box<str>>> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.with(|session| session.texts(&ids))
 }
 
 #[tauri::command(async)]
@@ -318,6 +386,35 @@ fn plugin_slot(
     let author = author(window.label());
     let event = Event::SlotChanged { view, slot, value };
     seat.send(&author, base, &plugin, view, event, Permit::always())
+}
+
+/// Sets the same slot of every row.
+#[tauri::command(async)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a command gets every argument by its name"
+)]
+fn plugin_slots(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    plugin: PluginId,
+    surface: Surface,
+    rows: Vec<RowId>,
+    slot: String,
+    value: SlotValue,
+    base: Ver,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    let events = rows.into_iter().map(|row| {
+        let row = Some(row);
+        let view = View { surface, row };
+        let (slot, value) = (slot.clone(), value.clone());
+        (view, Event::SlotChanged { view, slot, value })
+    });
+    seat.send_all(&author, base, &plugin, events.collect(), Permit::always())
 }
 
 #[tauri::command(async)]
@@ -564,6 +661,8 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         watch_projects,
         create_project,
         register_project,
+        relocate_project,
+        script_views,
         unregister_project,
         open_project,
         create_script,
@@ -575,6 +674,9 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         outline,
         replace_text,
         insert_rows,
+        duplicate_rows,
+        merge_rows,
+        row_texts,
         delete_rows,
         set_text,
         set_time,
@@ -584,6 +686,7 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         panels,
         plugin_action,
         plugin_slot,
+        plugin_slots,
         artifact,
         store,
         watch_store,

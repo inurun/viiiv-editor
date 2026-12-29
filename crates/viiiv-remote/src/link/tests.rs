@@ -1310,6 +1310,56 @@ fn a_device_sets_times_and_changes_many_rows_at_once() {
 }
 
 #[test]
+fn a_device_copies_and_merges_rows_and_sets_a_slot_of_several() {
+    let mut host = Host::start(2);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let rows = host.show(&phone, None);
+    let mut seq = 0;
+    let mut ask = |action: Value| {
+        seq += 1;
+        host.tell(&phone, &request(&rows, seq, &action));
+        host.hear_a(&phone, "reply")["error"].clone()
+    };
+    let set = json!({
+        "type": "setSlots", "plugin": "viiiv.plain-speaker", "surface": "line-form",
+        "rows": [1, 2], "slot": "speaker", "value": ["a"],
+    });
+    assert_eq!(ask(set), Value::Null);
+    let insert = json!({
+        "type": "insert", "after": 0, "kind": "line", "texts": ["top"], "like": 1,
+    });
+    assert_eq!(ask(insert), Value::Null);
+    assert_eq!(
+        ask(json!({ "type": "duplicate", "rows": [1] })),
+        Value::Null
+    );
+    assert_eq!(ask(json!({ "type": "merge", "rows": [1, 2] })), Value::Null);
+    // It asks for what cannot be, and its next request still has the next number.
+    assert!(ask(json!({ "type": "merge", "rows": [1] })).is_string());
+    assert_eq!(ask(json!({ "type": "undo" })), Value::Null);
+
+    let speakers = host.seat.speaker_namespaces().unwrap();
+    let (ids, assigned) = host
+        .seat
+        .with(|session| {
+            let window = session.window(0, 9);
+            let ids: Vec<_> = window.rows.iter().map(|row| row.id.0).collect();
+            let has = |row: &u64| {
+                let ext = session.script().ext(RowId(*row), &speakers[0]).unwrap();
+                ext.is_some()
+            };
+            let assigned: Vec<_> = ids.iter().map(has).collect();
+            (ids, assigned)
+        })
+        .unwrap();
+    assert_eq!(ids, [3, 1, 4, 2]);
+    assert_eq!(
+        assigned, [true; 4],
+        "a new row has the speaker of its model"
+    );
+}
+
+#[test]
 fn a_device_hears_which_of_the_rows_that_it_refers_to_are_gone() {
     let mut host = Host::start(4);
     let phone = host.pair(&guest(Scope::AllProjects));
@@ -1363,7 +1413,9 @@ fn a_guest_uses_no_surface_that_shows_more_than_the_script() {
 fn an_owner_gets_into_the_projects_that_it_makes_and_sees_no_path() {
     let mut host = Host::start(1);
     let outside = tempfile::tempdir().unwrap();
-    let registered = host.desk.register_project(outside.path().to_str().unwrap());
+    let registered = host
+        .desk
+        .register_project(outside.path().to_str().unwrap(), true);
     let mut projects = [registered.unwrap(), ProjectId::default()];
     projects.sort();
     let phone = host.pair(&Grant {

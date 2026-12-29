@@ -9,7 +9,7 @@ use viiiv_plugin_host::{Address, Manifest, PluginId, Settings, WasmHash};
 
 use crate::app::{App, AppView};
 use crate::people::Change;
-use crate::projects::{ProjectId, ProjectView, Projects, ScriptId, ScriptKey};
+use crate::projects::{ProjectId, ProjectView, Projects, ScriptId, ScriptKey, ScriptView};
 use crate::seat::{Opened, Seat};
 use crate::shelf::{Shelf, StoreView};
 
@@ -128,23 +128,56 @@ impl Desk {
     }
 
     /// Adds a folder of this PC. No device may choose the path.
-    pub fn register_project(&self, path: &str) -> Reported<ProjectId> {
-        let registered = self.list()?.register(path)?;
+    pub fn register_project(&self, path: &str, can_make: bool) -> Reported<ProjectId> {
+        let registered = self.list()?.register(path, can_make)?;
         self.project_watchers.tell();
         Ok(registered)
+    }
+
+    /// Finds a registered folder again that has moved. No device may choose the path.
+    pub fn relocate_project(&self, id: &ProjectId, path: &str) -> Reported<()> {
+        self.list()?.relocate(id, path)?;
+        self.close_all_of(id);
+        self.project_watchers.tell();
+        Ok(())
+    }
+
+    /// Remembers that a window of this PC shows the project.
+    pub fn project_opened(&self, id: &ProjectId) -> Reported<()> {
+        self.list()?.opened(id)?;
+        self.project_watchers.tell();
+        Ok(())
+    }
+
+    /// What the scripts of a project are about, and where `query` is in them.
+    pub fn script_views(&self, id: &ProjectId, query: &str) -> Reported<Vec<ScriptView>> {
+        let mut views = self.list()?.scripts(id, query)?;
+        // An open script knows more than its file does.
+        for script in self.all_open() {
+            let key = script.key();
+            let is_it = |view: &&mut ScriptView| key.project == *id && view.is(&key.script);
+            if let Some(view) = views.iter_mut().find(is_it) {
+                script.review(view, query);
+            }
+        }
+        Ok(views)
     }
 
     /// Takes a registered folder off the list and closes its scripts. The files stay.
     pub fn unregister_project(&self, id: &ProjectId) -> Reported<()> {
         self.list()?.unregister(id)?;
+        self.close_all_of(id);
+        self.project_watchers.tell();
+        Ok(())
+    }
+
+    fn close_all_of(&self, id: &ProjectId) {
         for script in self.all_open() {
             if script.key().project == *id {
                 script.close();
                 script.changed(&Change::Content { by: None });
             }
         }
-        self.project_watchers.tell();
-        Ok(())
     }
 
     pub fn create_script(&self, project: ProjectId, script: ScriptId) -> Reported<ScriptKey> {

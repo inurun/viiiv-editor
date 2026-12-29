@@ -1,9 +1,10 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use viiiv_core::{
-    Body, ClientId, Commit, Durability, Edit, Error, FieldEdit, Handled, Kind, Namespace, NewRow,
-    Op, Request, Result, Row, RowId, Script, Time, Ver,
+    Body, ClientId, Commit, Durability, Edit, Error, ExtValue, FieldEdit, Handled, Kind, Namespace,
+    NewRow, Op, Request, Result, Row, RowId, Script, Time, Ver,
 };
 
 use crate::desk::Reported;
@@ -178,6 +179,7 @@ impl Session {
         self.insert_all(author, after, kind, vec![text.into()])
     }
 
+    /// `RowId::SCRIPT` puts them before the first row.
     /// Undo takes all of the rows back at once. Returns the last of them.
     pub fn insert_all(
         &mut self,
@@ -186,19 +188,26 @@ impl Session {
         kind: Kind,
         texts: Vec<Box<str>>,
     ) -> Reported<RowId> {
+        self.insert_like(author, after, kind, texts, None, &[])
+    }
+
+    /// The same for rows that take over what the row `like` has in `namespaces`.
+    pub fn insert_like(
+        &mut self,
+        author: &ClientId,
+        after: Option<RowId>,
+        kind: Kind,
+        texts: Vec<Box<str>>,
+        like: Option<RowId>,
+        namespaces: &[Namespace],
+    ) -> Reported<RowId> {
         let count = texts.len() as u64;
         if count == 0 {
             return Err("nothing to insert".to_owned());
         }
-        let rows = texts.into_iter().map(|text| NewRow {
-            kind,
-            text,
-            time: Time::default(),
-            ext: Vec::new(),
-        });
-        let rows = rows.collect();
+        let insertion = self.insertion(after, kind, texts, like, namespaces)?;
         // An insertion never conflicts, so what the author has seen does not matter.
-        let commit = self.edit(author, vec![Edit::Insert { after, rows }], 0)?;
+        let commit = self.edit(author, vec![insertion], 0)?;
         Ok(last_of(commit.first_id, count))
     }
 
@@ -264,9 +273,111 @@ impl Session {
     fn place(&self, edits: &mut [Edit]) {
         for edit in edits {
             if let Edit::Insert { after, .. } = edit {
-                *after = after.or_else(|| self.order.last().copied());
+                *after = match *after {
+                    // What follows the script itself is its first row.
+                    Some(RowId::SCRIPT) => None,
+                    None => self.order.last().copied(),
+                    after => after,
+                };
             }
         }
+    }
+
+    /// New rows, which take over what the row `like` has in `namespaces`.
+    pub fn insertion(
+        &self,
+        after: Option<RowId>,
+        kind: Kind,
+        texts: Vec<Box<str>>,
+        like: Option<RowId>,
+        namespaces: &[Namespace],
+    ) -> Reported<Edit> {
+        let ext = match like {
+            Some(like) if kind == Kind::Line => self.ext_of(like, namespaces.iter())?,
+            _ => Vec::new(),
+        };
+        let rows = texts.into_iter().map(|text| NewRow {
+            kind,
+            text,
+            time: Time::default(),
+            ext: ext.clone(),
+        });
+        let rows = rows.collect();
+        Ok(Edit::Insert { after, rows })
+    }
+
+    /// Copies of `ids` in the order of the script, below the last of them.
+    pub fn duplication(&self, ids: &[RowId]) -> Reported<Vec<Edit>> {
+        let copy = |row: &Row| {
+            Ok(NewRow {
+                kind: row.kind,
+                text: row.text.clone(),
+                time: row.time,
+                ext: self.ext_of(row.id, self.script.namespaces())?,
+            })
+        };
+        let found = self.in_order(ids);
+        let rows = found.iter().map(|row| copy(row)).collect::<Reported<_>>()?;
+        let after = found.last().map(|row| row.id);
+        Ok(vec![Edit::Insert { after, rows }])
+    }
+
+    /// Puts the text of all lines into the first one, which then lasts until the end of the last.
+    pub fn merging(&self, ids: &[RowId]) -> Reported<Vec<Edit>> {
+        let found = self.in_order(ids);
+        let [first, others @ ..] = found.as_slice() else {
+            return Err("nothing to merge".to_owned());
+        };
+        if others.is_empty() || found.iter().any(|row| row.kind != Kind::Line) {
+            return Err("only two or more lines can be merged".to_owned());
+        }
+        let mut text = String::new();
+        for row in &found {
+            let next = row.text.trim();
+            let is_apart = |c: Option<char>| c.is_some_and(|c| c.is_ascii_graphic());
+            // Languages without spaces stay as they are.
+            if is_apart(text.chars().last()) && is_apart(next.chars().next()) {
+                text.push(' ');
+            }
+            text.push_str(next);
+        }
+        let ends = found.iter().filter_map(|row| row.time.end_ms());
+        let end = ends.max().max(first.time.start_ms());
+        let end = end.filter(|_| found.iter().any(|row| row.time.end_ms().is_some()));
+        let time = Time::new(first.time.start_ms(), end).map_err(|error| describe(&error))?;
+        let id = first.id;
+        let text = text.into();
+        let mut edits = vec![Edit::Field(FieldEdit::SetText { id, text })];
+        if time != first.time {
+            edits.push(Edit::Field(FieldEdit::SetTime { id, time }));
+        }
+        edits.extend(others.iter().map(|row| Edit::Delete { id: row.id }));
+        Ok(edits)
+    }
+
+    /// The texts of `ids` in the order of the script.
+    pub fn texts(&self, ids: &[RowId]) -> Vec<Box<str>> {
+        let found = self.in_order(ids).into_iter();
+        found.map(|row| row.text.clone()).collect()
+    }
+
+    fn in_order(&self, ids: &[RowId]) -> Vec<&Row> {
+        let wanted: HashSet<_> = ids.iter().collect();
+        let rows = self.order.iter().filter(|id| wanted.contains(id));
+        rows.filter_map(|id| self.script.rows().get(*id)).collect()
+    }
+
+    fn ext_of<'a>(
+        &self,
+        id: RowId,
+        namespaces: impl Iterator<Item = &'a Namespace>,
+    ) -> Reported<Vec<(Namespace, ExtValue)>> {
+        let mut all = Vec::new();
+        for ns in namespaces {
+            let ext = self.script.ext(id, ns).map_err(|error| describe(&error))?;
+            all.extend(ext.map(|ext| (ns.clone(), ext.value)));
+        }
+        Ok(all)
     }
 
     /// `base` is the version that `author` saw when starting to edit.
@@ -382,5 +493,71 @@ mod tests {
         assert_eq!(texts(&session), ["b", "d"].map(Box::from));
         drop(session);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn rows_come_first_are_copied_and_are_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::open(dir.path()).unwrap();
+        let author = ClientId::from("desktop".to_owned());
+        let ns = Namespace::try_from("speaker".to_owned()).unwrap();
+
+        let last = session.insert(&author, None, Kind::Line, "b c").unwrap();
+        let start = Some(RowId::SCRIPT);
+        let first = session.insert(&author, start, Kind::Line, "a").unwrap();
+        assert_eq!(texts(&session), ["a", "b c"].map(Box::from));
+        assert_indexed(&session);
+
+        let value = ExtValue::parse("1".to_owned()).unwrap();
+        let ns_of = |session: &Session, id| session.script.ext(id, &ns).unwrap();
+        let (start, end) = (Some(1), Some(5));
+        let edits = vec![
+            FieldEdit::SetExt {
+                id: first,
+                ns: ns.clone(),
+                value,
+            },
+            FieldEdit::SetTime {
+                id: first,
+                time: Time::new(start, None).unwrap(),
+            },
+            FieldEdit::SetTime {
+                id: last,
+                time: Time::new(Some(2), end).unwrap(),
+            },
+        ];
+        session.set_fields(&author, edits, Ver::MAX).unwrap();
+        let added = |session: &mut Session, namespaces: &[Namespace]| {
+            let text = vec!["d".into()];
+            let added =
+                session.insert_like(&author, None, Kind::Line, text, Some(first), namespaces);
+            added.unwrap()
+        };
+        let like = added(&mut session, std::slice::from_ref(&ns));
+        assert!(ns_of(&session, like).is_some());
+        session.undo(&author).unwrap();
+        let unlike = added(&mut session, &[]);
+        assert!(ns_of(&session, unlike).is_none());
+        session.undo(&author).unwrap();
+
+        let copies = session.duplication(&[last, first]).unwrap();
+        session.commit(&author, copies, Ver::MAX).unwrap();
+        assert_eq!(texts(&session), ["a", "b c", "a", "b c"].map(Box::from));
+        assert!(ns_of(&session, session.order[2]).is_some());
+        assert_indexed(&session);
+        session.undo(&author).unwrap();
+
+        assert_eq!(session.texts(&[last, first]), ["a", "b c"].map(Box::from));
+        assert!(session.merging(&[first]).is_err());
+        let merged = session.merging(&[last, first]).unwrap();
+        session.commit(&author, merged, Ver::MAX).unwrap();
+        let row = session.row(first).unwrap();
+        assert_eq!(
+            (row.text, row.time),
+            ("a b c".into(), Time::new(start, end).unwrap())
+        );
+        assert_eq!(session.order, [first]);
+        session.undo(&author).unwrap();
+        assert_eq!(texts(&session), ["a", "b c"].map(Box::from));
     }
 }

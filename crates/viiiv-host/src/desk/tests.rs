@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::{Value, json};
-use viiiv_core::{ClientId, Kind, RowId, Ver};
+use viiiv_core::{ClientId, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_plugin_host::{Capability, Event, Origin, SlotValue, Surface, View};
 
 use super::*;
@@ -763,6 +763,72 @@ fn people_see_each_other_but_not_themselves() {
     assert!(first.others().is_empty());
 }
 
+#[test]
+fn the_list_of_scripts_tells_what_is_in_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = Arc::new(Desk::new(dir.path().to_owned()));
+    let project = ProjectId::default();
+    let views = |query: &str| {
+        let views = desk.script_views(&project, query).unwrap();
+        serde_json::to_value(views).unwrap()
+    };
+    assert_eq!(views("")[0]["lines"], 0);
+    let seat = desk.seat(&ScriptKey::default()).unwrap();
+    let row = insert(&seat, "Hello there");
+    insert(&seat, "and goodbye");
+    let time = Time::new(Some(0), Some(1_500)).unwrap();
+    let edits = vec![FieldEdit::SetTime { id: row, time }];
+    seat.edit(&author(), |session| {
+        session.set_fields(&author(), edits, Ver::MAX)
+    })
+    .unwrap();
+    let is_right = |found: &Value| {
+        assert_eq!(found["preview"], "Hello there");
+        assert_eq!(
+            (&found["lines"], &found["lengthMs"]),
+            (&json!(2), &json!(1_500))
+        );
+        assert_eq!(found["found"], "and goodbye");
+        assert!(found["editedMs"].is_number());
+    };
+    is_right(&views("GOOD")[0]);
+    seat.with(|session| session.flush()).unwrap().unwrap();
+    drop(seat);
+    // The files tell the same as the script that was open.
+    let desk = Arc::new(Desk::new(dir.path().to_owned()));
+    is_right(&serde_json::to_value(desk.script_views(&project, "GOOD").unwrap()).unwrap()[0]);
+    assert_eq!(views("missing")[0]["found"], Value::Null);
+}
+
+#[test]
+fn one_action_changes_several_rows_and_is_undone_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = Arc::new(Desk::new(dir.path().to_owned()));
+    let seat = desk.seat(&ScriptKey::default()).unwrap();
+    let rows = ["a", "b"].map(|text| insert(&seat, text));
+    let plain: PluginId = "viiiv.plain-speaker".to_owned().try_into().unwrap();
+    let speakers = seat.speaker_namespaces().unwrap();
+    let assigned = |row: RowId| {
+        let ext = seat.with(|session| session.script().ext(row, &speakers[0]).unwrap());
+        ext.unwrap().is_some()
+    };
+    let events = rows.map(|row| {
+        let view = View::from(row);
+        let event = Event::SlotChanged {
+            view,
+            slot: "speaker".to_owned(),
+            value: SlotValue::Texts(vec!["a".to_owned()]),
+        };
+        (view, event)
+    });
+    let sent = seat.send_all(&author(), Ver::MAX, &plain, events.into(), Permit::always());
+    sent.unwrap();
+    assert_eq!(rows.map(assigned), [true, true]);
+    seat.edit(&author(), |session| session.undo(&author()))
+        .unwrap();
+    assert_eq!(rows.map(assigned), [false, false]);
+}
+
 fn second_id(place: &Place) -> Value {
     serde_json::to_value(place.others()).unwrap()[0]["id"].clone()
 }
@@ -772,7 +838,7 @@ fn a_registered_project_is_shared_until_it_is_taken_off_the_list() {
     let (dir, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let desk = Arc::new(Desk::new(dir.path().to_owned()));
     let path = outside.path().to_str().unwrap();
-    let project = desk.register_project(path).unwrap();
+    let project = desk.register_project(path, true).unwrap();
     let script = key("第1話").script;
     let made = desk.create_script(project.clone(), script).unwrap();
     let seat = desk.seat(&made).unwrap();
@@ -781,7 +847,7 @@ fn a_registered_project_is_shared_until_it_is_taken_off_the_list() {
     assert!(seat.with(|_| ()).is_err());
     assert!(desk.seat(&made).is_err());
 
-    let project = desk.register_project(path).unwrap();
+    let project = desk.register_project(path, true).unwrap();
     assert_ne!(
         project, made.project,
         "an old permission does not come back"

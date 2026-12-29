@@ -144,7 +144,7 @@ fn run(
         "relay" => remote.set_relay((!rest.is_empty()).then(|| rest.to_owned()))?,
         "projects" => return Ok(serde_json::to_value(desk.projects()?)?),
         "project" => return Ok(serde_json::to_value(desk.create_project(rest)?)?),
-        "register" => return Ok(serde_json::to_value(desk.register_project(rest)?)?),
+        "register" => return Ok(serde_json::to_value(desk.register_project(rest, true)?)?),
         "unregister" => desk.unregister_project(&rest.to_owned().try_into()?)?,
         "script" | "open" => {
             let (project, script) = rest.split_once(' ').ok_or(HELP)?;

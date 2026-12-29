@@ -13,9 +13,9 @@ const MAX_HEAD_BYTES: usize = 16 << 10;
 
 /// Nothing from the request appears in it.
 const DONE: &str = "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>viiiv</title>\
-<p>viiiv に戻ってください。このタブは閉じてかまいません。</p></html>";
+<p>Go back to viiiv. You can close this tab.</p></html>";
 const NOT_FOUND: &str = "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>viiiv</title>\
-<p>このページは使えません。viiiv でログインをやり直してください。</p></html>";
+<p>This page can’t be used. Sign in again from viiiv.</p></html>";
 
 /// Waits on this PC for the browser to come back from the sign-in.
 pub(crate) struct Callback {

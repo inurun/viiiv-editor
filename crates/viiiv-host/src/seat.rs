@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tracing::{info, warn};
-use viiiv_core::{ClientId, Kind, RowId, Ver};
+use viiiv_core::{ClientId, Kind, Namespace, RowId, Ver};
 use viiiv_plugin_host::{
     Answer, Capability, Error, Event, Export, ExportPart, ExportStep, Failure, Job, Piece, Plugin,
     PluginId, Reply, RowRange, Seen, Surface, UiKind, UiTree, View, Voice,
@@ -15,7 +15,7 @@ use viiiv_plugin_host::{
 use crate::desk::{Desk, Reported};
 use crate::people::{Change, People, Place, Role};
 use crate::permit::Permit;
-use crate::projects::ScriptKey;
+use crate::projects::{ScriptKey, ScriptView};
 use crate::session::{RowView, Session, describe};
 
 const JOB_LIMIT: Duration = Duration::from_mins(5);
@@ -23,6 +23,8 @@ const MAX_RUNNING_JOBS: usize = 16;
 /// Jobs that follow each other without a person in between.
 const MAX_CHAINED_JOBS: usize = 8;
 const MAX_ATTEMPTS: usize = 3;
+/// Of one action of a person. A plugin is asked about each.
+const MAX_EVENTS: usize = 1_000;
 const MAX_FAILURE_CHARS: usize = 500;
 const MAX_STEP_ROWS: usize = 500;
 const MAX_STEP_BYTES: usize = 1 << 20;
@@ -80,6 +82,13 @@ impl Opened {
     pub(crate) fn flush(&self) {
         if let Some(open) = self.lock().as_mut() {
             let _ = open.session.flush();
+        }
+    }
+
+    /// Leaves `view` as it is if the script is not loaded.
+    pub(crate) fn review(&self, view: &mut ScriptView, query: &str) {
+        if let Some(open) = self.lock().as_ref() {
+            view.review(open.session.script().rows().iter(), query);
         }
     }
 
@@ -282,6 +291,12 @@ impl Seat {
         }))
     }
 
+    /// The namespaces of the plugins that say who speaks. A new line can take these over from another one.
+    pub fn speaker_namespaces(&self) -> Reported<Vec<Namespace>> {
+        let plugins = self.0.desk.shelf()?.enabled(Surface::SpeakerPicker);
+        Ok(plugins.into_iter().map(|(_, ns)| ns).collect())
+    }
+
     /// Hands over what a person did in `view` and performs what the plugin asks for.
     /// `base` is the version that `author` saw. Once `permit` ends, nothing more is committed or started.
     pub fn send(
@@ -293,18 +308,36 @@ impl Seat {
         event: Event,
         permit: Permit,
     ) -> Reported<()> {
+        self.send_all(author, base, id, vec![(view, event)], permit)
+    }
+
+    /// The same for several rows at once. Undo takes back what the plugin makes of all of them.
+    pub fn send_all(
+        &self,
+        author: &ClientId,
+        base: Ver,
+        id: &PluginId,
+        events: Vec<(View, Event)>,
+        permit: Permit,
+    ) -> Reported<()> {
+        if events.len() > MAX_EVENTS {
+            return Err(format!("no more than {MAX_EVENTS} rows can change at once"));
+        }
         let target = self.target(id)?;
         if let Some(open) = self.0.script.lock().as_mut() {
-            open.failures.remove(&(id.clone(), view.subject()));
+            for (view, _) in &events {
+                open.failures.remove(&(id.clone(), view.subject()));
+            }
             open.failures.remove(&(id.clone(), None));
         }
+        let events: Vec<_> = events.into_iter().map(|(_, event)| event).collect();
         let cause = Cause {
             author: author.clone(),
             base,
             chain: MAX_CHAINED_JOBS,
             permit,
         };
-        self.deliver(&target, &event, None, &cause)?;
+        self.deliver(&target, &events, None, &cause)?;
         self.changed(Some(author));
         Ok(())
     }
@@ -318,11 +351,11 @@ impl Seat {
     fn deliver(
         &self,
         target: &Target,
-        event: &Event,
+        events: &[Event],
         job: Option<&Seen>,
         cause: &Cause,
     ) -> Reported<()> {
-        let Some((reads, jobs)) = self.answer(target, event, job, cause)? else {
+        let Some((reads, jobs)) = self.answer(target, events, job, cause)? else {
             return Ok(());
         };
         let tickets: Vec<_> = jobs.iter().map(|started| started.ticket).collect();
@@ -339,9 +372,9 @@ impl Seat {
             self.changed(None);
         }
         begun?;
-        let is_answer = matches!(event, Event::Rows(_));
+        let is_answer = matches!(events, [Event::Rows(_)]);
         for range in reads.into_iter().filter(|_| !is_answer) {
-            self.deliver(target, &Event::Rows(range), None, cause)?;
+            self.deliver(target, &[Event::Rows(range)], None, cause)?;
         }
         Ok(())
     }
@@ -351,27 +384,37 @@ impl Seat {
     fn answer(
         &self,
         target: &Target,
-        event: &Event,
+        events: &[Event],
         job: Option<&Seen>,
         cause: &Cause,
     ) -> Reported<Option<(Vec<RowRange>, Vec<Started>)>> {
         let plugin = &target.plugin;
         for _ in 0..MAX_ATTEMPTS {
-            let answer = self.with_target(target, |open| {
-                let script = open.session.script();
-                if job.is_some_and(|seen| !plugin.is_current(script, seen)) {
+            let mut all = Reply::default();
+            let mut seen = Vec::with_capacity(events.len());
+            for event in events {
+                let answer = self.with_target(target, |open| {
+                    let script = open.session.script();
+                    if job.is_some_and(|seen| !plugin.is_current(script, seen)) {
+                        return Ok(None);
+                    }
+                    plugin.update(script, event.clone()).map(Some)
+                })?;
+                let Some(answer) = answer.map_err(|error| error.to_string())? else {
                     return Ok(None);
-                }
-                plugin.update(script, event.clone()).map(Some)
-            })?;
-            let Some(answer) = answer.map_err(|error| error.to_string())? else {
-                return Ok(None);
-            };
-            let reply = answer.recv().unwrap_or(Err(Error::Failed(Failure::Trap)));
-            let reply = reply.map_err(|error| error.to_string())?;
+                };
+                let reply = wait(Ok(answer))?;
+                seen.push(reply.seen);
+                all.edits.extend(reply.edits);
+                all.reads.extend(reply.reads);
+                all.jobs.extend(reply.jobs);
+                all.data = reply.data.or(all.data);
+            }
+            let reply = all;
             let has_data = reply.data.is_some();
             let performed = self.with_target(target, |open| {
-                let is_current = plugin.is_current(open.session.script(), &reply.seen);
+                let script = open.session.script();
+                let is_current = seen.iter().all(|seen| plugin.is_current(script, seen));
                 is_current.then(|| {
                     let performed = cause
                         .permit
@@ -475,7 +518,7 @@ impl Seat {
                         chain,
                         ..cause
                     };
-                    seat.deliver(&target, &event, Some(&seen), &cause)
+                    seat.deliver(&target, &[event], Some(&seen), &cause)
                 }
             };
             // Fails only if the script was closed, and the jobs with it.

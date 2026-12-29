@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use viiiv_core::{Body, Edit, FieldEdit, Kind, NewRow, RowId, Time, Ver};
+use viiiv_core::{Body, Edit, FieldEdit, Kind, Namespace, NewRow, RowId, Time, Ver};
 use viiiv_host::{
-    AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Store,
+    AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Session, Store,
 };
-use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, View, WasmHash};
+use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, View, WasmHash};
 
 /// The first message, which also proves that the device is not a copy of an earlier one.
 #[derive(Deserialize)]
@@ -148,8 +148,17 @@ pub(crate) enum Action {
         after: Option<RowId>,
         kind: Kind,
         texts: Vec<Box<str>>,
+        /// The new rows have the same speaker as this one.
+        #[serde(default)]
+        like: Option<RowId>,
     },
     Delete {
+        rows: Vec<RowId>,
+    },
+    Duplicate {
+        rows: Vec<RowId>,
+    },
+    Merge {
         rows: Vec<RowId>,
     },
     Undo,
@@ -165,12 +174,54 @@ pub(crate) enum Action {
         slot: String,
         value: SlotValue,
     },
+    /// The same slot of every row.
+    SetSlots {
+        plugin: PluginId,
+        surface: Surface,
+        rows: Vec<RowId>,
+        slot: String,
+        value: SlotValue,
+    },
 }
 
 pub(crate) enum Work {
     Commit(Body),
+    /// What it commits depends on the rows that are there.
+    Rows(RowsWork),
     /// The plugin decides what to commit.
-    Plugin(PluginId, View, Event),
+    Plugin(PluginId, Vec<(View, Event)>),
+}
+
+pub(crate) enum RowsWork {
+    InsertLike {
+        after: Option<RowId>,
+        kind: Kind,
+        texts: Vec<Box<str>>,
+        like: RowId,
+    },
+    Duplicate(Vec<RowId>),
+    Merge(Vec<RowId>),
+}
+
+impl RowsWork {
+    pub(crate) fn edits(
+        self,
+        session: &Session,
+        speakers: &[Namespace],
+    ) -> Result<Vec<Edit>, String> {
+        match self {
+            Self::InsertLike {
+                after,
+                kind,
+                texts,
+                like,
+            } => session
+                .insertion(after, kind, texts, Some(like), speakers)
+                .map(|edit| vec![edit]),
+            Self::Duplicate(rows) => session.duplication(&rows),
+            Self::Merge(rows) => session.merging(&rows),
+        }
+    }
 }
 
 impl From<Action> for Work {
@@ -182,7 +233,25 @@ impl From<Action> for Work {
             Action::SetTime { row: id, time } => {
                 Body::Edit(vec![Edit::Field(FieldEdit::SetTime { id, time })])
             }
-            Action::Insert { after, kind, texts } => {
+            Action::Insert {
+                after,
+                kind,
+                texts,
+                like: Some(like),
+            } => {
+                return Self::Rows(RowsWork::InsertLike {
+                    after,
+                    kind,
+                    texts,
+                    like,
+                });
+            }
+            Action::Insert {
+                after,
+                kind,
+                texts,
+                like: None,
+            } => {
                 let rows = texts.into_iter().map(|text| NewRow {
                     kind,
                     text,
@@ -195,19 +264,39 @@ impl From<Action> for Work {
             Action::Delete { rows } => {
                 Body::Edit(rows.into_iter().map(|id| Edit::Delete { id }).collect())
             }
+            Action::Duplicate { rows } => return Self::Rows(RowsWork::Duplicate(rows)),
+            Action::Merge { rows } => return Self::Rows(RowsWork::Merge(rows)),
             Action::Undo => Body::Undo,
             Action::Redo => Body::Redo,
             Action::Act {
                 plugin,
                 view,
                 action,
-            } => return Self::Plugin(plugin, view, Event::Action { view, action }),
+            } => return Self::Plugin(plugin, vec![(view, Event::Action { view, action })]),
             Action::SetSlot {
                 plugin,
                 view,
                 slot,
                 value,
-            } => return Self::Plugin(plugin, view, Event::SlotChanged { view, slot, value }),
+            } => {
+                let event = Event::SlotChanged { view, slot, value };
+                return Self::Plugin(plugin, vec![(view, event)]);
+            }
+            Action::SetSlots {
+                plugin,
+                surface,
+                rows,
+                slot,
+                value,
+            } => {
+                let events = rows.into_iter().map(|row| {
+                    let row = Some(row);
+                    let view = View { surface, row };
+                    let (slot, value) = (slot.clone(), value.clone());
+                    (view, Event::SlotChanged { view, slot, value })
+                });
+                return Self::Plugin(plugin, events.collect());
+            }
         })
     }
 }
