@@ -103,6 +103,7 @@ vi.mock("@tauri-apps/api/core", () => {
         views: View[];
         time: object;
         texts: string[];
+        after: number | null;
         value: number;
         changed: { listener: (message: unknown) => void };
       },
@@ -116,7 +117,7 @@ vi.mock("@tauri-apps/api/core", () => {
       if (command === "joined_hosts") return [];
       if (command === "window") {
         const rows = Array.from({ length: args.count }, (_, at) => hostRow(args.start + at + 1));
-        return { ver: 1, start: args.start, total: TOTAL, rows };
+        return { ver: 1, start: args.start, total: TOTAL, rows, gone: [] };
       }
       if (command === "store") {
         const app = { version: "0.0.0", state: "unconfigured" };
@@ -130,9 +131,14 @@ vi.mock("@tauri-apps/api/core", () => {
         await host.panelGate;
         return args.views.map(panel);
       }
+      if (command === "delete_rows") throw new Error("refused");
       if (command === "set_time") times.set(args.id, args.time);
       if (command === "plugin_action" || command === "insert_rows") host.sent.push(args);
-      if (command === "insert_rows") await host.insertGate;
+      if (command === "insert_rows") {
+        await host.insertGate;
+        // As if the rows below were numbered anew.
+        return (args.after ?? TOTAL) + args.texts.length;
+      }
       if (command === "plugin_slot") {
         host.sent.push(args);
         host.speed = args.value;
@@ -404,4 +410,30 @@ test("writing below a line renders no other row, and Escape gives it up", async 
   );
   expect(labeled("次の行")).toBeNull();
   expect(new Set(renders)).toEqual(new Set([4, 8]));
+});
+
+test("lines that are written quickly below a line keep their order", async () => {
+  await writeAfter(8);
+  host.sent.length = 0;
+  const gate = Promise.withResolvers<void>();
+  host.insertGate = gate.promise;
+  for (const line of ["one", "two"]) {
+    await settle(() => type(labeled("次の行"), line));
+    await settle(() => enter(labeled("次の行")));
+  }
+  expect(host.sent).toMatchObject([{ after: 8, texts: ["one"] }]);
+  await settle(gate.resolve);
+  await settle(() => {});
+  expect(host.sent).toMatchObject([
+    { after: 8, texts: ["one"] },
+    { after: 9, texts: ["two"] },
+  ]);
+});
+
+test("rows stay marked when the Host does not delete them", async () => {
+  await settle(() => button("row 2 を選ぶ").click());
+  await settle(() => button("削除").click());
+  expect(container.querySelector("[role=toolbar]")!.textContent).toContain("1 行");
+  expect(document.querySelector(".toaster")!.textContent).toContain("refused");
+  await settle(() => button("選択を解除").click());
 });

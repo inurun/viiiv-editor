@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 
+use serde::Serialize;
 use tauri::async_runtime::spawn_blocking;
 use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
@@ -103,6 +104,14 @@ fn select_row(window: WebviewWindow, windows: Here, script: ScriptId, row: Optio
     windows.select(window.label(), &script, row);
 }
 
+#[derive(Serialize)]
+struct Shown {
+    #[serde(flatten)]
+    window: Window,
+    /// Those of the asked rows that are not in the script anymore.
+    gone: Vec<RowId>,
+}
+
 #[tauri::command(async)]
 fn window(
     window: WebviewWindow,
@@ -111,9 +120,13 @@ fn window(
     script: ScriptId,
     start: usize,
     count: usize,
-) -> Reported<Window> {
+    held: Vec<RowId>,
+) -> Reported<Shown> {
     let seat = windows.seat(window.label(), &desk, script)?;
-    seat.with(|session| session.window(start, count))
+    seat.with(|session| Shown {
+        window: session.window(start, count),
+        gone: session.gone(&held),
+    })
 }
 
 #[tauri::command(async)]

@@ -44,6 +44,7 @@ type Args = {
   count: number;
   id: number;
   ids: number[];
+  held: number[];
   after: number | null;
   kind: Kind;
   text: string;
@@ -183,7 +184,9 @@ function run(command: string, args: Args): unknown {
         text,
         ...(time && { time }),
       }));
-      return { ver: script.ver, start, total: rows.length, rows: window };
+      const known = new Set(args.held.length > 0 ? rows.map(({ id }) => id) : []);
+      const gone = args.held.filter((id) => !known.has(id));
+      return { ver: script.ver, start, total: rows.length, rows: window, gone };
     }
     case "panels":
       return args.views.map((view) => show(script, view));
@@ -225,7 +228,7 @@ function run(command: string, args: Args): unknown {
       const at = args.after === null ? rows.length : position(script, args.after) + 1;
       const added = args.texts.map((text) => newRow(script.nextId++, args.kind, text));
       edit(script, insert(script, at, added));
-      return added[0]!.id;
+      return added.at(-1)!.id;
     }
     case "delete_rows": {
       // From the last one, so that each is still where it was found.

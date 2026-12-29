@@ -21,7 +21,7 @@ async function newScript(name: string) {
 
 test("the development Host edits, searches, undoes and redoes outside Tauri", async () => {
   const script = await newScript("test");
-  const texts = async () => (await script.window(0, 10)).rows.map((row) => row.text);
+  const texts = async () => (await script.window(0, 10, [])).rows.map((row) => row.text);
   const speaker = async (row: number) => {
     const panel = await panelOf(script, inspector(row));
     const node = nodeOf(panel, "viiiv.plain-speaker", "toggle-group");
@@ -95,7 +95,7 @@ test("the development Host sets times and keeps settings of the Script", async (
   const timeline: SurfaceView = { surface: "bottom-panel", row };
   const set = (slot: string, value: string) =>
     script.setSlot(timeline, "viiiv.timeline", slot, value, 0);
-  const time = async () => (await script.window(0, 1)).rows[0]?.time;
+  const time = async () => (await script.window(0, 1, [])).rows[0]?.time;
   await set(`startMs:${row}`, "1.5");
   await expect(set(`endMs:${row}`, "1")).rejects.toContain("終わり");
   await set(`endMs:${row}`, "2");
@@ -113,15 +113,15 @@ test("the development Host sets times and keeps settings of the Script", async (
 
 test("the development Host changes many rows at once and undoes them together", async () => {
   const script = await newScript("many");
-  const texts = async () => (await script.window(0, 10)).rows.map((row) => row.text);
+  const texts = async () => (await script.window(0, 10, [])).rows.map((row) => row.text);
   await script.insertRows(null, "section", ["one"]);
-  const first = await script.insertRows(null, "line", ["one", "two", "one one"]);
+  const last = await script.insertRows(null, "line", ["one", "two", "one one"]);
   expect(await script.outline()).toMatchObject([{ index: 0, text: "one" }]);
   expect(await script.replaceText("one", "1", 0)).toBe(3);
   expect(await texts()).toEqual(["1", "1", "two", "1 1"]);
   await script.undo();
   expect(await texts()).toEqual(["one", "one", "two", "one one"]);
-  await script.deleteRows([first, first + 2], 0);
+  await script.deleteRows([last - 2, last], 0);
   expect(await texts()).toEqual(["one", "two"]);
   await script.undo();
   expect(await texts()).toEqual(["one", "one", "two", "one one"]);
@@ -144,17 +144,17 @@ test("a template of the development Host brings the speakers of another Script",
 
 test("Scripts of the development Host are apart and stay", async () => {
   const large = scriptIpc("demo-50000");
-  expect((await large.window(49_999, 100)).rows).toMatchObject([{ id: 50_000 }]);
+  expect((await large.window(49_999, 100, [])).rows).toMatchObject([{ id: 50_000 }]);
   await large.deleteRows([1], 0);
   const sample = scriptIpc("default");
-  expect((await sample.window(0, 0)).total).toBe(4);
+  expect((await sample.window(0, 0, [])).total).toBe(4);
   expect(await sample.people()).toHaveLength(1);
   expect(await large.people()).toEqual([]);
   await sample.undo();
-  expect((await large.window(0, 0)).total).toBe(49_999);
+  expect((await large.window(0, 0, [])).total).toBe(49_999);
   await large.undo();
-  expect((await large.window(0, 0)).total).toBe(50_000);
-  await expect(scriptIpc("../a").window(0, 1)).rejects.toBe("the Script does not exist");
+  expect((await large.window(0, 0, [])).total).toBe(50_000);
+  await expect(scriptIpc("../a").window(0, 1, [])).rejects.toBe("the Script does not exist");
   await expect(ipc.createScript("../a")).rejects.toContain("folder");
 });
 

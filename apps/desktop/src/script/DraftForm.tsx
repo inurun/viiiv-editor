@@ -1,9 +1,11 @@
 import { useValue, type Kind, type Workspace } from "@viiiv/client";
 import { useLayoutEffect, useState, type RefObject } from "react";
 
+import { useAction } from "../action";
 import { isComposing } from "../keys";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { ErrorText } from "../ui/Notice";
 import { Choice } from "../ui/ToggleGroup";
 import type { Draft } from "./draft";
 
@@ -21,7 +23,7 @@ const linesOf = (text: string) =>
 // Writes the next line where it will be.
 export function DraftForm({
   draft,
-  workspace: { insert, rows, select },
+  workspace: { error, insert, rows, select },
   isOnline,
   ref,
   onAdded,
@@ -35,21 +37,16 @@ export function DraftForm({
   const text = useValue(draft.text);
   const kind = useValue(draft.kind);
   const [pasted, setPasted] = useState<readonly string[]>([]);
+  const { mutate, error: refusal, isPending, reset } = useAction();
 
   useLayoutEffect(() => {
     if (draft.hasFocus.get() && document.activeElement === document.body) ref.current?.focus();
   }, [draft, ref]);
 
   async function put(texts: readonly string[], as: Kind) {
-    const after = draft.after.get();
-    if (!(await insert(after, as, texts))) return false;
-    if (after !== null && draft.after.get() === after) {
-      const { ids } = rows.view();
-      const last = ids[ids.indexOf(after) + texts.length];
-      draft.after.set(last === undefined || last === ids.at(-1) ? null : last);
-    }
-    onAdded();
-    return true;
+    const isDone = await draft.put(texts.length, (after) => insert(after, as, texts), rows.view);
+    if (isDone) onAdded();
+    return isDone;
   }
 
   async function add() {
@@ -61,6 +58,18 @@ export function DraftForm({
     if (draft.text.get() === "") draft.text.set(text);
     draft.kind.set(kind);
   }
+
+  function close() {
+    setPasted([]);
+    reset();
+  }
+
+  // What was pasted stays there if it is refused, since nothing else has it.
+  const addPasted = () =>
+    mutate(async () => {
+      if (!(await put(pasted, "line"))) throw error.get();
+      setPasted([]);
+    });
 
   return (
     <div className="entry draft">
@@ -79,7 +88,7 @@ export function DraftForm({
         onKeyDown={(event) => {
           if (isComposing(event)) return;
           if (event.key === "Enter") void add();
-          if (event.key === "Escape") draft.after.set(null);
+          if (event.key === "Escape") draft.move(null, rows.view());
         }}
         onPaste={(event) => {
           const lines = linesOf(event.clipboardData.getData("text/plain"));
@@ -101,7 +110,7 @@ export function DraftForm({
       </div>
       <Dialog
         isOpen={pasted.length > 0}
-        onOpenChange={(isOpen) => !isOpen && setPasted([])}
+        onOpenChange={(isOpen) => !isOpen && close()}
         title="貼り付け"
       >
         <ol className="preview">
@@ -113,15 +122,10 @@ export function DraftForm({
         </ol>
         {pasted.length > 20 && <p className="note">ほか {pasted.length - 20} 行</p>}
         <p className="note">話者名などの記法は読み取らず、書いてあるとおりに入れます。</p>
+        <ErrorText error={refusal} />
         <div className="actions">
-          <Button onClick={() => setPasted([])}>やめる</Button>
-          <Button
-            look="strong"
-            onClick={() => {
-              setPasted([]);
-              void put(pasted, "line");
-            }}
-          >
+          <Button onClick={close}>やめる</Button>
+          <Button disabled={isPending} look="strong" onClick={addPasted}>
             {pasted.length} 行を追加
           </Button>
         </div>

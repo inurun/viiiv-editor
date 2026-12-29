@@ -1,5 +1,6 @@
 import type { Slots } from "@viiiv/ui-tree";
 
+import type { Held } from "./held.ts";
 import type { Kind, Row, SurfaceView } from "./panel.ts";
 import type { Panels } from "./panels.ts";
 import type { People } from "./people.ts";
@@ -27,9 +28,12 @@ export type Workspace = {
   show: (start: number, count: number) => void;
   select: (id: number | null) => void;
   act: (view: SurfaceView, plugin: string, action: string) => void;
-  // One row for each text, after a row or at the end. Tells whether the Host took them.
-  insert: (after: number | null, kind: Kind, texts: readonly string[]) => Promise<boolean>;
-  remove: (rows: readonly number[]) => void;
+  // One row for each text, after a row or at the end. Tells the last of them, or null if the Host refused.
+  insert: (after: number | null, kind: Kind, texts: readonly string[]) => Promise<number | null>;
+  // Tells whether the Host removed them.
+  remove: (rows: readonly number[]) => Promise<boolean>;
+  // Keeps up with what is gone until the returned function is called.
+  hold: Held["hold"];
   undo: () => void;
   redo: () => void;
   artifact: (plugin: string, path: string) => Promise<Uint8Array>;

@@ -1,8 +1,9 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
 import { createValue, SURFACES, useSelected, type Workspace } from "@viiiv/client";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { useAction } from "../action";
 import { PluginPanels, useIsDeclared } from "../plugin/PluginPanels";
 import type { Session } from "../session";
 import { Button, CloseButton, IconButton } from "../ui/Button";
@@ -36,6 +37,7 @@ type Props = {
 export function ScriptScreen(props: Props) {
   const { workspace, session, isOnline, hasInspector, bottom, setBottom } = props;
   const { isFinding, setIsFinding, openSpeakers } = props;
+  const { rows, hold } = workspace;
   const list = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLInputElement>(null);
   const [picks] = useState(createPicks);
@@ -52,21 +54,34 @@ export function ScriptScreen(props: Props) {
   // The form moves in the next render.
   const write = () =>
     requestAnimationFrame(() => {
-      if (draft.after.get() === null && list.current) {
-        list.current.scrollTop = list.current.scrollHeight;
+      const after = draft.after.get();
+      if (!list.current) return;
+      if (after === null) list.current.scrollTop = list.current.scrollHeight;
+      else if (!rows.view().ids.includes(after)) {
+        list.current.scrollTop = draft.index()! * ROW_HEIGHT;
       }
-      form.current?.focus();
+      if (form.current) form.current.focus();
+      // It takes the focus once the rows around it are loaded.
+      else draft.hasFocus.set(true);
     });
+
+  const followDraft = useEffectEvent((gone: ReadonlySet<number>) => {
+    const before = draft.after.get();
+    draft.leave(gone);
+    if (draft.after.get() !== before && draft.hasFocus.get()) write();
+  });
+  useEffect(() => {
+    const releases = [hold({ ...draft, leave: followDraft }), hold(picks)];
+    return () => releases.forEach((release) => release());
+  }, [hold, draft, picks]);
 
   const actions: RowActions = {
     writeAfter(id, kind) {
-      const { ids, start, total } = workspace.rows.view();
-      const isLast = id === ids.at(-1) && start + ids.length >= total;
-      draft.after.set(isLast ? null : id);
+      draft.move(id, rows.view());
       draft.kind.set(kind);
       write();
     },
-    remove: workspace.remove,
+    remove: (ids) => void workspace.remove(ids),
     openDrawer: () => setIsDrawerOpen(true),
     openSpeakers,
   };
@@ -154,18 +169,20 @@ function SelectionBar({
   isOnline: boolean;
 }) {
   const picked = usePicks(picks);
+  const { mutate, isPending } = useAction();
   if (picked.length === 0) return null;
   return (
     <div aria-label="選んだ行の操作" className="selection" role="toolbar">
       <strong>{picked.length} 行</strong>
       <span className="end">
         <Button
-          disabled={!isOnline}
+          disabled={!isOnline || isPending}
           look="quiet"
-          onClick={() => {
-            remove(picked);
-            picks.clear();
-          }}
+          onClick={() =>
+            mutate(async () => {
+              if (await remove(picked)) picks.leave(new Set(picked));
+            })
+          }
         >
           削除
         </Button>

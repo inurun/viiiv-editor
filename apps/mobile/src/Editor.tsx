@@ -58,7 +58,7 @@ function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
         />
         <Button
           disabled={!isOnline || selected === null}
-          onPress={() => selected !== null && remove([selected])}
+          onPress={() => selected !== null && void remove([selected])}
           title="削除"
         />
         <Button disabled={!isOnline} onPress={undo} title="元に戻す" />

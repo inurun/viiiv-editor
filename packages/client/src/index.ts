@@ -9,6 +9,7 @@ export {
 export { useAudio } from "./audio.ts";
 export { COMMAND_WARNING, describe, runsCommand } from "./describe.ts";
 export { createEdits, sendTime } from "./edits.ts";
+export { createHeld, type Held, type Holder } from "./held.ts";
 export {
   useIsSelected,
   usePanel,

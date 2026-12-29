@@ -33,6 +33,10 @@ export function createPicks() {
       }
       set(picked.includes(id) ? picked.filter((other) => other !== id) : [...picked, id]);
     },
+    // Those that are gone are not marked anymore.
+    leave(gone: ReadonlySet<number>) {
+      if (picked.some((id) => gone.has(id))) set(picked.filter((id) => !gone.has(id)));
+    },
     clear() {
       last = null;
       if (picked.length > 0) set([]);

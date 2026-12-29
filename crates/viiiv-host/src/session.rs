@@ -28,6 +28,11 @@ const MAX_MATCHES: usize = 100;
 /// Of the outline, which a person looks through at once.
 const MAX_SECTIONS: usize = 1_000;
 
+/// The rows of one commit are numbered in their order.
+pub fn last_of(first: RowId, count: u64) -> RowId {
+    RowId(first.0 + count - 1)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RowView {
     pub id: RowId,
@@ -98,6 +103,13 @@ impl Session {
         }
     }
 
+    /// Those of `ids` that are not in the script anymore.
+    pub fn gone(&self, ids: &[RowId]) -> Vec<RowId> {
+        let rows = self.script.rows();
+        let gone = ids.iter().filter(|id| rows.get(**id).is_none());
+        gone.copied().collect()
+    }
+
     pub fn row(&self, id: RowId) -> Option<RowView> {
         let row = self.script.rows().get(id)?;
         Some(RowView {
@@ -166,7 +178,7 @@ impl Session {
         self.insert_all(author, after, kind, vec![text.into()])
     }
 
-    /// Undo takes all of the rows back at once. Returns the first of them.
+    /// Undo takes all of the rows back at once. Returns the last of them.
     pub fn insert_all(
         &mut self,
         author: &ClientId,
@@ -174,7 +186,8 @@ impl Session {
         kind: Kind,
         texts: Vec<Box<str>>,
     ) -> Reported<RowId> {
-        if texts.is_empty() {
+        let count = texts.len() as u64;
+        if count == 0 {
             return Err("nothing to insert".to_owned());
         }
         let rows = texts.into_iter().map(|text| NewRow {
@@ -186,7 +199,7 @@ impl Session {
         let rows = rows.collect();
         // An insertion never conflicts, so what the author has seen does not matter.
         let commit = self.edit(author, vec![Edit::Insert { after, rows }], 0)?;
-        Ok(commit.first_id)
+        Ok(last_of(commit.first_id, count))
     }
 
     pub fn delete(&mut self, author: &ClientId, id: RowId, base: Ver) -> Reported<()> {
@@ -350,6 +363,7 @@ mod tests {
         let added = session.insert_all(&author, Some(heading), Kind::Line, more);
         let added = added.unwrap();
         assert_indexed(&session);
+        assert_eq!(session.row(added).unwrap().text, "f".into());
         let outline: Vec<_> = session.outline().iter().map(|m| (m.index, m.id)).collect();
         assert_eq!(outline, [(2, heading)]);
         assert_eq!(session.replace(&author, "b", "x", Ver::MAX), Ok(2));
@@ -360,6 +374,7 @@ mod tests {
         let rows = [added, heading].map(|id| Edit::Delete { id }).to_vec();
         session.commit(&author, rows, Ver::MAX).unwrap();
         assert_indexed(&session);
+        assert_eq!(session.gone(&[added, last, heading]), [added, heading]);
         session.undo(&author).unwrap();
         assert_eq!(texts(&session), ["b", "d", "e", "bb", "f"].map(Box::from));
         session.undo(&author).unwrap();

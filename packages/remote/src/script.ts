@@ -1,5 +1,6 @@
 import {
   createEdits,
+  createHeld,
   createPanels,
   createPeople,
   createRows,
@@ -51,6 +52,8 @@ export type RowsMessage = {
   total: number;
   ids: number[] | null;
   rows: Row[];
+  // Rows that were held and are not in the Script anymore.
+  gone: number[];
 };
 export type PanelMessage = {
   type: "panel";
@@ -61,7 +64,14 @@ export type PanelMessage = {
 // Every panel that was asked for and did not come again is the same at `ver`.
 export type CurrentMessage = { type: "current"; at: ScriptKey; ver: number };
 export type PeopleMessage = { type: "people"; at: ScriptKey; people: Person[] };
-export type ReplyMessage = { type: "reply"; client: string; seq: number; error: string | null };
+export type ReplyMessage = {
+  type: "reply";
+  client: string;
+  seq: number;
+  error: string | null;
+  // The last row of an insertion.
+  inserted?: number;
+};
 
 type Action =
   | { type: "setText"; row: number; text: string }
@@ -77,7 +87,7 @@ type Request = {
   seq: number;
   base: number;
   action: Action;
-  resolve: () => void;
+  resolve: (inserted: number | null) => void;
   reject: (reason: string) => void;
 };
 
@@ -100,12 +110,15 @@ export function createScript({
   artifact: (at: ScriptKey, plugin: string, path: string) => Promise<Uint8Array>;
   shows: () => Shows;
   wrapSlots?: (slots: Slots) => Slots;
-  measure?: (action: string, run: () => Promise<void>) => Promise<void>;
+  measure?: <T>(action: string, run: () => Promise<T>) => Promise<T>;
 }) {
   const rows = createRows<Row>();
   const selection = createSelection();
   const panels = createPanels(selection, () => {
     if (isShown && !shows().isWaiting() && hasOtherViews()) show();
+  });
+  const held = createHeld(() => {
+    if (isShown && !shows().isWaiting()) show();
   });
   const people = createPeople();
   const waiting = createValue(0);
@@ -134,21 +147,24 @@ export function createScript({
     views = panels.wanted();
     const row = selection.get();
     const number = shows().add(row);
-    send({ type: "show", at, ...range, row, views });
+    send({ type: "show", at, ...range, row, held: held.take(), views });
     return number;
   }
 
   const isAnsweredBy = (count: number) => count >= first;
 
-  function transmit({ seq: own, base, action }: Request) {
+  function messageOf({ seq: own, base, action }: Request) {
     const settled = (pending[0]?.seq ?? own) - 1;
-    send({ type: "request", at, client, seq: own, settled, base, action });
+    return { type: "request", at, client, seq: own, settled, base, action };
   }
+
+  const transmit = (made: Request) => send(messageOf(made));
 
   function request(action: Action, base: number) {
     const run = () =>
-      new Promise<void>((resolve, reject) => {
-        const made = { seq: ++seq, base, action, resolve, reject };
+      new Promise<number | null>((resolve, reject) => {
+        const made = { seq: seq + 1, base, action, resolve, reject };
+        seq = made.seq;
         pending.push(made);
         waiting.set(pending.length);
         transmit(made);
@@ -159,24 +175,29 @@ export function createScript({
   async function attempt(action: Action, base: number) {
     error.set("");
     try {
-      await request(action, base);
-      return true;
+      return { inserted: await request(action, base) };
     } catch (reason) {
       error.set(String(reason));
-      return false;
+      return null;
     }
   }
 
   const seen = (view: SurfaceView) => panels.seen(view) ?? ver;
 
-  function write(key: string, value: SlotValue, base: number) {
+  async function write(key: string, value: SlotValue, base: number) {
     const target = slotTarget(key);
-    if (target.type === "plugin") return request({ ...target, type: "setSlot", value }, base);
+    if (target.type === "plugin") {
+      await request({ ...target, type: "setSlot", value }, base);
+      return;
+    }
     const { row } = target;
-    if (target.type === "text")
-      return request({ type: "setText", row, text: value as string }, base);
-    const change = (time: Time) => request({ type: "setTime", row, time }, base);
-    return sendTime(ownSlots, { ...target, value }, rows.get(row)?.time, change);
+    if (target.type === "text") {
+      await request({ type: "setText", row, text: value as string }, base);
+      return;
+    }
+    await sendTime(ownSlots, { ...target, value }, rows.get(row)?.time, async (time) => {
+      await request({ type: "setTime", row, time }, base);
+    });
   }
 
   const ownSlots: Slots = createEdits((key) => {
@@ -206,12 +227,15 @@ export function createScript({
       show();
     },
     act: (view, plugin, action) => void attempt({ type: "act", plugin, view, action }, seen(view)),
-    insert: (after, kind, texts) => attempt({ type: "insert", after, kind, texts }, ver),
-    remove: (removed) =>
-      void attempt(
-        { type: "delete", rows: removed },
-        Math.max(ver, ...removed.map((row) => panels.seenRow(row) ?? 0)),
-      ),
+    async insert(after, kind, texts) {
+      const done = await attempt({ type: "insert", after, kind, texts }, ver);
+      return done?.inserted ?? null;
+    },
+    async remove(removed) {
+      const base = Math.max(ver, ...removed.map((row) => panels.seenRow(row) ?? 0));
+      return (await attempt({ type: "delete", rows: removed }, base)) !== null;
+    },
+    hold: held.hold,
     undo: () => void attempt({ type: "undo" }, ver),
     redo: () => void attempt({ type: "redo" }, ver),
     artifact: (plugin, path) => artifact(at, plugin, path),
@@ -242,13 +266,14 @@ export function createScript({
       if (found.length !== ids.length) throw new Error("the Host sent an unknown row");
       const pinned = new Set([shows().answer(message.shows), selection.get()]);
       ver = message.ver;
+      held.leave(message.gone);
       rows.load({
         start: message.start,
         total: message.total,
         rows: found,
         pinned: [...pinned].flatMap((row) => (row === null ? [] : (find(row) ?? []))),
       });
-      if (!shows().isWaiting() && (asked !== range || hasOtherViews())) show();
+      if (!shows().isWaiting() && (asked !== range || hasOtherViews() || held.hasNew())) show();
       return true;
     },
     receivePanel(message: PanelMessage) {
@@ -266,7 +291,7 @@ export function createScript({
       if (found < 0) return;
       const [answered] = pending.splice(found, 1);
       waiting.set(pending.length);
-      if (message.error === null) answered?.resolve();
+      if (message.error === null) answered?.resolve(message.inserted ?? null);
       else answered?.reject(message.error);
     },
     close(reason: string) {

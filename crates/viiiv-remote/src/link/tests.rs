@@ -459,6 +459,7 @@ fn requests_sent_again_after_a_reconnection_or_restart_apply_once() {
         set_text(&rows, 3, 1, "after"),
     ];
     let mut errors = Vec::new();
+    let mut inserted = Vec::new();
     for attempt in 0..3 {
         if attempt == 2 {
             host = host.restart();
@@ -470,6 +471,7 @@ fn requests_sent_again_after_a_reconnection_or_restart_apply_once() {
         }
         let mut replies: Vec<_> = (0..3).map(|_| host.hear_a(&phone, "reply")).collect();
         replies.sort_by_key(|reply| reply["seq"].as_u64());
+        inserted.push(replies[0]["inserted"].clone());
         errors.push(
             replies
                 .iter()
@@ -480,6 +482,7 @@ fn requests_sent_again_after_a_reconnection_or_restart_apply_once() {
     assert_eq!(errors[0], errors[1]);
     assert_eq!(errors[2][0], Value::Null);
     assert_eq!(errors[2][2], Value::Null);
+    assert_eq!(inserted, [2, 2, 2]);
     let window = host.seat.with(|session| session.window(0, 10)).unwrap();
     let texts: Vec<_> = window.rows.iter().map(|row| &*row.text).collect();
     assert_eq!(texts, ["after", "new"]);
@@ -1304,6 +1307,25 @@ fn a_device_sets_times_and_changes_many_rows_at_once() {
     assert_eq!(ids, [1, 3, 4, 2], "undo brings all of them back");
     let time = window.rows[0].time;
     assert_eq!((time.start_ms(), time.end_ms()), (Some(1), Some(2)));
+}
+
+#[test]
+fn a_device_hears_which_of_the_rows_that_it_refers_to_are_gone() {
+    let mut host = Host::start(4);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let mut show = show(&ScriptKey::default(), None);
+    (show["count"], show["held"]) = (json!(1), json!([4, 2]));
+    host.tell(&phone, &show);
+    let rows = host.hear_a(&phone, "rows");
+    assert_eq!(rows["gone"], json!([]), "they are only not loaded");
+    let texts = json!({ "type": "insert", "after": 1, "kind": "line", "texts": ["a", "b"] });
+    host.tell(&phone, &request(&rows, 1, &texts));
+    assert_eq!(host.hear_a(&phone, "reply")["inserted"], 6);
+    let delete = json!({ "type": "delete", "rows": [3, 4] });
+    host.tell(&phone, &request(&rows, 2, &delete));
+    let update = host.hear_a(&phone, "rows");
+    assert_eq!(update["gone"], json!([4]));
+    assert_eq!(host.hear_a(&phone, "reply").get("inserted"), None);
 }
 
 #[test]

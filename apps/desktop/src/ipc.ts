@@ -20,7 +20,14 @@ import type { SlotValue } from "@viiiv/ui-tree";
 
 import { tracer } from "./trace";
 
-export type Window = { ver: number; start: number; total: number; rows: Row[] };
+export type Window = {
+  ver: number;
+  start: number;
+  total: number;
+  rows: Row[];
+  // Those of the held rows that are not in the Script anymore.
+  gone: number[];
+};
 export type Match = { index: number; id: number; text: string };
 
 export type News = "content" | "people";
@@ -100,11 +107,13 @@ export const scriptIpc = (script: string) => ({
     write<void>("open_script", { script, changed: callback(changed) }),
   people: () => read<Person[]>("people", { script }),
   selectRow: (row: number | null) => write<void>("select_row", { script, row }),
-  window: (start: number, count: number) => read<Window>("window", { script, start, count }),
+  window: (start: number, count: number, held: readonly number[]) =>
+    read<Window>("window", { script, start, count, held }),
   search: (query: string) => read<Match[]>("search", { script, query }),
   outline: () => read<Match[]>("outline", { script }),
   replaceText: (query: string, replacement: string, base: number) =>
     write<number>("replace_text", { script, query, replacement, base }),
+  // Tells the last of them.
   insertRows: (after: number | null, kind: Kind, texts: readonly string[]) =>
     write<number>("insert_rows", { script, after, kind, texts }),
   deleteRows: (ids: readonly number[], base: number) =>

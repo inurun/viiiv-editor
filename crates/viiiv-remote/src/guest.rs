@@ -6,10 +6,10 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, Weak};
 
 use serde::Serialize;
-use viiiv_core::{Body, ClientId, Field, Handled, Outcome, RowId, Ver};
+use viiiv_core::{Body, ClientId, Commit, Edit, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
     Account, Change, Desk, NO_SCRIPT, Permit, Place, ProjectId, Reported, RowView, ScriptId,
-    ScriptKey, Seat, describe,
+    ScriptKey, Seat, describe, last_of,
 };
 use viiiv_plugin_host::{Event, Origin, PluginId, Scope, Surface, View};
 
@@ -138,6 +138,7 @@ enum Input {
         start: usize,
         count: usize,
         row: Option<RowId>,
+        held: Vec<RowId>,
         views: Vec<View>,
     },
     Request(Request),
@@ -249,6 +250,7 @@ impl Guest {
             is_stale: has_stale_rows.clone(),
             has_stale_panel,
             range: (0, 0),
+            held: Vec::new(),
             shows: 0,
             place: None,
             shown: Shown::default(),
@@ -276,12 +278,14 @@ impl Guest {
                 start,
                 count,
                 row,
+                held,
                 views,
             } => Input::Show {
                 at,
                 start,
                 count,
                 row,
+                held,
                 views,
             },
             FromDevice::CreateScript {
@@ -400,6 +404,7 @@ struct Shown {
     total: usize,
     ids: Vec<RowId>,
     rows: HashMap<RowId, RowView>,
+    gone: Vec<RowId>,
 }
 
 /// Commits what the person does and keeps the rows of the device up to date.
@@ -410,6 +415,8 @@ struct Rows {
     is_stale: Stale,
     has_stale_panel: Stale,
     range: (usize, usize),
+    /// Rows that the device refers to.
+    held: Vec<RowId>,
     shows: u64,
     /// At the script that the device shows.
     place: Option<Place>,
@@ -432,8 +439,13 @@ impl Rows {
                     start,
                     count,
                     row,
+                    held,
                     views,
-                } => self.show(&at, (start, count), row, views),
+                } => {
+                    self.range = (start, count);
+                    self.held = held;
+                    self.show(&at, row, views);
+                }
                 Input::Request(request) => self.handle(request),
                 Input::Create(id, what) => self.create(id, what),
                 Input::Task(task) => {
@@ -459,14 +471,7 @@ impl Rows {
         self.has_stale_panel.mark(CONTENT, &self.tasks, Task::Wake);
     }
 
-    fn show(
-        &mut self,
-        at: &ScriptKey,
-        range: (usize, usize),
-        row: Option<RowId>,
-        views: Vec<View>,
-    ) {
-        self.range = range;
+    fn show(&mut self, at: &ScriptKey, row: Option<RowId>, views: Vec<View>) {
         self.shows += 1;
         let place = self.place.take_if(|place| place.seat().key() == at);
         let is_new = place.is_none();
@@ -648,14 +653,14 @@ impl Rows {
         let view = seat.with(|session| {
             let window = session.window(start, count);
             let selected = selected.and_then(|id| session.row(id));
-            (window, selected)
+            (window, selected, session.gone(&self.held))
         });
         // The grant may have changed while this waited for the script.
         if !self.stage.may_show(at) {
             self.close(at, NOT_SHARED.to_owned());
             return;
         }
-        let (window, selected) = match view {
+        let (window, selected, gone) = match view {
             Ok(view) => view,
             Err(reason) => {
                 self.close(at, reason);
@@ -675,6 +680,7 @@ impl Rows {
         let new: Vec<_> = rows.values().filter(is_new).collect();
         let is_same = !has_other_ids
             && new.is_empty()
+            && gone == self.shown.gone
             && (window.start, window.total) == (self.shown.start, self.shown.total);
         if is_same && !is_asked {
             return;
@@ -687,6 +693,7 @@ impl Rows {
             total: window.total,
             ids: has_other_ids.then_some(&ids),
             rows: new,
+            gone: &gone,
         });
         self.shown = Shown {
             at: Some(at.clone()),
@@ -694,6 +701,7 @@ impl Rows {
             total: window.total,
             ids,
             rows,
+            gone,
         };
     }
 
@@ -722,6 +730,13 @@ impl Rows {
                 let inputs = subject.map(|row| (row, Field::Row)).collect();
                 (Body::Effect { inputs }, Some((plugin, view, event)))
             }
+        };
+        let inserted = match &body {
+            Body::Edit(edits) => match edits.as_slice() {
+                [Edit::Insert { rows, .. }] => rows.len() as u64,
+                _ => 0,
+            },
+            _ => 0,
         };
         let refusal = match body {
             Body::Undo | Body::Redo => NOTHING_TO_REPLAY,
@@ -783,14 +798,23 @@ impl Rows {
             }
             (Ok((Handled::Ignored, _)), _) => return,
             (Ok((Handled::Answered(Outcome::Rejected), _)), _) => Err(refusal.to_owned()),
-            (Ok(_), _) => Ok(()),
+            (Ok((Handled::Committed(Commit { first_id, .. }), _)), _)
+            | (Ok((Handled::Answered(Outcome::Committed { first_id, .. }), _)), _) => {
+                Ok((inserted > 0).then(|| last_of(first_id, inserted)))
+            }
+            (Ok(_), _) => Ok(None),
             (Err(error), _) => Err(error),
         };
         self.update(false);
+        let (inserted, error) = match result {
+            Ok(inserted) => (inserted, None),
+            Err(error) => (None, Some(error)),
+        };
         self.stage.send(&ToDevice::Reply {
             client: &client,
             seq,
-            error: result.err(),
+            error,
+            inserted,
         });
     }
 }
@@ -909,6 +933,7 @@ impl Plugins {
             client,
             seq,
             error: result.err(),
+            inserted: None,
         });
     }
 

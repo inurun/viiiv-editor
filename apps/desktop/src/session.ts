@@ -1,5 +1,6 @@
 import {
   createEdits,
+  createHeld,
   createPanels,
   createPeople,
   createRows,
@@ -28,6 +29,7 @@ export function createSession(at: ScriptKey) {
   const rows = createRows<Row>();
   const selection = createSelection();
   const panels = createPanels(selection, () => void loadPanels().catch(report));
+  const held = createHeld(() => void loadRows().catch(report));
   const people = createPeople();
   const waiting = createValue(0);
   const error = createValue("");
@@ -37,8 +39,9 @@ export function createSession(at: ScriptKey) {
   const report = (reason: unknown) => error.set(String(reason));
 
   const loadRows = coalesce(async () => {
-    const window = await host.window(range.start, range.count);
+    const window = await host.window(range.start, range.count, held.take());
     ver = window.ver;
+    held.leave(window.gone);
     rows.load(window);
   });
 
@@ -95,16 +98,17 @@ export function createSession(at: ScriptKey) {
     }
   }
 
-  async function run(action: () => Promise<unknown>) {
+  async function run<T>(action: () => Promise<T>) {
     error.set("");
+    let result: T;
     try {
-      await wait(action);
+      result = await wait(action);
     } catch (reason) {
       report(reason);
-      return false;
+      return null;
     }
     await reload().catch(report);
-    return true;
+    return { result };
   }
 
   const seen = (view: SurfaceView) => panels.seen(view) ?? ver;
@@ -154,11 +158,13 @@ export function createSession(at: ScriptKey) {
       loadPanels().catch(report);
     },
     act: (view, plugin, action) => void run(() => host.act(view, plugin, action, seen(view))),
-    insert: (after, kind, texts) => run(() => host.insertRows(after, kind, texts)),
-    remove: (ids) => {
+    insert: async (after, kind, texts) =>
+      (await run(() => host.insertRows(after, kind, texts)))?.result ?? null,
+    async remove(ids) {
       const seenIds = ids.map((id) => panels.seenRow(id) ?? 0);
-      void run(() => host.deleteRows(ids, Math.max(ver, ...seenIds)));
+      return (await run(() => host.deleteRows(ids, Math.max(ver, ...seenIds)))) !== null;
     },
+    hold: held.hold,
     undo: () => void run(host.undo),
     redo: () => void run(host.redo),
     artifact: async (plugin, path) => new Uint8Array(await host.artifact(plugin, path)),
@@ -168,8 +174,8 @@ export function createSession(at: ScriptKey) {
     ...workspace,
     search: host.search,
     outline: host.outline,
-    replace: (query: string, replacement: string) =>
-      run(() => host.replaceText(query, replacement, ver)),
+    replace: async (query: string, replacement: string) =>
+      (await run(() => host.replaceText(query, replacement, ver))) !== null,
     flush: () => void run(host.flush),
     async open() {
       await host.open((news) => {

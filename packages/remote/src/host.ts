@@ -78,7 +78,7 @@ export function connectHost({
   onOpened?: (at: ScriptKey) => void;
   open?: (url: string) => WebSocket;
   wrapSlots?: (slots: Slots) => Slots;
-  measure?: (action: string, run: () => Promise<void>) => Promise<void>;
+  measure?: <T>(action: string, run: () => Promise<T>) => Promise<T>;
 }) {
   const state = createValue<LinkState>("connecting");
   const access = createValue<Access | null>(null);

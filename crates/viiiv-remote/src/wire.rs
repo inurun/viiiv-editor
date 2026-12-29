@@ -27,6 +27,9 @@ pub(crate) enum FromDevice {
         count: usize,
         /// The selected one.
         row: Option<RowId>,
+        /// Rows that the device refers to, wherever they are. It hears when they are gone.
+        #[serde(default)]
+        held: Vec<RowId>,
         /// What the device wants the panels of.
         views: Vec<View>,
     },
@@ -244,6 +247,8 @@ pub(crate) enum ToDevice<'a> {
         /// Nothing if they are the same as before.
         ids: Option<&'a [RowId]>,
         rows: Vec<&'a RowView>,
+        /// Those that the device refers to and that are not in the script anymore.
+        gone: &'a [RowId],
     },
     Panel {
         at: &'a ScriptKey,
@@ -260,6 +265,9 @@ pub(crate) enum ToDevice<'a> {
         client: &'a str,
         seq: u64,
         error: Option<String>,
+        /// The last of the rows that it inserted.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        inserted: Option<RowId>,
     },
     ArtifactFailed {
         id: u32,

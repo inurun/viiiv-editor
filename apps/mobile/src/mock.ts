@@ -140,17 +140,24 @@ export function createMock() {
     act: ({ row: id }) =>
       void request(() => edit(replace({ ...line(id!), pitch: undefined, speed: undefined }))),
     async insert(after, kind, texts) {
+      let last: number | null = null;
       await request(() => {
         const added = texts.map((text) => {
           const id = ROW_COUNT + lines.size + 1;
           lines.set(id, { id, kind, text });
           return id;
         });
+        last = added.at(-1) ?? null;
         edit(insert(after === null ? ids.length : ids.indexOf(after) + 1, added));
       });
+      return last;
+    },
+    async remove(removed) {
+      await request(() => edit(remove(removed)));
       return true;
     },
-    remove: (removed) => void request(() => edit(remove(removed))),
+    // Nothing on this screen refers to a row that is not loaded.
+    hold: () => () => {},
     undo: () => void request(() => replay(undo, redo)),
     redo: () => void request(() => replay(redo, undo)),
     artifact: async () => {
