@@ -14,6 +14,7 @@ import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
 import { panel, run as runPlugin, send } from "./devPanel";
 import { castOf, type DevRow } from "./devPlugins";
+import { runKeybindings } from "./devKeybindings";
 import { projectOf, renameScript, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
 import { enabled } from "./devStore";
@@ -401,6 +402,7 @@ export async function invoke(command: string, args?: Record<string, unknown>) {
     runAccount(command, args) ??
     runProjects(command, args) ??
     runJoined(command, args) ??
+    runKeybindings(command, args) ??
     runRemote(command, args) ??
     run(command, args as Args)
   );

@@ -1,4 +1,11 @@
-import { SURFACES, type Capability, type Row, type Surface, type Time } from "@viiiv/client";
+import {
+  SURFACES,
+  type Capability,
+  type Row,
+  type Shortcut,
+  type Surface,
+  type Time,
+} from "@viiiv/client";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
 const NO_FILES = "The development Host writes no files";
@@ -33,10 +40,20 @@ type Scene = { surface: Surface; rows: readonly DevRow[]; settings: Ext };
 export type DevPlugin = {
   capabilities: Capability[];
   surfaces: Surface[];
+  shortcuts?: Shortcut[];
   render: (row: DevRow, scene: Scene) => UiNode[];
   act: (row: DevRow, action: string, scene: Scene) => Reply;
   setSlot: (row: DevRow, slot: string, value: SlotValue, scene: Scene) => Reply;
 };
+
+const shortcut = (
+  title: string,
+  keys: string | null,
+  when: Shortcut["when"],
+  surface: Surface,
+  action: string,
+  name = action,
+): Shortcut => ({ name, title, description: null, keys, when, surface, action });
 
 export const artifacts = new Map<string, ArrayBuffer>();
 let hasSpeakers = false;
@@ -186,6 +203,11 @@ function voiceOf(ext: Ext, settings: Ext): Voice | undefined {
 
 export const voicevox: DevPlugin = {
   surfaces: ["speaker-picker", "line-row", "inspector"],
+  shortcuts: [
+    shortcut("Get reading", "Mod+Shift+R", "line", "inspector", "read", "get-reading"),
+    shortcut("Make voice", "Mod+Shift+P", "line", "inspector", "synthesize", "make-voice"),
+    shortcut("Reset intonation", null, "line", "inspector", "reset", "reset-intonation"),
+  ],
   capabilities: [
     { "read-ext": "speaker" },
     {
@@ -329,6 +351,7 @@ type Subtitle = { format: string; skip: boolean; draft?: string };
 export const subtitle: DevPlugin = {
   capabilities: [],
   surfaces: ["export-target"],
+  shortcuts: [shortcut("Export subtitles", "Mod+Shift+S", "script", "export-target", "export")],
   render({ ext }) {
     const { format, skip, draft } = subtitleOf(ext);
     return [
@@ -384,6 +407,7 @@ const subtitleOf = (ext: DevRow["ext"]) =>
 export const audioExport: DevPlugin = {
   capabilities: ["read-voices"],
   surfaces: ["export-target"],
+  shortcuts: [shortcut("Export audio", "Mod+Shift+A", "script", "export-target", "export")],
   render({ ext }) {
     const { gap = 0.3, skip = false } = (ext["viiiv.audio-export"] ?? {}) as AudioExport;
     return [
@@ -457,6 +481,11 @@ const EVERYWHERE = Object.keys(SURFACES) as Surface[];
 export const everywhere: DevPlugin = {
   capabilities: [],
   surfaces: EVERYWHERE,
+  // The app keeps both keys for itself.
+  shortcuts: [
+    shortcut("Apply", "Mod+Z", "row", "inspector", "accept"),
+    shortcut("Apply to the script", "Mod+D", "script", "bottom-panel", "accept", "apply"),
+  ],
   render: ({ kind, ext }, { surface }) => [
     stack("root", null, surface.startsWith("line-") ? "row" : "column"),
     ...(kind === "section" && surface.startsWith("line-")

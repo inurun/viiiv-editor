@@ -20,6 +20,18 @@ export type Capability =
       };
     };
 
+// What a person can start with keys. The Host gets the same action as from a button on `surface`.
+export type Shortcut = {
+  name: string;
+  title: string;
+  description: string | null;
+  // Only a suggestion, such as `Mod+Shift+S`.
+  keys: string | null;
+  when: "script" | "row" | "line";
+  surface: Surface;
+  action: string;
+};
+
 export type Endpoint = { name: string; declared: string; origin: string };
 
 export type Tier = "built-in" | "official" | "verified" | "third-party";
@@ -44,6 +56,7 @@ export type Plugin = {
   description: string;
   category: Category;
   surfaces: Surface[];
+  shortcuts: Shortcut[];
   version: string;
   tier: Tier;
   isSideloaded: boolean;
@@ -55,6 +68,9 @@ export type Plugin = {
   // The store has it in this other tier, which is no update.
   movedTo: Tier | null;
 };
+
+// The shortcuts of a plugin that is enabled and does not wait for approval.
+export type PluginShortcuts = Pick<Plugin, "id" | "name" | "tier" | "shortcuts">;
 
 export type Release = { version: string; notes: string };
 

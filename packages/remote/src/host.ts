@@ -1,6 +1,7 @@
 import {
   createValue,
   type Account,
+  type PluginShortcuts,
   type Role,
   type ScriptKey,
   type Store,
@@ -49,6 +50,7 @@ type Message =
   | { type: "artifactFailed"; id: number; error: string }
   | { type: "store"; store: Store }
   | { type: "account"; account: Account }
+  | { type: "shortcuts"; plugins: PluginShortcuts[] }
   | { type: "managed"; id: number; error: string | null; page?: string };
 
 export type RemoteHost = ReturnType<typeof connectHost>;
@@ -65,6 +67,7 @@ export function connectHost({
   onPaired,
   last = null,
   onOpened = () => {},
+  hasKeys = false,
   open,
   wrapSlots,
   measure,
@@ -76,6 +79,8 @@ export function connectHost({
   // The Script that this device had open before. Otherwise it is the first one that the Host shares.
   last?: ScriptKey | null;
   onOpened?: (at: ScriptKey) => void;
+  // Asks for the shortcuts of plugins, which a phone has no use for.
+  hasKeys?: boolean;
   open?: (url: string) => WebSocket;
   wrapSlots?: (slots: Slots) => Slots;
   measure?: <T>(action: string, run: () => Promise<T>) => Promise<T>;
@@ -86,6 +91,7 @@ export function connectHost({
   const notice = createValue("");
   const store = createValue<Store | null>(null);
   const account = createValue<Account | null>(null);
+  const shortcuts = createValue<readonly PluginShortcuts[] | null>(null);
   let script: Script | null = null;
   // Scripts that were left, for as long as the Host has not answered all that was done there.
   let left: Script[] = [];
@@ -207,6 +213,9 @@ export function connectHost({
       case "account":
         account.set(message.account);
         return;
+      case "shortcuts":
+        shortcuts.set(message.plugins);
+        return;
       case "managed":
         management.receive(message.id, message.error, message.page);
     }
@@ -223,6 +232,7 @@ export function connectHost({
       onOpen() {
         shows = createShows();
         isStoreWatched = false;
+        if (hasKeys) send({ type: "watchShortcuts" });
         // Waiting for the access first would cost another round trip.
         if (script) script.open();
         else if (last && notice.get() === "") openScript(last);
@@ -238,6 +248,7 @@ export function connectHost({
           access.set(null);
           store.set(null);
           account.set(null);
+          shortcuts.set(null);
         }
         state.set(next);
       },
@@ -269,6 +280,8 @@ export function connectHost({
     // Both are null for a guest, and until the Host has told about them.
     store,
     account,
+    // Those that this person may run. Null until the Host has told about them.
+    shortcuts,
     manager: management.manager,
     accountManager: management.accountManager,
     wake: link.wake,

@@ -17,12 +17,13 @@ import type { Model } from "../shell/model";
 import { Button } from "../ui/Button";
 import { Confirm } from "../ui/Dialog";
 import { TextField } from "../ui/Field";
-import { EmptyState, ErrorText } from "../ui/Notice";
+import { ErrorText } from "../ui/Notice";
 import { Tabs, type Tab } from "../ui/Tabs";
 import { AccountSettings } from "./AccountSettings";
+import { KeybindingSettings } from "./KeybindingSettings";
 import { DeviceSettings, RelaySettings } from "./RemoteSettings";
 
-export type SettingsPage = "account" | "devices" | "relay" | "updates";
+export type SettingsPage = "account" | "devices" | "relay" | "keybindings" | "updates";
 
 export function SettingsScreen({
   project,
@@ -48,6 +49,8 @@ export function SettingsScreen({
   const plugins = usePluginsAt("plugin-page") ?? [];
   const [page, setPage] = useState<string>(initial ?? "account");
   const [query, setQuery] = useState("");
+  // The keys belong to this PC, so they are all that a guest finds here.
+  const isGuest = isElsewhere && !store && !account;
   const top = (
     <>
       <Button look="quiet" onClick={back}>
@@ -62,18 +65,17 @@ export function SettingsScreen({
         type="search"
         value={query}
       />
+      {isGuest && <p className="note">Only an owner of the PC can change its settings</p>}
     </>
   );
-  if (isElsewhere && !store && !account) {
-    return (
-      <div className="settings">
-        <div className="title">{top}</div>
-        <EmptyState title="Only an owner of the PC can change its settings" />
-      </div>
-    );
-  }
   const ofProject = `Project ${project?.name ?? ""}`;
-  const pages: Tab[] = [
+  const keybindings: Tab = {
+    id: "keybindings",
+    label: "Keybindings",
+    group: "App",
+    content: <KeybindingSettings isReadOnly={isElsewhere} />,
+  };
+  const ofOwners: Tab[] = [
     ...(project
       ? [
           {
@@ -123,6 +125,7 @@ export function SettingsScreen({
           { id: "relay", label: "Relay", group: "App", content: <RelaySettings /> },
         ]
       : []),
+    keybindings,
     {
       id: "updates",
       label: "Updates",
@@ -130,10 +133,12 @@ export function SettingsScreen({
       content: store && <AppSection app={store.app} />,
     },
   ];
+  const pages = isGuest ? [keybindings] : ofOwners;
+  const shown = pages.some(({ id }) => id === page) ? page : pages[0]!.id;
   const wanted = query.trim().toLowerCase();
   // The open page stays, whatever a person looks for.
   const found = pages.filter(
-    ({ id, label, group }) => id === page || `${group} ${label}`.toLowerCase().includes(wanted),
+    ({ id, label, group }) => id === shown || `${group} ${label}`.toLowerCase().includes(wanted),
   );
   return (
     <div className="settings">
@@ -153,7 +158,7 @@ export function SettingsScreen({
           ),
         }))}
         top={top}
-        value={page}
+        value={shown}
       />
     </div>
   );

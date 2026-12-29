@@ -8,6 +8,7 @@ import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple"
 import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
 import { usePeople, useValue, type Workspace } from "@viiiv/client";
 
+import { useKeysOf } from "../commands/dispatcher";
 import { useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
 import { ShareButton } from "../screens/RemoteSettings";
 import { PresenceTag } from "../script/RowList";
@@ -86,6 +87,9 @@ function ScriptHeader(props: Props) {
   const { model, screen, go, hasSidebar, setHasSidebar, hasInspector, setHasInspector } = props;
   const { workspace, project, session, isOnline, elsewhere, shared } = model;
   const isWriting = screen === "script";
+  const find = useKeysOf("editor.find");
+  const sidebar = useKeysOf("core.toggleSidebar");
+  const inspector = useKeysOf("core.toggleInspector");
   const canInspect = useIsDeclared("inspector");
   return (
     <header className="app-header">
@@ -93,6 +97,7 @@ function ScriptHeader(props: Props) {
         {!screen.startsWith("mode:") && (
           <IconButton
             aria-pressed={hasSidebar}
+            keys={sidebar}
             label="Sidebar"
             onClick={() => setHasSidebar(!hasSidebar)}
           >
@@ -107,7 +112,7 @@ function ScriptHeader(props: Props) {
           <>
             <History isOnline={isOnline} workspace={workspace} />
             {session && (
-              <IconButton keys="⌘F" label="Find and replace" onClick={props.openFind}>
+              <IconButton keys={find} label="Find and replace" onClick={props.openFind}>
                 <MagnifyingGlassIcon />
               </IconButton>
             )}
@@ -133,6 +138,7 @@ function ScriptHeader(props: Props) {
         {isWriting && workspace && canInspect && (
           <IconButton
             aria-pressed={hasInspector}
+            keys={inspector}
             label="Inspector"
             onClick={() => setHasInspector(!hasInspector)}
           >
@@ -176,17 +182,23 @@ function Modes({
 function History({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
   const others = usePeople(workspace.people);
   const { canUndo, canRedo } = useValue(workspace.history);
+  const [undo, redo] = [useKeysOf("core.undo"), useKeysOf("core.redo")];
   return (
     <>
       <IconButton
         disabled={!isOnline || !canUndo}
-        keys="⌘Z"
+        keys={undo}
         label={others.length > 0 ? "Undo (your changes)" : "Undo"}
         onClick={workspace.undo}
       >
         <ArrowUUpLeftIcon />
       </IconButton>
-      <IconButton disabled={!isOnline || !canRedo} keys="⇧⌘Z" label="Redo" onClick={workspace.redo}>
+      <IconButton
+        disabled={!isOnline || !canRedo}
+        keys={redo}
+        label="Redo"
+        onClick={workspace.redo}
+      >
         <ArrowUUpRightIcon />
       </IconButton>
     </>

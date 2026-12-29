@@ -61,6 +61,8 @@ export {
   type Manager,
   type Offer,
   type Plugin,
+  type PluginShortcuts,
+  type Shortcut,
   type Store,
   type Tier,
 } from "./store.ts";

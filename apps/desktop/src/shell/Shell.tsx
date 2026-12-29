@@ -1,5 +1,9 @@
-import type { ScriptKey } from "@viiiv/client";
-import { Fragment, useCallback, useEffect, useEffectEvent, useState } from "react";
+import { textSlot, useValue, type ScriptKey } from "@viiiv/client";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+
+import { commandsOf, resolve, type Command } from "../commands/commands";
+import { isTextField, useCommands, useShortcuts, type Run } from "../commands/dispatcher";
+import { keybindings, useHost } from "../host";
 
 import { PluginPanels } from "../plugin/PluginPanels";
 import { AssetsScreen } from "../screens/AssetsScreen";
@@ -61,23 +65,62 @@ export function Shell({ model }: { model: Model }) {
     go("store", screen);
   }
 
-  const press = useEffectEvent((event: KeyboardEvent) => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || !workspace) return;
-    const key = event.key.toLowerCase();
-    if (key === "f" && session && screen === "script") {
-      event.preventDefault();
-      setIsFinding(true);
+  const { store, shortcuts } = useHost();
+  const [installed, allowed, chosen] = [
+    useValue(store),
+    useValue(shortcuts),
+    useValue(keybindings),
+  ];
+  const resolved = useMemo(
+    () => resolve(commandsOf(installed, allowed), chosen ?? {}),
+    [installed, allowed, chosen],
+  );
+  useShortcuts(resolved);
+
+  // The Host does it as for a press of a button, so it checks the same.
+  function runPlugin({ title, when, target }: Command) {
+    if (!workspace || !isOnline || !target || isPlace(screen) || screen === "projects")
+      return false;
+    const { plugin, surface, action } = target;
+    if (when === "script") {
+      workspace.act({ surface, row: null }, plugin, action);
+      if (surface === "export-target" && screen !== "export") {
+        tell(title, "Started. Export shows how it goes.");
+      }
+      return;
     }
-    if (key !== "z" || !isOnline || screen !== "script" || isTyping(event.target)) return;
-    event.preventDefault();
-    if (event.shiftKey) workspace.redo();
-    else workspace.undo();
+    const row = workspace.selection.get();
+    if (screen !== "script" || row === null) return false;
+    if (when === "line" && workspace.rows.get(row)?.kind !== "line") return false;
+    // The text that is being typed goes ahead.
+    void workspace.slots.commit(textSlot(row));
+    workspace.act({ surface, row }, plugin, action);
+  }
+
+  const inScript = workspace !== null && !isPlace(screen);
+  const isWriting = workspace !== null && screen === "script";
+  const runs: Record<string, Run> = {
+    "core.undo"({ target }) {
+      if (!isWriting || !isOnline || isTyping(target)) return false;
+      workspace.undo();
+    },
+    "core.redo"({ target }) {
+      if (!isWriting || !isOnline || isTyping(target)) return false;
+      workspace.redo();
+    },
+    "core.openScript": () => inScript && go("script"),
+    "core.openExport": () => inScript && go("export"),
+    "core.openScriptSettings": () => inScript && setIsSettingUp(true),
+    "core.openSettings": () => openSettings("account"),
+    "core.toggleSidebar": () => inScript && setHasSidebar(!hasSidebar),
+    "core.toggleInspector": () => isWriting && setHasInspector(!hasInspector),
+    "core.toggleBottomPanel": () => isWriting && setBottom(bottom ? null : "timeline"),
+    "editor.find": () => isWriting && session !== null && setIsFinding(true),
+  };
+  useCommands((command) => {
+    if (screen === "settings") return undefined;
+    return command.target ? () => runPlugin(command) : runs[command.id];
   });
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => press(event);
-    document.addEventListener("keydown", listener);
-    return () => document.removeEventListener("keydown", listener);
-  }, []);
 
   // An error of the Host has no place of its own.
   useEffect(() => {
@@ -241,7 +284,7 @@ export function Shell({ model }: { model: Model }) {
 
 // The text field undoes what the Host does not know yet.
 function isTyping(target: EventTarget | null) {
-  if (!(target instanceof HTMLElement) || !target.matches("input, textarea")) return false;
+  if (!isTextField(target)) return false;
   return target.closest("[data-row]") === null || target.dataset.editing !== undefined;
 }
 

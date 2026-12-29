@@ -27,6 +27,7 @@ function connect(host: JoinedHost) {
     pairing: host.pairing,
     name: host.me,
     last: host.last,
+    hasKeys: true,
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
     onPaired: () => void (secret && ipc.joinedPaired(secret).catch(ignore)),
     onOpened: (last) => void ipc.joinedOpened(last).catch(ignore),

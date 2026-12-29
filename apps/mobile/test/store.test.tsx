@@ -33,6 +33,7 @@ const plugin = (id: string, changed: Partial<Plugin>): Plugin => ({
   description: "",
   category: "other",
   surfaces: [],
+  shortcuts: [],
   version: "0.1.0",
   tier: "verified",
   isSideloaded: false,

@@ -12,6 +12,7 @@ import {
 } from "@viiiv/client";
 import { useEffect } from "react";
 
+import { useKeysOf } from "../commands/dispatcher";
 import { isComposing } from "../keys";
 import { PluginPanels, useIsDeclared } from "../plugin/PluginPanels";
 import { Rejection, ShortNames } from "../plugin/TreeView";
@@ -35,6 +36,13 @@ export function LineForm({
 }) {
   const { id, kind } = row;
   const hasDrawer = useIsDeclared("drawer");
+  const keys = {
+    duplicate: useKeysOf("editor.duplicateLines"),
+    up: useKeysOf("editor.moveLinesUp"),
+    down: useKeysOf("editor.moveLinesDown"),
+    above: useKeysOf("editor.insertLineAbove"),
+    below: useKeysOf("editor.insertLineBelow"),
+  };
   const form = {
     workspace,
     isOnline: true,
@@ -76,11 +84,19 @@ export function LineForm({
         )}
         <Menu
           items={[
-            { label: "Duplicate", keys: "⌘D", run: () => void actions.duplicate([id]) },
-            { label: "Move up", run: () => void actions.shift([id], -1) },
-            { label: "Move down", run: () => void actions.shift([id], 1) },
-            { label: "Add line above", run: () => actions.writeBefore(id, "line") },
-            { label: "Add line below", run: () => actions.writeAfter(id, "line") },
+            { label: "Duplicate", keys: keys.duplicate, run: () => void actions.duplicate([id]) },
+            { label: "Move up", keys: keys.up, run: () => void actions.shift([id], -1) },
+            { label: "Move down", keys: keys.down, run: () => void actions.shift([id], 1) },
+            {
+              label: "Add line above",
+              keys: keys.above,
+              run: () => actions.writeBefore(id, "line"),
+            },
+            {
+              label: "Add line below",
+              keys: keys.below,
+              run: () => actions.writeAfter(id, "line"),
+            },
             { label: "Add section below", run: () => actions.writeAfter(id, "section") },
             { label: "Delete", run: () => void actions.remove([id]) },
           ]}

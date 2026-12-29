@@ -78,6 +78,7 @@ const plugin = {
   version: "0.1.0",
   tier: "built-in",
   surfaces: ["line-row", "line-popover", "line-form", "inspector", "bottom-panel"],
+  shortcuts: [],
   isSideloaded: false,
   isEnabled: true,
   approved: [],
@@ -403,7 +404,7 @@ test("a line that the Host refuses comes back to where it was written", async ()
 const undo = (target: HTMLElement) => {
   const event = new KeyboardEvent("keydown", {
     key: "z",
-    metaKey: true,
+    ctrlKey: true,
     bubbles: true,
     cancelable: true,
   });

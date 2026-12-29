@@ -58,6 +58,9 @@ export type ScriptView = {
   found: string | null;
 };
 
+// The keys that a person has chosen for commands. Null for one that shall have none.
+export type Chosen = Readonly<Record<string, string | null>>;
+
 export type Media = "audio" | "image" | "video";
 // `path` is seen from the folder of the Project, with `/` between the folders.
 export type Asset = { path: string; media: Media; bytes: number; editedMs: number | null };
@@ -214,7 +217,14 @@ export const ipc = {
   setGrant: (id: string, grant: Grant) => write<void>("set_grant", { id, grant }),
   joinedHosts: () => read<{ id: string; name: string }[]>("joined_hosts"),
   joinHost: (host: JoinedHost) => write<void>("join_host", { host }),
-  // For the window of a joined Host, which has no other command.
+  // The window of a joined Host may only read them.
+  keybindings: () => read<Chosen>("keybindings"),
+  watchKeybindings: watch("watch_keybindings"),
+  chooseKeys: (command: string, keys: string | null) =>
+    write<void>("choose_keys", { command, keys }),
+  resetKeys: (command: string) => write<void>("reset_keys", { command }),
+  resetAllKeys: () => write<void>("reset_all_keys"),
+  // Only for the window of a joined Host.
   joinedPaired: (secret: string) => write<void>("joined_paired", { secret }),
   joinedOpened: (last: ScriptKey) => write<void>("joined_opened", { last }),
   openJoined: (id: string) => write<void>("open_joined", { id }),

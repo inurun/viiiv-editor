@@ -259,9 +259,9 @@ test("the picked rows are copied, merged and given a speaker together", async ()
   expect(outlined.map(({ ariaLabel }) => ariaLabel)).toEqual(["Speaker A", "Speaker B"]);
   await shows("Mixed");
 
-  const chord = (key: string, metaKey: boolean) =>
+  const chord = (key: string, ctrlKey: boolean) =>
     act(async () => {
-      marked()!.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey, bubbles: true }));
+      marked()!.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true }));
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
   await chord("d", true);

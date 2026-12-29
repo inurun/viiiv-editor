@@ -32,6 +32,7 @@ import {
   type RefObject,
 } from "react";
 
+import { useKeysOf } from "../commands/dispatcher";
 import { isComposing } from "../keys";
 import { PluginBody, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
 import { Rejection, ShortNames } from "../plugin/TreeView";
@@ -286,46 +287,72 @@ function RowMenu({
   const below = neighbour(rows.view(), chosen, 1);
   const canMerge = chosen.length > 1 && chosen.every((id) => rows.get(id)?.kind !== "section");
   const isOne = chosen.length === 1;
+  const keys = {
+    copy: useKeysOf("editor.copyLines"),
+    duplicate: useKeysOf("editor.duplicateLines"),
+    merge: useKeysOf("editor.mergeLines"),
+    up: useKeysOf("editor.moveLinesUp"),
+    down: useKeysOf("editor.moveLinesDown"),
+    above: useKeysOf("editor.insertLineAbove"),
+    below: useKeysOf("editor.insertLineBelow"),
+    section: useKeysOf("editor.insertSectionAbove"),
+    remove: useKeysOf("editor.deleteLines"),
+  };
   const on = (run: (id: number) => void) => () => row !== null && run(row);
   return (
     <ContextMenu
       items={[
-        { label: "Copy", keys: "⌘C", isDisabled: row === null, run: () => actions.copy(chosen) },
+        {
+          label: "Copy",
+          keys: keys.copy,
+          isDisabled: row === null,
+          run: () => actions.copy(chosen),
+        },
         {
           label: "Duplicate",
-          keys: "⌘D",
+          keys: keys.duplicate,
           isDisabled,
           run: () => void actions.duplicate(chosen),
         },
         {
           label: "Merge",
+          keys: keys.merge,
           isDisabled: isDisabled || !canMerge,
           run: () => void actions.merge(chosen),
         },
         {
           label: "Move up",
+          keys: keys.up,
           isDisabled: isDisabled || above === null,
           run: () => void actions.shift(chosen, -1),
         },
         {
           label: "Move down",
+          keys: keys.down,
           isDisabled: isDisabled || below === null,
           run: () => void actions.shift(chosen, 1),
         },
         {
           label: "Add line above",
+          keys: keys.above,
           isDisabled,
           run: on((id) => actions.writeBefore(id, "line")),
         },
-        { label: "Add line below", isDisabled, run: on((id) => actions.writeAfter(id, "line")) },
+        {
+          label: "Add line below",
+          keys: keys.below,
+          isDisabled,
+          run: on((id) => actions.writeAfter(id, "line")),
+        },
         {
           label: "Section from here",
+          keys: keys.section,
           isDisabled,
           run: on((id) => actions.writeBefore(id, "section")),
         },
         {
           label: isOne ? "Delete" : `Delete ${plural(chosen.length, "line")}`,
-          keys: "⌫",
+          keys: keys.remove,
           isDisabled,
           run: () => void actions.remove(chosen),
         },
@@ -403,6 +430,8 @@ const Line = memo(function Line({
           onFocus={() => select(id)}
           onKeyDown={(event) => {
             if (isComposing(event) || event.key !== "Enter") return;
+            // With a modifier it belongs to the shortcuts.
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
             void slots.commit(key);
             actions.writeAfter(id, "line");
           }}

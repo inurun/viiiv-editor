@@ -7,6 +7,8 @@ import {
   createSelection,
   createValue,
   type Account,
+  type PluginShortcuts,
+  type Shortcut,
   type Store,
   type Workspace,
 } from "@viiiv/client";
@@ -48,6 +50,7 @@ const workspace: Workspace = {
 };
 
 const state = createValue("online");
+const shortcuts = createValue<readonly PluginShortcuts[] | null>(null);
 const project = {
   id: "shared",
   name: "借りた Project",
@@ -61,6 +64,7 @@ connected.host = {
   notice: createValue(""),
   store: createValue<Store | null>(null),
   account: createValue<Account | null>(null),
+  shortcuts,
   open: () => {},
   wake: () => {},
 };
@@ -94,6 +98,9 @@ test("a guest writes, but neither invites nor manages", async () => {
   expect(nav).not.toContain("Store");
   await press("Settings");
   expect(container.textContent).toContain("Only an owner of the PC");
+  // The keys of this PC count here, but only a window of its own can change them.
+  expect(container.querySelector("[aria-label=Undo]")!.textContent).toContain("Ctrl+Z");
+  expect(buttons()).not.toContain("Clear");
   await press("Back");
   await press("第1話");
 });
@@ -109,4 +116,35 @@ test("nothing is written while the other PC is out of reach", async () => {
   );
   await act(async () => state.set("online"));
   expect(line().readOnly).toBe(false);
+});
+
+const exportSubtitles = () =>
+  act(async () => {
+    const init = { key: "s", ctrlKey: true, shiftKey: true, bubbles: true };
+    document.body.dispatchEvent(new KeyboardEvent("keydown", init));
+  });
+
+test("a guest runs only the shortcuts that the Host tells about", async () => {
+  await act(async () => state.set("online"));
+  const run = vi.spyOn(workspace, "act").mockImplementation(() => {});
+  await exportSubtitles();
+  expect(run).not.toHaveBeenCalled();
+
+  const view = { surface: "export-target", row: null } as const;
+  const shortcut: Shortcut = {
+    name: "export",
+    title: "Export subtitles",
+    description: null,
+    keys: "Mod+Shift+S",
+    when: "script",
+    surface: view.surface,
+    action: "export",
+  };
+  const plugin = { id: "viiiv.subtitle", name: "Subtitles", tier: "built-in" } as const;
+  await act(async () => shortcuts.set([{ ...plugin, shortcuts: [shortcut] }]));
+  await exportSubtitles();
+  expect(run).toHaveBeenCalledExactlyOnceWith(view, plugin.id, "export");
+  await act(async () => shortcuts.set([]));
+  await exportSubtitles();
+  expect(run).toHaveBeenCalledOnce();
 });

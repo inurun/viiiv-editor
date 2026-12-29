@@ -11,6 +11,8 @@ import {
 } from "@viiiv/client";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { isTextField, useCommands, type Run } from "../commands/dispatcher";
+import { isBare, keysOf } from "../keys";
 import { ManyPanels } from "../plugin/ManyPanels";
 import { PluginPanels, useIsDeclared } from "../plugin/PluginPanels";
 import type { Session } from "../session";
@@ -151,38 +153,63 @@ export function ScriptScreen(props: Props) {
     openSpeakers: () => setIsAddingSpeakers(true),
   };
 
-  const press = useEffectEvent((event: KeyboardEvent) => {
-    const { target } = event;
-    if (!(target instanceof HTMLElement) || document.querySelector("[role$=dialog]")) return;
-    const isInField = target.matches("input, textarea, select");
-    const key = event.key.toLowerCase();
-    const picked = picks.all();
-    const isCommand = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
-    const own = Number(target.closest<HTMLElement>("[data-row]")?.dataset.row ?? Number.NaN);
-    const chosen = picked.length > 0 ? picked : Number.isNaN(own) ? [] : [own];
-    if (chosen.length === 0) return;
-    if (isCommand && key === "d" && isOnline) {
-      event.preventDefault();
-      void actions.duplicate(chosen);
-      return;
-    }
-    // The rest is about text there, or about what a person has picked.
-    if (isInField || picked.length === 0) return;
-    if (isCommand && key === "c" && getSelection()?.isCollapsed !== false) {
-      event.preventDefault();
-      void actions.copy(picked);
-    }
-    if ((key === "backspace" || key === "delete") && isOnline) {
-      event.preventDefault();
-      void actions.remove(picked);
-    }
-    if (key === "escape") picks.clear();
-  });
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => press(event);
-    document.addEventListener("keydown", listener);
-    return () => document.removeEventListener("keydown", listener);
-  }, []);
+  const ownRow = ({ target }: KeyboardEvent) => {
+    const row = target instanceof Element && target.closest<HTMLElement>("[data-row]");
+    if (row) return Number(row.dataset.row);
+    // Who writes elsewhere, such as in the search, means nothing here.
+    return isTextField(target) ? null : workspace.selection.get();
+  };
+  // What a person has picked, or else the row where they are.
+  function chosen(event: KeyboardEvent): readonly number[] {
+    const own = ownRow(event);
+    return picks.all().length > 0 ? picks.all() : own === null ? [] : [own];
+  }
+  function onRows(event: KeyboardEvent, run: (ids: readonly number[]) => unknown) {
+    const ids = chosen(event);
+    if (!isOnline || ids.length === 0) return false;
+    void run(ids);
+    return true;
+  }
+  function onRow(event: KeyboardEvent, run: (id: number) => void) {
+    const id = ownRow(event);
+    if (!isOnline || id === null) return false;
+    settle([id]);
+    run(id);
+    return true;
+  }
+  const runs: Record<string, Run> = {
+    "editor.insertLineBelow": (event) => onRow(event, (id) => actions.writeAfter(id, "line")),
+    "editor.insertLineAbove": (event) => onRow(event, (id) => actions.writeBefore(id, "line")),
+    "editor.insertSectionAbove": (event) =>
+      onRow(event, (id) => actions.writeBefore(id, "section")),
+    "editor.duplicateLines": (event) => onRows(event, (ids) => actions.duplicate(ids)),
+    "editor.moveLinesUp": (event) => onRows(event, (ids) => actions.shift(ids, -1)),
+    "editor.moveLinesDown": (event) => onRows(event, (ids) => actions.shift(ids, 1)),
+    "editor.mergeLines"() {
+      const picked = picks.all();
+      const canMerge = picked.length > 1 && picked.every((id) => rows.get(id)?.kind !== "section");
+      if (!isOnline || !canMerge) return false;
+      void actions.merge(picked);
+    },
+    // The rest is about text in a field or where some is marked.
+    "editor.copyLines"({ target }) {
+      const isAboutText = isTextField(target) || getSelection()?.isCollapsed === false;
+      if (isAboutText || picks.all().length === 0) return false;
+      actions.copy(picks.all());
+    },
+    "editor.deleteLines"(event) {
+      const keys = keysOf(event);
+      // One key alone is pressed by mistake too easily where nothing is picked.
+      const ids = keys !== null && isBare(keys) ? picks.all() : chosen(event);
+      if (!isOnline || ids.length === 0) return false;
+      void actions.remove(ids);
+    },
+    "editor.clearSelection"() {
+      if (picks.all().length === 0) return false;
+      picks.clear();
+    },
+  };
+  useCommands(({ id }) => runs[id]);
 
   return (
     <div className="script">

@@ -148,6 +148,7 @@ function view(plugin: Held): Plugin {
     description: made.description,
     category: made.category,
     surfaces: made.behavior.surfaces,
+    shortcuts: made.behavior.shortcuts ?? [],
     version: made.version,
     tier: made.tier,
     isSideloaded,
