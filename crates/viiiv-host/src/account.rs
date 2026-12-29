@@ -48,12 +48,12 @@ const ACCOUNT_PAGE: &str = "/account";
 const DEVICE_REDIRECT_URI: &str = "work.inurun.viiiv:/oauth/callback";
 const DEVICE_POLL: Duration = Duration::from_secs(1);
 
-/// The sign-in server repeats its answer to a refresh for this long. Later, the same request counts as
-/// theft and ends the sessions of the person on every device.
+/// The sign-in server repeats its answer to a refresh for 60 seconds. Later, the same request counts as
+/// theft and ends the sessions of the person on every device, so a slow network needs some time to spare.
 const RESEND_LIMIT: Duration = if cfg!(test) {
     Duration::from_millis(400)
 } else {
-    Duration::from_mins(1)
+    Duration::from_secs(45)
 };
 /// It may still be busy with the request whose answer was lost, and refuses the same one meanwhile.
 const RESEND_PAUSE: Duration = if cfg!(test) {

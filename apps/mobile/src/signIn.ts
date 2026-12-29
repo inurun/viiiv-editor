@@ -36,6 +36,7 @@ function untilOnline({ state }: SignInHost, limitMs: number) {
 // The app was in the background, so the connection may be gone. The Host takes the same URL twice.
 async function handOver(host: SignInHost, url: string) {
   const deadline = Date.now() + RETURN_LIMIT_MS;
+  let isRepeated = false;
   for (;;) {
     // oxlint-disable-next-line no-await-in-loop
     await untilOnline(host, deadline - Date.now());
@@ -44,7 +45,10 @@ async function handOver(host: SignInHost, url: string) {
       await host.accountManager.finishSignIn(url);
       return;
     } catch (error) {
+      // The first one may have done it, although its answer was lost.
+      if (isRepeated && error === "already_signed_in") return;
       if (host.state.get() === "online") throw error;
+      isRepeated = true;
     }
   }
 }

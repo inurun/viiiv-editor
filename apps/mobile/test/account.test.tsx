@@ -95,6 +95,24 @@ test("what comes back waits for the connection and is sent again if it was lost"
   expect(container.textContent).not.toContain("lost");
 });
 
+test("a sign-in whose answer was lost is not an error, but a second one is", async () => {
+  accountManager.finishSignIn.mockClear();
+  accountManager.finishSignIn
+    .mockImplementationOnce(async () => {
+      state.set("connecting");
+      throw "lost";
+    })
+    .mockRejectedValueOnce("already_signed_in");
+  await press("ブラウザでログイン");
+  await act(async () => state.set("online"));
+  expect(accountManager.finishSignIn).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toContain("すでにログインしています");
+
+  accountManager.finishSignIn.mockRejectedValueOnce("already_signed_in");
+  await press("ブラウザでログイン");
+  expect(container.textContent).toContain("すでにログインしています");
+});
+
 test("on Android it comes back as a link", async () => {
   accountManager.finishSignIn.mockClear();
   connection.set(host as unknown as RemoteHost);
