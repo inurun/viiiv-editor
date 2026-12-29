@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +21,14 @@ use crate::rows::Rows;
 const SCRIPT_FILE: &str = "script.jsonl";
 const JOURNAL_FILE: &str = "journal.jsonl";
 const LOCK_FILE: &str = "lock";
+/// A child process being started holds a copy of the lock from its fork until its exec.
+const LOCK_WAITS: [Duration; 5] = [
+    Duration::from_millis(10),
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+    Duration::from_millis(160),
+];
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -789,10 +799,16 @@ fn lock(dir: &Path) -> Result<File> {
         .create(true)
         .truncate(false)
         .open(dir.join(LOCK_FILE))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::InUse(dir.to_owned())),
-        Err(TryLockError::Error(error)) => Err(error.into()),
+    let mut waits = LOCK_WAITS.into_iter();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) => match waits.next() {
+                Some(wait) => thread::sleep(wait),
+                None => return Err(Error::InUse(dir.to_owned())),
+            },
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
     }
 }
 

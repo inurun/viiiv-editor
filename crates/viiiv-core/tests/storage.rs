@@ -467,6 +467,19 @@ fn script_has_a_single_writer() {
 }
 
 #[test]
+fn lock_held_for_a_moment_does_not_fail_the_open() {
+    let mut f = Fixture::new();
+    let held = f.script.take();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(held);
+        });
+        f.script = Some(Script::open(f.dir.path(), Durability::ProcessCrash).unwrap());
+    });
+}
+
+#[test]
 fn namespace_cannot_escape_or_shadow_script_files() {
     let long = "a".repeat(101);
     let names = [
