@@ -51,16 +51,24 @@ beforeAll(async () => {
   await act(() => vi.waitFor(() => expect(section("Installed Plugins")).not.toBeNull(), 3_000));
 });
 
-test("opening the store asks for the catalog and shows every tier", async () => {
+test("opening the store asks for the catalog and shows every category", async () => {
   await shows("Up to date");
   expect(section("Installed Plugins").textContent).toContain("Plain Speaker");
-  for (const tier of ["Official", "Verified", "Third-party"]) {
-    expect(section(tier).querySelectorAll("article").length).toBeGreaterThan(0);
-  }
-  await press("Official");
-  expect(section("Third-party")).toBeNull();
+  const listed = (category: string) =>
+    [...section(category).querySelectorAll("article")].map((it) => it.ariaLabel);
+  expect(listed("Speakers")).toEqual(["viiiv.voicevox"]);
+  expect(listed("Other")).toContain("com.example.third");
+  await press("Speakers");
+  expect(section("Other")).toBeNull();
+  await press("Visuals");
+  await shows("No Plugins found");
   await press("All");
-  expect(section("Third-party")).not.toBeNull();
+  expect(section("Other")).not.toBeNull();
+
+  const art = section("viiiv.voicevox").querySelector<HTMLElement>("[aria-label=VOICEVOX]")!;
+  await act(async () => art.click());
+  expect(section("viiiv.voicevox").textContent).toContain("AddsLine marks, Inspector");
+  await press("Store");
 });
 
 test("an update that asks for more is approved again before anything is granted", async () => {
@@ -93,7 +101,7 @@ test("an update that asks for more is approved again before anything is granted"
 });
 
 test("a third-party plugin is installed only after a warning", async () => {
-  await press("Install", section("Third-party"));
+  await press("Install", section("com.example.third"));
   expect(dialog().textContent).toContain("Not reviewed by viiiv");
   await press("Cancel", dialog());
   await vi.waitFor(() => expect(dialog()).toBeNull());

@@ -8,9 +8,9 @@ use serde::Serialize;
 use tracing::{info, warn};
 use viiiv_core::Namespace;
 use viiiv_plugin_host::{
-    Address, Capability, Catalog, Entry, Error, Folders, Installed, Limits, Manifest, Origin,
-    Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Source, Surface,
-    Tier, Wasm, WasmHash, download, read_wasm, stage,
+    Address, Capability, Catalog, Category, Entry, Error, Folders, Installed, Limits, Manifest,
+    Origin, Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Source,
+    Surface, Tier, Wasm, WasmHash, download, read_wasm, stage,
 };
 
 use crate::projects::ScriptKey;
@@ -66,6 +66,7 @@ pub struct PluginView {
     /// The id if the store does not know the plugin.
     name: String,
     description: String,
+    category: Category,
     /// Where it shows something while it is enabled.
     surfaces: Vec<Surface>,
     version: String,
@@ -92,6 +93,9 @@ pub struct OfferView {
     id: PluginId,
     name: String,
     description: String,
+    category: Category,
+    /// Where it will show something. Nothing if the catalog does not say.
+    surfaces: Vec<Surface>,
     version: String,
     tier: Tier,
     /// Names exactly this offer when it is installed.
@@ -104,6 +108,8 @@ impl From<&Entry> for OfferView {
             id: entry.id.clone(),
             name: entry.name.clone(),
             description: entry.description.clone(),
+            category: entry.category,
+            surfaces: entry.surfaces.clone(),
             version: entry.version.to_string(),
             tier: entry.tier,
             sha256: entry.sha256,
@@ -126,49 +132,62 @@ impl Shelf {
             (
                 embedded!("plain-speaker"),
                 Tier::BuiltIn,
+                Category::Speakers,
                 "Plain Speaker",
                 "Name who speaks each line",
             ),
             (
                 embedded!("timeline"),
                 Tier::BuiltIn,
+                Category::Visuals,
                 "Timeline",
                 "Set when each line starts and ends",
             ),
             (
                 embedded!("templates"),
                 Tier::BuiltIn,
+                Category::Other,
                 "Templates",
                 "Reuse script settings in other scripts",
             ),
             (
                 embedded!("audio-export"),
                 Tier::BuiltIn,
+                Category::Export,
                 "Audio Export",
                 "Join the audio of all lines into one WAV",
             ),
             (
                 embedded!("subtitle"),
                 Tier::BuiltIn,
+                Category::Export,
                 "Subtitles",
                 "Export and import SRT / VTT",
             ),
             (
                 embedded!("voicevox"),
                 Tier::Official,
+                Category::Speakers,
                 "VOICEVOX",
                 "Readings, intonation and voices from VOICEVOX Engine",
             ),
         ];
-        let bundled = bundled.map(|(wasm, tier, name, description)| {
+        let bundled = bundled.map(|(wasm, tier, category, name, description)| {
             let installed = runtime.inspect(wasm, tier)?;
-            let Manifest { id, version, .. } = installed.manifest();
+            let Manifest {
+                id,
+                version,
+                surfaces,
+                ..
+            } = installed.manifest();
             let entry = Entry {
                 id: id.clone(),
                 version: version.clone(),
                 tier,
                 name: name.to_owned(),
                 description: description.to_owned(),
+                category,
+                surfaces: surfaces.iter().copied().collect(),
                 url: String::new(),
                 sha256: installed.sha256(),
             };
@@ -510,11 +529,13 @@ impl State {
             | Capability::ReadVoices
             | Capability::RunCommand(_) => None,
         });
+        let surfaces: Vec<_> = manifest.surfaces.iter().copied().collect();
         PluginView {
             id: manifest.id.clone(),
             name: offer.map_or_else(|| manifest.id.as_str().to_owned(), |o| o.name.clone()),
             description: offer.map_or_else(String::new, |offer| offer.description.clone()),
-            surfaces: manifest.surfaces.iter().copied().collect(),
+            category: offer.map_or_else(|| Category::of(&surfaces), |offer| offer.category),
+            surfaces,
             version: manifest.version.to_string(),
             tier: manifest.tier,
             is_sideloaded: self.is_sideloaded(&manifest.id),

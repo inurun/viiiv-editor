@@ -24,11 +24,15 @@ export type Endpoint = { name: string; declared: string; origin: string };
 
 export type Tier = "built-in" | "official" | "verified" | "third-party";
 
-// `sha256` names exactly this offer when it is installed.
+export type Category = "speakers" | "visuals" | "export" | "other";
+
+// `surfaces` is empty if the Catalog does not say. `sha256` names exactly this offer when it is installed.
 export type Offer = {
   id: string;
   name: string;
   description: string;
+  category: Category;
+  surfaces: Surface[];
   version: string;
   tier: Tier;
   sha256: string;
@@ -38,6 +42,7 @@ export type Plugin = {
   id: string;
   name: string;
   description: string;
+  category: Category;
   surfaces: Surface[];
   version: string;
   tier: Tier;
@@ -88,6 +93,13 @@ export const TIERS: Record<Tier, string> = {
   "third-party": "Third-party",
 };
 
+export const CATEGORIES: Record<Category, string> = {
+  speakers: "Speakers",
+  visuals: "Visuals",
+  export: "Export",
+  other: "Other",
+};
+
 export const tierOf = ({ tier, isSideloaded }: Pick<Plugin, "tier" | "isSideloaded">) =>
   isSideloaded ? `${TIERS[tier]} · Not from the Store` : TIERS[tier];
 
@@ -129,6 +141,13 @@ export function describeCatalog(catalog: Store["catalog"]) {
       return `Can’t load the Store: ${catalog.reason}`;
   }
 }
+
+// What is in each category that has something.
+export const byCategory = <Listed extends { category: Category }>(listed: readonly Listed[]) =>
+  (Object.keys(CATEGORIES) as Category[]).flatMap((category) => {
+    const found = listed.filter((it) => it.category === category);
+    return found.length > 0 ? [{ category, listed: found }] : [];
+  });
 
 // The offers of each tier that has some, from the most to the least trusted.
 export const byTier = (offers: readonly Offer[]) =>

@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { describe, runsCommand } from "../src/describe.ts";
-import { byTier, tierOf, type Capability, type Offer, type Tier } from "../src/store.ts";
+import {
+  byCategory,
+  byTier,
+  tierOf,
+  type Capability,
+  type Offer,
+  type Tier,
+} from "../src/store.ts";
 
 test("a command is shown with every argument and stands out", () => {
   const command: Capability = {
@@ -40,9 +47,22 @@ const offer = (tier: Tier): Offer => ({
   id: tier,
   name: tier,
   description: "",
+  category: "other",
+  surfaces: [],
   version: "1.0.0",
   tier,
   sha256: "",
+});
+
+test("Plugins are grouped by category, without the empty ones", () => {
+  const listed = (["other", "speakers", "other"] as const).map((category) => ({ category }));
+  assert.deepEqual(
+    byCategory(listed).map((group) => [group.category, group.listed.length]),
+    [
+      ["speakers", 1],
+      ["other", 2],
+    ],
+  );
 });
 
 test("offers are grouped from the most to the least trusted", () => {

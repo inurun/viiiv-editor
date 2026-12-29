@@ -339,6 +339,14 @@ fn a_changed_or_mislabelled_file_is_refused_and_leaves_the_old_version() {
     assert!(host.install(&offer).unwrap_err().contains("SHA-256"));
     host.server.put("/0.2.0.wasm", vec![0; (16 << 20) + 1]);
     assert!(host.install(&offer).unwrap_err().contains("too large"));
+    let mut fewer = entry(PLUGIN, "verified", "0.2.0", &update);
+    fewer["surfaces"] = json!(["inspector"]);
+    host.server.publish(&fewer);
+    host.server.put("/0.2.0.wasm", update.clone());
+    host.desk.refresh_store().unwrap();
+    let told = host.plugin()["update"].clone();
+    assert_eq!(told["surfaces"], json!(["inspector"]));
+    assert!(host.install(&told).is_err(), "it shows more than was told");
 
     let other = "com.example.other";
     for (id, tier, version, wasm) in [
@@ -361,7 +369,7 @@ fn a_changed_or_mislabelled_file_is_refused_and_leaves_the_old_version() {
     }
     // The catalog lists the plugin no more, and only it knows these two.
     let mut after = host.plugin();
-    for key in ["name", "description"] {
+    for key in ["name", "description", "category"] {
         after[key] = before[key].clone();
     }
     assert_eq!(after, before);

@@ -1,4 +1,4 @@
-import type { AppStatus, Capability, Offer, Plugin, Store, Surface } from "@viiiv/client";
+import type { AppStatus, Capability, Category, Offer, Plugin, Store, Surface } from "@viiiv/client";
 
 import {
   audioExport,
@@ -15,7 +15,7 @@ const ASK_MS = 300;
 const ENGINE = "http://127.0.0.1:50021";
 const RELEASE = { version: "0.1.0", notes: "A test release." };
 
-type Release = Omit<Offer, "sha256"> & { behavior: DevPlugin };
+type Release = Omit<Offer, "sha256" | "surfaces"> & { behavior: DevPlugin };
 type Held = {
   release: Release;
   isSideloaded: boolean;
@@ -51,19 +51,20 @@ function release(
   version: string,
   name: string,
   behavior: DevPlugin,
+  category: Category = "other",
 ): Release {
-  return { id, tier, version, name, description: `About ${name}`, behavior };
+  return { id, tier, version, name, description: `About ${name}`, category, behavior };
 }
 
 const VERIFIED = "com.example.verified";
 const builtIn = [
-  release("viiiv.plain-speaker", "built-in", "0.1.0", "Plain Speaker", speaker),
-  release("viiiv.timeline", "built-in", "0.1.0", "Timeline", timeline),
+  release("viiiv.plain-speaker", "built-in", "0.1.0", "Plain Speaker", speaker, "speakers"),
+  release("viiiv.timeline", "built-in", "0.1.0", "Timeline", timeline, "visuals"),
   release("viiiv.templates", "built-in", "0.1.0", "Templates", templates),
-  release("viiiv.audio-export", "built-in", "0.1.0", "Audio Export", audioExport),
-  release("viiiv.subtitle", "built-in", "0.1.0", "Subtitles", subtitle),
+  release("viiiv.audio-export", "built-in", "0.1.0", "Audio Export", audioExport, "export"),
+  release("viiiv.subtitle", "built-in", "0.1.0", "Subtitles", subtitle, "export"),
 ];
-const official = release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox);
+const official = release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox, "speakers");
 // The newer release appears once the older one is installed.
 const verified = [
   release(VERIFIED, "verified", "0.1.0", "Verified example", marker([reads("pitch")])),
@@ -104,9 +105,10 @@ let app: AppStatus = { version: "0.0.0", state: "unchecked" };
 let storeChanged = () => {};
 
 const hashOf = ({ id, version }: Release) => `${id}@${version}`;
-const offerOf = ({ behavior: _, ...offer }: Release): Offer => ({
+const offerOf = ({ behavior, ...offer }: Release): Offer => ({
   ...offer,
-  sha256: hashOf({ behavior: _, ...offer }),
+  surfaces: behavior.surfaces,
+  sha256: hashOf({ behavior, ...offer }),
 });
 
 function get(id: string) {
@@ -144,6 +146,7 @@ function view(plugin: Held): Plugin {
     id: made.id,
     name: made.name,
     description: made.description,
+    category: made.category,
     surfaces: made.behavior.surfaces,
     version: made.version,
     tier: made.tier,

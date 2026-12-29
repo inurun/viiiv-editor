@@ -9,6 +9,7 @@ use crate::cache::WasmHash;
 use crate::error::{Error, Result};
 use crate::manifest::{Manifest, PluginId, Tier};
 use crate::runtime::MAX_WASM_BYTES;
+use crate::surface::Surface;
 use crate::text::is_shown;
 
 const FORMAT: u32 = 1;
@@ -17,6 +18,31 @@ const MAX_NAME_CHARS: usize = 100;
 const MAX_DESCRIPTION_CHARS: usize = 500;
 const CATALOG_LIMIT: Duration = Duration::from_secs(20);
 const WASM_LIMIT: Duration = Duration::from_mins(3);
+
+/// Where a person looks for a plugin in the store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Category {
+    Speakers,
+    Visuals,
+    Export,
+    /// Also one that only a newer app knows.
+    #[serde(other)]
+    Other,
+}
+
+impl Category {
+    /// For a plugin that no catalog describes.
+    pub fn of(surfaces: &[Surface]) -> Self {
+        if surfaces.contains(&Surface::SpeakerPicker) {
+            Self::Speakers
+        } else if surfaces.contains(&Surface::ExportTarget) {
+            Self::Export
+        } else {
+            Self::Other
+        }
+    }
+}
 
 /// One plugin that the store offers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +53,9 @@ pub struct Entry {
     pub tier: Tier,
     pub name: String,
     pub description: String,
+    pub category: Category,
+    /// Where it shows something. Nothing if the catalog does not say.
+    pub surfaces: Vec<Surface>,
     /// Seen from the address of the catalog.
     pub url: String,
     pub sha256: WasmHash,
@@ -39,8 +68,19 @@ struct Unchecked {
     tier: Tier,
     name: String,
     description: String,
+    category: Option<Category>,
+    #[serde(default)]
+    surfaces: Vec<Known>,
     url: String,
     sha256: WasmHash,
+}
+
+/// A surface of a newer app does not make the whole catalog useless.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Known {
+    Surface(Surface),
+    Other(serde::de::IgnoredAny),
 }
 
 impl TryFrom<Unchecked> for Entry {
@@ -53,6 +93,8 @@ impl TryFrom<Unchecked> for Entry {
             tier,
             name,
             description,
+            category,
+            surfaces,
             url,
             sha256,
         } = entry;
@@ -64,12 +106,19 @@ impl TryFrom<Unchecked> for Entry {
             let reason = format!("name or description of {:?}", id.as_str());
             return Err(Error::InvalidCatalog(reason));
         }
+        let surfaces = surfaces.into_iter().filter_map(|surface| match surface {
+            Known::Surface(surface) => Some(surface),
+            Known::Other(_) => None,
+        });
+        let surfaces: Vec<_> = surfaces.collect();
         Ok(Self {
             id,
             version,
             tier,
             name,
             description,
+            category: category.unwrap_or_else(|| Category::of(&surfaces)),
+            surfaces,
             url,
             sha256,
         })
@@ -79,8 +128,12 @@ impl TryFrom<Unchecked> for Entry {
 impl Entry {
     /// Whether the downloaded plugin is what the store has shown.
     pub fn describes(&self, manifest: &Manifest) -> Result<()> {
-        if (&self.id, &self.version, self.tier) == (&manifest.id, &manifest.version, manifest.tier)
-        {
+        let shown: HashSet<_> = self.surfaces.iter().copied().collect();
+        let is_same = self.id == manifest.id
+            && self.version == manifest.version
+            && self.tier == manifest.tier
+            && (shown.is_empty() || shown == manifest.surfaces.iter().copied().collect());
+        if is_same {
             return Ok(());
         }
         let reason = format!("{:?} is another plugin", self.id.as_str());
@@ -188,6 +241,26 @@ mod tests {
         let catalog = parse(1, &json!(entries)).unwrap();
         assert_eq!(catalog.entries().len(), 4);
         assert!(parse(1, &json!([])).unwrap().entries().is_empty());
+    }
+
+    #[test]
+    fn an_entry_may_tell_its_category_and_what_it_adds() {
+        let read = |category: Value, surfaces: Value| {
+            let mut entry = entry();
+            entry["category"] = category;
+            entry["surfaces"] = surfaces;
+            let entry = parse(1, &json!([entry])).unwrap().entries()[0].clone();
+            (entry.category, entry.surfaces)
+        };
+        let told = read(json!("visuals"), json!(["inspector", "timeline-track"]));
+        let surfaces = vec![Surface::Inspector, Surface::TimelineTrack];
+        assert_eq!(told, (Category::Visuals, surfaces));
+        let newer = read(json!("newer"), json!(["newer", "drawer"]));
+        assert_eq!(newer, (Category::Other, vec![Surface::Drawer]));
+        let guessed = read(Value::Null, json!(["export-target"]));
+        assert_eq!(guessed, (Category::Export, vec![Surface::ExportTarget]));
+        let old = parse(1, &json!([entry()])).unwrap().entries()[0].clone();
+        assert_eq!((old.category, old.surfaces), (Category::Other, Vec::new()));
     }
 
     #[test]

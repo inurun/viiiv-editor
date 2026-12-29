@@ -1,14 +1,18 @@
 import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
 import {
-  byTier,
+  byCategory,
+  CATEGORIES,
   describeCatalog,
+  SURFACES,
   THIRD_PARTY_WARNING,
   TIERS,
   tierOf,
   useValue,
+  type Category,
   type Offer,
-  type Tier,
+  type Plugin,
+  type Surface,
 } from "@viiiv/client";
 import { useEffect, useEffectEvent, useState } from "react";
 
@@ -22,12 +26,13 @@ import { EmptyState, ErrorText } from "../ui/Notice";
 import { Choice } from "../ui/ToggleGroup";
 import { PluginArt } from "./PluginArt";
 
-const FILTERS: { value: Tier | "all"; label: string }[] = [
+const FILTERS = [
   { value: "all", label: "All" },
-  { value: "official", label: TIERS.official },
-  { value: "verified", label: TIERS.verified },
-  { value: "third-party", label: TIERS["third-party"] },
-];
+  ...Object.entries(CATEGORIES).map(([value, label]) => ({ value: value as Category, label })),
+] satisfies { value: Category | "all"; label: string }[];
+
+const labelsOf = (surfaces: readonly Surface[]) =>
+  surfaces.map((surface) => SURFACES[surface]).join(", ");
 
 export const isAbout = (
   { id, name, description }: Pick<Offer, "id" | "name" | "description">,
@@ -38,7 +43,7 @@ export function StoreScreen({ query }: { query: string }) {
   const { store: source, manager } = useHost();
   const store = useValue(source);
   const refresh = useAction();
-  const [tier, setTier] = useState<Tier | "all">("all");
+  const [category, setCategory] = useState<Category | "all">("all");
   const [shown, setShown] = useState<string | null>(null);
   const [installed, setInstalled] = useState<string | null>(null);
   // The plugins from before one came from outside, whose id nobody knows.
@@ -61,9 +66,6 @@ export function StoreScreen({ query }: { query: string }) {
     setInstalled(null);
     setKnown(null);
   }
-  const added = store.plugins.filter(
-    (it) => it.tier !== "built-in" && (tier === "all" || it.tier === tier) && isAbout(it, query),
-  );
   const access = asking && !isSideloading && (
     <AccessDialog isOpen onOpenChange={finishAsking} plugin={asking} />
   );
@@ -77,14 +79,16 @@ export function StoreScreen({ query }: { query: string }) {
     );
   }
 
-  const found = store.offers.filter(
-    (it) => (tier === "all" || it.tier === tier) && isAbout(it, query),
+  const groups = byCategory<Offer | Plugin>(
+    [...store.offers, ...store.plugins.filter((it) => it.tier !== "built-in")].filter(
+      (it) => (category === "all" || it.category === category) && isAbout(it, query),
+    ),
   );
   return (
     <>
       {access}
       <div className="title">
-        <Choice label="Category" onChange={setTier} options={FILTERS} value={tier} />
+        <Choice label="Category" onChange={setCategory} options={FILTERS} value={category} />
         <span className="note end">{describeCatalog(store.catalog)}</span>
         <IconButton
           disabled={refresh.isPending}
@@ -106,55 +110,42 @@ export function StoreScreen({ query }: { query: string }) {
         </Dialog>
       </div>
       <ErrorText error={refresh.error} />
-      {found.length === 0 && added.length === 0 && <EmptyState title="No Plugins found" />}
-      {byTier(found).map((group) => (
-        <section aria-label={TIERS[group.tier]} key={group.tier}>
-          <h2>{TIERS[group.tier]}</h2>
+      {groups.length === 0 && <EmptyState title="No Plugins found" />}
+      {groups.map((group) => (
+        <section aria-label={CATEGORIES[group.category]} key={group.category}>
+          <h2>{CATEGORIES[group.category]}</h2>
           <div className="cards">
-            {group.offers.map((it) => (
+            {group.listed.map((it) => (
               <article aria-label={it.id} key={it.id}>
-                <button aria-label={it.name} onClick={() => setShown(it.id)} type="button">
+                {"sha256" in it ? (
+                  <button aria-label={it.name} onClick={() => setShown(it.id)} type="button">
+                    <PluginArt name={it.name} size="card" />
+                  </button>
+                ) : (
                   <PluginArt name={it.name} size="card" />
-                </button>
+                )}
                 <div className="title">
                   <div className="grow">
                     <strong>{it.name}</strong>
                     <p className="note">
-                      {it.description} · {TIERS[it.tier]}
+                      {it.description} · {"sha256" in it ? TIERS[it.tier] : tierOf(it)}
                     </p>
                   </div>
-                  <InstallButton
-                    label="Install"
-                    offer={it}
-                    onInstalled={() => setInstalled(it.id)}
-                  />
+                  {"sha256" in it ? (
+                    <InstallButton
+                      label="Install"
+                      offer={it}
+                      onInstalled={() => setInstalled(it.id)}
+                    />
+                  ) : (
+                    <Button disabled>Installed</Button>
+                  )}
                 </div>
               </article>
             ))}
           </div>
         </section>
       ))}
-      {added.length > 0 && (
-        <section aria-label="Installed">
-          <h2>Installed</h2>
-          <div className="cards">
-            {added.map((it) => (
-              <article aria-label={it.id} key={it.id}>
-                <PluginArt name={it.name} size="card" />
-                <div className="title">
-                  <div className="grow">
-                    <strong>{it.name}</strong>
-                    <p className="note">
-                      {it.description} · {tierOf(it)}
-                    </p>
-                  </div>
-                  <Button disabled>Installed</Button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
     </>
   );
 }
@@ -185,6 +176,8 @@ const OfferDetail = ({
     </div>
     <ul className="box">
       {[
+        // A Catalog may not say it.
+        ...(offer.surfaces.length > 0 ? [["Adds", labelsOf(offer.surfaces)]] : []),
         ["Version", offer.version],
         ["ID", offer.id],
         ["SHA-256", offer.sha256],

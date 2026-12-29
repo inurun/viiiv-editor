@@ -30,7 +30,7 @@ mod bindings {
 
 pub use address::{Address, agent};
 pub use cache::WasmHash;
-pub use catalog::{Catalog, Entry, download};
+pub use catalog::{Catalog, Category, Entry, download};
 pub use error::{Error, Failure, Result};
 pub use export::{Export, ExportPart, ExportStep, Piece, Voice, VoiceFile};
 pub use folder::{Folders, is_portable_name};

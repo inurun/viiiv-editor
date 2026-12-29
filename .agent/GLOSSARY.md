@@ -50,6 +50,7 @@
 | **Third-party Plugin** | 上記以外の第三者製 Plugin                                                                                                              |
 | **Plugin ストア**    | アプリ内で Plugin をインストールする UI                                                                                                |
 | **Catalog**          | Plugin ストアが読む、入れられる Plugin の一覧（`plugins.json`） |
+| **カテゴリ** | Plugin ストアで探すための分類（`Speakers`・`Visuals`・`Export`・`Other`）。Catalog が決め、信頼を表す区分とは別 |
 | **ストア外**           | Catalog を通さず、URL かファイルから Plugin を入れること。区分はいつも Third-party |
 | **Manifest**         | Plugin が自分の識別子・区分・名前空間・Surface・Capability を申告する宣言。Host が保存し、使っていない Plugin はこれだけを持つ |
 | **Surface**          | Plugin が UI を表示する場所（`inspector`、`bottom-panel`、`export-target` など 13 種） |

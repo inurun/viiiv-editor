@@ -44,7 +44,9 @@ export { createRows, type Rows, type RowSource, type View } from "./rows.ts";
 export { createSelection, type Selection } from "./selection.ts";
 export {
   APP_UPDATE_NOTE,
+  byCategory,
   byTier,
+  CATEGORIES,
   describeApp,
   describeCatalog,
   describeMove,
@@ -54,6 +56,7 @@ export {
   tierOf,
   type AppStatus,
   type Capability,
+  type Category,
   type Endpoint,
   type Manager,
   type Offer,

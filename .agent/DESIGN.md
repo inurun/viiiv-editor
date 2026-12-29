@@ -41,7 +41,7 @@
 | Surface       | Plugin が表示する場所。Plugin は Manifest で宣言し、Host は表示中の Surface を宣言した Plugin だけを動かす。ほかの Script の情報も見せる `settings-page` と `plugin-page` は、端末では Owner だけが使える。PC の画面は複数の Surface を同時に見せ、選択中の行に合わせてまとめて取り直す |
 | 書き出し          | Plugin は行を少しずつ受け取り、本文・無音・音声の切り出しの並びを返す。ファイルは Host が Project の `exports/` に、できあがってから置く。途中で Script が変わったら最初からやり直す |
 | 自動処理の書き込み     | 直接書く方式と Accept を待つ方式を Plugin が選ぶ。人の値は上書きしない                                            |
-| Plugin の配布     | 区分は Built-in / Official / Verified / Third-party。Plugin ストアは GitHub Releases に置いた Catalog を読み、Wasm の SHA-256・ID・区分・版が Catalog と一致するときだけ入れる。Catalog は署名せず、HTTPS と GitHub を信頼する。取得できなくても、入っている Plugin はそのまま使える |
+| Plugin の配布     | 区分は Built-in / Official / Verified / Third-party。Plugin ストアは GitHub Releases に置いた Catalog を読み、Wasm の SHA-256・ID・区分・版・Surface が Catalog と一致するときだけ入れる。Catalog にない Plugin のカテゴリは Surface から決める。Catalog は署名せず、HTTPS と GitHub を信頼する。取得できなくても、入っている Plugin はそのまま使える |
 | ストア外の Plugin  | URL かファイルから入れる。いつも Third-party として扱い、入れる前に警告する |
 | 更新            | アプリ本体と Plugin は、人が選んだときだけ PC とモバイルの両方から更新する。本体は署名を検証し、公開鍵がないビルドは更新を確認しない。更新しても Project と、PC ごとの設定・承認は変えない |
 | Plugin の無効化と削除 | 無効にしても承認は残す。削除すると承認・設定・Plugin Data を消す。どちらも Persisted には触れない。Built-in Plugin は無効にはできるが、削除はできない |
