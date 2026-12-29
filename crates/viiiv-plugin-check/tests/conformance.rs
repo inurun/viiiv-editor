@@ -74,6 +74,7 @@ fn every_flaw_is_reported() {
         "official-id",
         "foreign-server",
         "shell",
+        "foreign-shortcut",
     ] {
         assert!(check(&f.hostile(flaw), Tier::ThirdParty).is_err(), "{flaw}");
     }

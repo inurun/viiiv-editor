@@ -10,6 +10,7 @@ fn view() -> View {
             name: "main".into(),
             total: 0,
             rows: Vec::new(),
+            selected: None,
         }),
     }
 }

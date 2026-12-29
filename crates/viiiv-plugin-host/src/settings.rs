@@ -193,7 +193,7 @@ mod tests {
             .map(|ns| format!(r#",{{"read-ext":"{ns}"}}"#));
         let reads: String = reads.collect();
         serde_json::from_str(&format!(
-            r#"{{"id":"{id}","version":"1.0.0","tier":"{tier}","namespace":"test","surfaces":[],"capabilities":[{endpoint}{reads}]}}"#
+            r#"{{"id":"{id}","version":"1.0.0","tier":"{tier}","namespace":"test","surfaces":[],"capabilities":[{endpoint}{reads}],"shortcuts":[]}}"#
         ))
         .unwrap()
     }

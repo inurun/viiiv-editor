@@ -9,6 +9,7 @@ fn view(surface: Surface) -> View {
             name: "main".into(),
             total: 0,
             rows: Vec::new(),
+            selected: None,
         }),
         _ => Subject::None,
     };

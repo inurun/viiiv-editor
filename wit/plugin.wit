@@ -1,4 +1,4 @@
-package viiiv:plugin@0.2.0;
+package viiiv:plugin@0.3.0;
 
 /// Plugins import nothing: they receive the script as data and return requests that the Host checks and performs.
 /// The Host may replace the instance between any two calls, so state belongs in ext, or in `data` if it can be made again.
@@ -29,6 +29,36 @@ interface api {
     /// Where the plugin shows something. It is asked for nothing else.
     surfaces: list<surface>,
     capabilities: list<capability>,
+    /// What a person can start with keys. At most 32.
+    shortcuts: list<shortcut>,
+  }
+
+  /// The Host gets the same `action` as from a button on `surface`, so everything that holds for a press holds here too.
+  /// It runs only while the plugin is enabled and nothing that it declares waits for approval.
+  record shortcut {
+    /// Lowercase letters, digits and hyphens, such as `export`. The app calls it `<plugin id>.<name>`, so changing it loses the keys that people have chosen.
+    name: string,
+    /// Shown in the list of shortcuts, up to 60 characters.
+    title: string,
+    /// Up to 200 characters.
+    description: option<string>,
+    /// Only a suggestion, such as `Mod+Shift+S`. The keys of a person, of the app and of a more trusted plugin come first.
+    /// The modifiers are `Mod` (Command on macOS, Ctrl elsewhere), `Alt` and `Shift`, in this order. It has `Mod` or is one of `F1` to `F12`.
+    keys: option<string>,
+    when: when,
+    /// One of `surfaces`. It must be able to show what `when` promises.
+    surface: surface,
+    action: string,
+  }
+
+  /// Where the person has to be.
+  enum when {
+    /// In a script.
+    script,
+    /// At a line or a section, which is the subject of the view, or `selected` in it.
+    row,
+    /// The same for a line only.
+    line,
   }
 
   /// A place in the app. It decides the `subject` of the view.
@@ -155,6 +185,8 @@ interface api {
     total: u32,
     /// Up to 50 rows around the one where the person is, in script order.
     rows: list<row>,
+    /// The one of `rows` where the person is.
+    selected: option<row-id>,
   }
 
   /// Comes with every call.

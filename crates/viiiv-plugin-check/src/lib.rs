@@ -146,6 +146,12 @@ impl Check<'_> {
                 self.try_view(view)?;
             }
         }
+        for shortcut in &self.installed.manifest().shortcuts {
+            for view in views(shortcut.surface, &ids, &self.script) {
+                let action = shortcut.action.clone();
+                self.update(Event::Action { view, action })?;
+            }
+        }
         self.export(&ids)?;
         for output in [Ok(String::new()), Err("failed".to_owned())] {
             for row in [None, self.script.rows().last()] {

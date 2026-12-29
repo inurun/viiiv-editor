@@ -136,6 +136,7 @@ impl Guest for PlainSpeaker {
                 Surface::Inspector,
             ],
             capabilities: Vec::new(),
+            shortcuts: Vec::new(),
         }
     }
 
@@ -301,6 +302,7 @@ mod tests {
                 name: "main".into(),
                 total: 0,
                 rows: Vec::new(),
+                selected: None,
             }),
         }
     }

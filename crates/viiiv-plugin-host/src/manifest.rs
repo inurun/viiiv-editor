@@ -9,7 +9,8 @@ use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
 use crate::folder::is_portable_name;
 use crate::http::{Endpoint, Origin, Route};
-use crate::surface::Surface;
+use crate::keys::Keys;
+use crate::surface::{Scope, Surface};
 use crate::text::is_shown;
 
 const OFFICIAL_PREFIX: &str = "viiiv.";
@@ -145,6 +146,10 @@ const MAX_ARGUMENTS: usize = 64;
 const MAX_CHOICES: usize = 64;
 const MAX_ARGUMENT_CHARS: usize = 500;
 const MAX_NAME_BYTES: usize = 100;
+const MAX_SHORTCUTS: usize = 32;
+const MAX_TITLE_CHARS: usize = 60;
+const MAX_DESCRIPTION_CHARS: usize = 200;
+const MAX_ACTION_CHARS: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -162,16 +167,9 @@ impl TryFrom<String> for PluginId {
     type Error = Error;
 
     fn try_from(id: String) -> Result<Self> {
-        let is_part = |part: &str| {
-            part.starts_with(|c: char| c.is_ascii_lowercase())
-                && !part.ends_with('-')
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        };
         let is_valid = id.len() <= Self::MAX_BYTES
             && id.contains('.')
-            && id.split('.').all(is_part)
+            && id.split('.').all(is_id_part)
             && is_portable_name(&id);
         if is_valid {
             Ok(Self(id))
@@ -324,6 +322,65 @@ impl fmt::Display for Capability {
     }
 }
 
+/// Where the person has to be. Each one includes those after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum When {
+    Script,
+    Row,
+    Line,
+}
+
+/// An action that a person can start with keys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub name: String,
+    pub title: String,
+    pub description: Option<String>,
+    /// Only a suggestion.
+    pub keys: Option<Keys>,
+    pub when: When,
+    pub surface: Surface,
+    pub action: String,
+}
+
+impl Shortcut {
+    fn check(&self, surfaces: &BTreeSet<Surface>) -> Result<()> {
+        let Self {
+            name,
+            title,
+            description,
+            keys,
+            when,
+            surface,
+            action,
+        } = self;
+        let has_subject = match surface.scope() {
+            Scope::Line => *when == When::Line,
+            Scope::Row => *when != When::Script,
+            Scope::Script | Scope::Pc | Scope::Any => true,
+        };
+        let description = description.as_deref().unwrap_or_default();
+        let reason = if name.len() > MAX_NAME_BYTES || !is_id_part(name) {
+            "name"
+        } else if title.trim().is_empty() || !is_shown(title, MAX_TITLE_CHARS) {
+            "title"
+        } else if !is_shown(description, MAX_DESCRIPTION_CHARS) {
+            "description"
+        } else if !keys.as_ref().is_none_or(Keys::is_portable) {
+            "keys"
+        } else if !surfaces.contains(surface) || !has_subject {
+            "surface"
+        } else if action.chars().count() > MAX_ACTION_CHARS {
+            "action"
+        } else {
+            return Ok(());
+        };
+        let reason = format!("{reason} of shortcut {name:?}");
+        Err(Error::InvalidManifest(reason))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Unchecked")]
 pub struct Manifest {
@@ -333,6 +390,7 @@ pub struct Manifest {
     pub namespace: Namespace,
     pub surfaces: BTreeSet<Surface>,
     pub capabilities: BTreeSet<Capability>,
+    pub shortcuts: Vec<Shortcut>,
 }
 
 impl Manifest {
@@ -351,6 +409,7 @@ struct Unchecked {
     namespace: Namespace,
     surfaces: BTreeSet<Surface>,
     capabilities: BTreeSet<Capability>,
+    shortcuts: Vec<Shortcut>,
 }
 
 impl TryFrom<Unchecked> for Manifest {
@@ -364,6 +423,7 @@ impl TryFrom<Unchecked> for Manifest {
             namespace,
             surfaces,
             capabilities,
+            shortcuts,
         } = manifest;
         tier.check(&id)?;
         if capabilities.len() > MAX_CAPABILITIES {
@@ -393,6 +453,16 @@ impl TryFrom<Unchecked> for Manifest {
                 return Err(Error::InvalidManifest(format!("routes of {name:?}")));
             }
         }
+        if shortcuts.len() > MAX_SHORTCUTS {
+            return Err(Error::InvalidManifest("too many shortcuts".to_owned()));
+        }
+        let mut names = HashSet::new();
+        for shortcut in &shortcuts {
+            shortcut.check(&surfaces)?;
+            if !names.insert(&shortcut.name) {
+                return Err(Error::InvalidManifest(format!("{:?} twice", shortcut.name)));
+            }
+        }
         Ok(Self {
             id,
             version,
@@ -400,6 +470,7 @@ impl TryFrom<Unchecked> for Manifest {
             namespace,
             surfaces,
             capabilities,
+            shortcuts,
         })
     }
 }
@@ -411,6 +482,7 @@ impl TryFrom<api::Manifest> for Manifest {
         let version = Version::parse(&manifest.version)
             .map_err(|error| Error::InvalidManifest(format!("version: {error}")))?;
         let capabilities = manifest.capabilities.into_iter().map(Capability::try_from);
+        let shortcuts = manifest.shortcuts.into_iter().map(Shortcut::try_from);
         Self::try_from(Unchecked {
             id: manifest.id.try_into()?,
             version,
@@ -423,6 +495,28 @@ impl TryFrom<api::Manifest> for Manifest {
             namespace: namespace(manifest.namespace)?,
             surfaces: manifest.surfaces.into_iter().map(Surface::from).collect(),
             capabilities: capabilities.collect::<Result<_>>()?,
+            shortcuts: shortcuts.collect::<Result<_>>()?,
+        })
+    }
+}
+
+impl TryFrom<api::Shortcut> for Shortcut {
+    type Error = Error;
+
+    fn try_from(shortcut: api::Shortcut) -> Result<Self> {
+        let keys = shortcut.keys.map(Keys::try_from).transpose();
+        Ok(Self {
+            name: shortcut.name,
+            title: shortcut.title,
+            description: shortcut.description,
+            keys: keys.map_err(|error| Error::InvalidManifest(error.to_string()))?,
+            when: match shortcut.when {
+                api::When::Script => When::Script,
+                api::When::Row => When::Row,
+                api::When::Line => When::Line,
+            },
+            surface: shortcut.surface.into(),
+            action: shortcut.action,
         })
     }
 }
@@ -466,6 +560,14 @@ impl From<api::Argument> for Argument {
 
 fn namespace(name: String) -> Result<Namespace> {
     Namespace::try_from(name).map_err(|error| Error::InvalidManifest(error.to_string()))
+}
+
+fn is_id_part(part: &str) -> bool {
+    part.starts_with(|c: char| c.is_ascii_lowercase())
+        && !part.ends_with('-')
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Windows ignores dots at the end, which would hide the extension from `is_shell`.
@@ -517,6 +619,7 @@ mod tests {
                 args: Vec::new(),
                 folder: api::Folder::Artifacts,
             })],
+            shortcuts: Vec::new(),
         }
     }
 
@@ -721,6 +824,72 @@ mod tests {
             break_it(&mut manifest);
             assert!(Manifest::try_from(manifest).is_err());
         }
+    }
+
+    fn shortcut(name: &str) -> api::Shortcut {
+        api::Shortcut {
+            name: name.into(),
+            title: "Mark the line".into(),
+            description: None,
+            keys: Some("Mod+Shift+M".into()),
+            when: api::When::Row,
+            surface: api::Surface::Inspector,
+            action: "mark".into(),
+        }
+    }
+
+    #[test]
+    fn a_shortcut_stays_within_what_the_plugin_shows() {
+        let declare = |change: &dyn Fn(&mut api::Shortcut)| {
+            let mut manifest = declared("ffmpeg");
+            let mut declared = shortcut("mark");
+            change(&mut declared);
+            manifest.surfaces.push(api::Surface::LineRow);
+            manifest.shortcuts = vec![declared];
+            Manifest::try_from(manifest)
+        };
+        let valid: [&dyn Fn(&mut api::Shortcut); 4] = [
+            &|_| {},
+            &|s| s.keys = None,
+            &|s| s.when = api::When::Line,
+            &|s| {
+                s.when = api::When::Line;
+                s.surface = api::Surface::LineRow;
+            },
+        ];
+        for change in valid {
+            assert!(declare(change).is_ok());
+        }
+        let broken: [&dyn Fn(&mut api::Shortcut); 12] = [
+            &|s| s.name = "Mark".into(),
+            &|s| s.name = "a.b".into(),
+            &|s| s.name = "a".repeat(MAX_NAME_BYTES + 1),
+            &|s| s.title = " ".into(),
+            &|s| s.title = "safe\u{202e}x".into(),
+            &|s| s.description = Some("a\nb".into()),
+            &|s| s.keys = Some("M".into()),
+            &|s| s.keys = Some("Cmd+M".into()),
+            &|s| s.when = api::When::Script,
+            &|s| s.surface = api::Surface::LineRow,
+            &|s| s.surface = api::Surface::ExportTarget,
+            &|s| s.action = "a".repeat(MAX_ACTION_CHARS + 1),
+        ];
+        for (at, change) in broken.into_iter().enumerate() {
+            assert!(declare(change).is_err(), "{at}");
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_few_and_have_names_of_their_own() {
+        let declare = |names: Vec<String>| {
+            let mut manifest = declared("ffmpeg");
+            manifest.shortcuts = names.iter().map(|name| shortcut(name)).collect();
+            Manifest::try_from(manifest)
+        };
+        let many = |count| (0..count).map(|n| format!("mark-{n}")).collect();
+        assert!(declare(many(MAX_SHORTCUTS)).is_ok());
+        assert!(declare(many(MAX_SHORTCUTS + 1)).is_err());
+        assert!(declare(vec!["mark".into(), "mark".into()]).is_err());
     }
 
     #[test]

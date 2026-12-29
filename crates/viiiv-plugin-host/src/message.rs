@@ -198,6 +198,7 @@ impl Access {
             before: ROWS_BEFORE,
             after: ROWS_AFTER,
         });
+        let selected = around.map(|id| id.0);
         let ids = range.map(|range| range.ids(rows)).unwrap_or_default();
         let near = ids.into_iter().map(|id| self.row(budget, script, id));
         let name = script.dir().file_name().unwrap_or_default();
@@ -206,6 +207,7 @@ impl Access {
             name: name.to_string_lossy().into_owned(),
             total: u32::try_from(rows.len()).unwrap_or(u32::MAX),
             rows: near.collect::<Result<_>>()?,
+            selected,
         })
     }
 

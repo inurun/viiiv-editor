@@ -8,6 +8,7 @@ mod export;
 mod folder;
 mod http;
 mod job;
+mod keys;
 mod manifest;
 mod message;
 mod packages;
@@ -36,7 +37,10 @@ pub use export::{Export, ExportPart, ExportStep, Piece, Voice, VoiceFile};
 pub use folder::{Folders, is_portable_name};
 pub use http::{Endpoint, Method, Origin, Route};
 pub use job::Job;
-pub use manifest::{Argument, Capability, Command, Folder, Manifest, PluginId, Tier};
+pub use keys::Keys;
+pub use manifest::{
+    Argument, Capability, Command, Folder, Manifest, PluginId, Shortcut, Tier, When,
+};
 pub use message::{Event, Reply, RowRange, Seen, SlotValue};
 pub use packages::{Package, Packages, Source, stage};
 pub use plugin::{Answer, Plugin};

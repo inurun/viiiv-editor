@@ -4,8 +4,8 @@ mod voice;
 use serde_json::Value;
 use viiiv_plugin::{
     Audio, Canvas, Capability, Choice, Context, Direction, Endpoint, Event, Ext, ExtWrite, Guest,
-    HttpCall, Job, JobResult, Manifest, Method, Request, Route, Row, RowKind, Select, SlotChange,
-    SlotValue, Subject, Surface, Task, Tier, UiKind, UiNode, View, button, node,
+    HttpCall, Job, JobResult, Manifest, Method, Request, Route, Row, RowKind, Select, Shortcut,
+    SlotChange, SlotValue, Subject, Surface, Task, Tier, UiKind, UiNode, View, When, button, node,
 };
 
 use speakers::{Speaker, styles, voices};
@@ -50,6 +50,11 @@ impl Guest for Voicevox {
                     origin: DEFAULT_ORIGIN.into(),
                     routes,
                 }),
+            ],
+            shortcuts: vec![
+                shortcut("get-reading", "Get reading", READ, Some("Mod+Shift+R")),
+                shortcut("make-voice", "Make voice", SYNTHESIZE, Some("Mod+Shift+P")),
+                shortcut("reset-intonation", "Reset intonation", RESET, None),
             ],
         }
     }
@@ -331,6 +336,18 @@ fn route(method: Method, path: &str) -> Route {
     Route {
         method,
         path: path.into(),
+    }
+}
+
+fn shortcut(name: &str, title: &str, action: &str, keys: Option<&str>) -> Shortcut {
+    Shortcut {
+        name: name.into(),
+        title: title.into(),
+        description: None,
+        keys: keys.map(Into::into),
+        when: When::Line,
+        surface: Surface::Inspector,
+        action: action.into(),
     }
 }
 

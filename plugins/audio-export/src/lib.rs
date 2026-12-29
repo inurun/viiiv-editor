@@ -3,9 +3,9 @@ mod wav;
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
     Action, Capability, Context, Direction, Event, ExportCall, ExportPart, ExportRow, ExportRows,
-    ExtWrite, Guest, Job, JobResult, Manifest, Piece, Request, RowKind, Script, Slider, SlotChange,
-    SlotValue, Subject, Surface, Switch, Task, Tier, UiKind, UiNode, View, Voice, VoiceSlice,
-    button, ext_of, node,
+    ExtWrite, Guest, Job, JobResult, Manifest, Piece, Request, RowKind, Script, Shortcut, Slider,
+    SlotChange, SlotValue, Subject, Surface, Switch, Task, Tier, UiKind, UiNode, View, Voice,
+    VoiceSlice, When, button, ext_of, node,
 };
 
 use wav::{Format, header};
@@ -84,6 +84,15 @@ impl Guest for AudioExport {
             namespace: NAMESPACE.into(),
             surfaces: vec![Surface::ExportTarget],
             capabilities: vec![Capability::ReadVoices],
+            shortcuts: vec![Shortcut {
+                name: "export".into(),
+                title: "Export audio".into(),
+                description: Some("With the options of the last time".into()),
+                keys: Some("Mod+Shift+A".into()),
+                when: When::Script,
+                surface: Surface::ExportTarget,
+                action: EXPORT.into(),
+            }],
         }
     }
 

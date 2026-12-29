@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
-    Action, Context, Direction, Event, Guest, Manifest, Request, Row, RowKind, Script, Slider,
-    SlotChange, SlotValue, Subject, Surface, TextField, Tier, Time, TimeWrite, UiKind, UiNode,
-    View, button, node,
+    Action, Context, Direction, Event, Guest, Manifest, Request, Row, RowKind, Script, Shortcut,
+    Slider, SlotChange, SlotValue, Subject, Surface, TextField, Tier, Time, TimeWrite, UiKind,
+    UiNode, View, When, button, node,
 };
 
 const POSITION: &str = "position";
@@ -50,6 +50,10 @@ impl Guest for Timeline {
             namespace: "timeline".into(),
             surfaces: vec![Surface::BottomPanel],
             capabilities: Vec::new(),
+            shortcuts: vec![
+                shortcut("start-here", "Start line at position", "Mod+Shift+I"),
+                shortcut("end-here", "End line at position", "Mod+Shift+O"),
+            ],
         }
     }
 
@@ -76,6 +80,12 @@ impl Guest for Timeline {
             Event::Action(Action { view, action }) => {
                 let script = script(view)?;
                 let position = Some(Data::of(&context).position(&script));
+                // A shortcut cannot name a line, so it is about the selected one.
+                let action = match (action.as_str(), script.selected) {
+                    ("start-here", Some(id)) => format!("{START_HERE}{id}"),
+                    ("end-here", Some(id)) => format!("{END_HERE}{id}"),
+                    _ => action,
+                };
                 if let Some(row) = find(&script, &action, START_HERE) {
                     return set(row, position, row.time.end_ms);
                 }
@@ -107,6 +117,19 @@ impl Guest for Timeline {
             }
             Event::Rows(_) | Event::JobFinished(_) | Event::Export(_) => Ok(Vec::new()),
         }
+    }
+}
+
+/// The name is also the action.
+fn shortcut(name: &str, title: &str, keys: &str) -> Shortcut {
+    Shortcut {
+        name: name.into(),
+        title: title.into(),
+        description: Some("Uses the position of the Timeline".into()),
+        keys: Some(keys.into()),
+        when: When::Line,
+        surface: Surface::BottomPanel,
+        action: name.into(),
     }
 }
 

@@ -1,6 +1,6 @@
 use viiiv_plugin::{
-    Button, Context, Direction, Event, ExtWrite, Guest, Manifest, Request, Row, Subject, Surface,
-    Tier, UiKind, UiNode, View,
+    Button, Context, Direction, Event, ExtWrite, Guest, Manifest, Request, Row, Shortcut, Subject,
+    Surface, Tier, UiKind, UiNode, View, When,
 };
 
 const NAMESPACE: &str = "my-plugin";
@@ -17,6 +17,15 @@ impl Guest for MyPlugin {
             namespace: NAMESPACE.into(),
             surfaces: vec![Surface::Inspector],
             capabilities: Vec::new(),
+            shortcuts: vec![Shortcut {
+                name: TOGGLE.into(),
+                title: "Mark the line".into(),
+                description: None,
+                keys: Some("Mod+Shift+M".into()),
+                when: When::Row,
+                surface: Surface::Inspector,
+                action: TOGGLE.into(),
+            }],
         }
     }
 

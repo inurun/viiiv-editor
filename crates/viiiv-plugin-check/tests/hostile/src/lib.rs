@@ -4,7 +4,8 @@ use viiiv_plugin::{
     Argument, Audio, Button, Canvas, Capability, Command, CommandCall, Context, Direction,
     Endpoint, Event, ExportCall, ExportPart, ExportRows, ExtWrite, Folder, Guest, HttpCall, Job,
     Manifest, Method, NewRow, Piece, Request, Route, Row, RowInsert, RowKind, RowRange, Setting,
-    Slider, Subject, Surface, Task, Tier, Time, TimeWrite, UiKind, UiNode, View, VoiceSlice,
+    Shortcut, Slider, Subject, Surface, Task, Tier, Time, TimeWrite, UiKind, UiNode, View,
+    VoiceSlice, When,
 };
 
 /// Tests replace these bytes in the built module, so one build covers every flaw.
@@ -46,11 +47,21 @@ impl Guest for Hostile {
                     }],
                 }),
             ],
+            shortcuts: vec![Shortcut {
+                name: "act".into(),
+                title: "Act".into(),
+                description: None,
+                keys: Some("Mod+Shift+H".into()),
+                when: When::Row,
+                surface: Surface::Inspector,
+                action: "shortcut".into(),
+            }],
         };
         match flaw() {
             "describe-loop" => spin(),
             "claims-built-in" => manifest.tier = Tier::BuiltIn,
             "official-id" => manifest.id = "viiiv.plain-speaker".into(),
+            "foreign-shortcut" => manifest.shortcuts[0].surface = Surface::Drawer,
             "same-namespace" => manifest.id = "com.example.other".into(),
             "foreign-server" => manifest
                 .capabilities

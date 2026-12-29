@@ -39,6 +39,7 @@
 | 保存と検索         | Commit は Journal への追記。JSONL へは後でまとめて書き戻す。検索はメモリ内で行う                                    |
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |
 | Surface       | Plugin が表示する場所。Plugin は Manifest で宣言し、Host は表示中の Surface を宣言した Plugin だけを動かす。ほかの Script の情報も見せる `settings-page` と `plugin-page` は、端末では Owner だけが使える。PC の画面は複数の Surface を同時に見せ、選択中の行に合わせてまとめて取り直す |
+| ショートカット | 本体と Plugin のコマンドを 1 つの表にまとめ、ウィンドウに 1 つの受け口でキーから探す。Plugin のコマンドは、宣言した Surface のボタンを押すのと同じアクションとして Host に送るので、Host の検査は変わらない。無効な Plugin と、承認を待つ Plugin のコマンドは動かさない。端末には、その端末が使える Surface のものだけを、求められたときに知らせる |
 | 書き出し          | Plugin は行を少しずつ受け取り、本文・無音・音声の切り出しの並びを返す。ファイルは Host が Project の `exports/` に、できあがってから置く。途中で Script が変わったら最初からやり直す |
 | 自動処理の書き込み     | 直接書く方式と Accept を待つ方式を Plugin が選ぶ。人の値は上書きしない                                            |
 | Plugin の配布     | 区分は Built-in / Official / Verified / Third-party。Plugin ストアは GitHub Releases に置いた Catalog を読み、Wasm の SHA-256・ID・区分・版・Surface が Catalog と一致するときだけ入れる。Catalog にない Plugin のカテゴリは Surface から決める。Catalog は署名せず、HTTPS と GitHub を信頼する。取得できなくても、入っている Plugin はそのまま使える |

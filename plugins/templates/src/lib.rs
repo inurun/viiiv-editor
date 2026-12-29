@@ -48,6 +48,7 @@ impl Guest for Templates {
             namespace: NAMESPACE.into(),
             surfaces: vec![Surface::SettingsPage, Surface::PluginPage],
             capabilities: vec![Capability::ManageSettings],
+            shortcuts: Vec::new(),
         }
     }
 

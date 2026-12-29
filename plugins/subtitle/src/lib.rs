@@ -3,9 +3,9 @@ mod cues;
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
     Action, Choice, Context, Direction, Event, ExportCall, ExportPart, ExportRows, ExtWrite, Guest,
-    Job, JobResult, Manifest, NewRow, Piece, Request, RowInsert, RowKind, Script, SlotChange,
-    SlotValue, Subject, Surface, Switch, Task, TextField, Tier, Time, ToggleGroup, UiKind, UiNode,
-    View, button, ext_of, node,
+    Job, JobResult, Manifest, NewRow, Piece, Request, RowInsert, RowKind, Script, Shortcut,
+    SlotChange, SlotValue, Subject, Surface, Switch, Task, TextField, Tier, Time, ToggleGroup,
+    UiKind, UiNode, View, When, button, ext_of, node,
 };
 
 use cues::{Cue, Format, Parsed, parse};
@@ -105,6 +105,15 @@ impl Guest for Subtitle {
             namespace: NAMESPACE.into(),
             surfaces: vec![Surface::ExportTarget],
             capabilities: Vec::new(),
+            shortcuts: vec![Shortcut {
+                name: "export".into(),
+                title: "Export subtitles".into(),
+                description: Some("With the options of the last time".into()),
+                keys: Some("Mod+Shift+S".into()),
+                when: When::Script,
+                surface: Surface::ExportTarget,
+                action: EXPORT.into(),
+            }],
         }
     }
 

@@ -52,9 +52,10 @@
 | **Catalog**          | Plugin ストアが読む、入れられる Plugin の一覧（`plugins.json`） |
 | **カテゴリ** | Plugin ストアで探すための分類（`Speakers`・`Visuals`・`Export`・`Other`）。Catalog が決め、信頼を表す区分とは別 |
 | **ストア外**           | Catalog を通さず、URL かファイルから Plugin を入れること。区分はいつも Third-party |
-| **Manifest**         | Plugin が自分の識別子・区分・名前空間・Surface・Capability を申告する宣言。Host が保存し、使っていない Plugin はこれだけを持つ |
+| **Manifest**         | Plugin が自分の識別子・区分・名前空間・Surface・Capability・ショートカットを申告する宣言。Host が保存し、使っていない Plugin はこれだけを持つ |
 | **Surface**          | Plugin が UI を表示する場所（`inspector`、`bottom-panel`、`export-target` など 13 種） |
 | **Capability**       | Host が Plugin に許可制で貸し出す外部アクセス手段                                                                                    |
+| **ショートカット** | Plugin が Manifest で宣言するコマンド。どの Surface のどのアクションかと、使える場所、候補のキーを持つ |
 | **Plugin Data**      | Plugin・PC・接続先ごとに Host が持つ、取り直せるデータ（話者一覧など）。Project には含めない                                                          |
 | **Conformance Test** | Plugin が契約を満たすかを検証するテスト／チェッカー                                                                                      |
 | **Job**              | Plugin が頼み、Host が実行する非同期タスク（外部プログラムの実行、HTTP 通信、書き出し）                                                                                                 |

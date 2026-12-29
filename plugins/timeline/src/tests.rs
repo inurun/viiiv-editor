@@ -22,6 +22,7 @@ fn view() -> View {
                 row(2, RowKind::Line, Some(1_000), Some(2_000)),
                 row(3, RowKind::Line, None, None),
             ],
+            selected: Some(3),
         }),
     }
 }
@@ -111,5 +112,26 @@ fn the_position_of_each_script_is_kept_apart() {
     for value in [f64::NAN, -1.0] {
         let moved = data(change(POSITION, SlotValue::Number(value)).unwrap());
         assert_eq!(moved, r#"{"positions":{"script-1":0}}"#);
+    }
+}
+
+#[test]
+fn a_shortcut_sets_the_time_of_the_selected_line_only() {
+    let data = Some(r#"{"positions":{"script-1":1500}}"#);
+    for name in Timeline::describe().shortcuts.iter().map(|s| &s.action) {
+        let expected = match name.as_str() {
+            "start-here" => (3, Some(1_500), None),
+            _ => (3, None, Some(1_500)),
+        };
+        assert_eq!(time(press(name, data)), expected);
+        for selected in [None, Some(1), Some(99)] {
+            let mut view = view();
+            if let Subject::Script(script) = &mut view.subject {
+                script.selected = selected;
+            }
+            let action = name.clone();
+            let event = Event::Action(Action { view, action });
+            assert!(Timeline::update(event, context(data)).is_err());
+        }
     }
 }

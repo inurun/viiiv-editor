@@ -190,6 +190,7 @@ fn the_voices_can_be_given_to_speakers() {
             name: "main".into(),
             total: 0,
             rows: Vec::new(),
+            selected: None,
         }),
     };
     let nodes = Voicevox::render(script(), context(Some(data)));
