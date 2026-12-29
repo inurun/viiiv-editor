@@ -18,6 +18,8 @@ const OVERLAYS = "[role$=dialog]:not(.toast), [role=menu], [role=listbox]";
 export function createDispatcher() {
   const resolved = createValue<Resolved>(resolve(CORE, {}));
   const finders = new Set<Find>();
+  // The keys that did something and may still be down.
+  let held: string | null = null;
 
   return {
     resolved,
@@ -29,13 +31,18 @@ export function createDispatcher() {
       if (event.defaultPrevented) return;
       const keys = keysOf(event);
       const command = keys === null ? undefined : resolved.get().owners.get(keys);
+      if (!event.repeat) held = null;
+      // They must not mean something else to the browser, even if a field or a dialog has the focus now.
+      if (keys !== null && keys === held) event.preventDefault();
       if (keys === null || !command || (event.repeat && !command.isRepeated)) return;
       if (isTextField(event.target) && belongToText(keys)) return;
       if (document.querySelector(OVERLAYS)) return;
       for (const find of finders) {
         const run = find(command);
         if (!run) continue;
-        if (run(event, command) !== false) event.preventDefault();
+        if (run(event, command) === false) return;
+        held = keys;
+        event.preventDefault();
         return;
       }
     },

@@ -99,6 +99,8 @@ pub(crate) fn open<R: Runtime>(app: &AppHandle<R>, label: &str, title: &str) -> 
         None => WebviewWindowBuilder::new(app, label, WebviewUrl::default())
             .title(title)
             .inner_size(1000.0, 600.0)
+            // WebView2 would reload the page on Ctrl+R, and lose what is being typed.
+            .browser_accelerator_keys(false)
             .build()
             .map(|_| ()),
     };
@@ -206,6 +208,15 @@ mod tests {
         }
         assert!(joined_label("../a").is_err());
         assert!(joined_label("").is_err());
+    }
+
+    #[test]
+    fn the_first_window_leaves_no_keys_to_the_browser() {
+        let config = include_str!("../tauri.conf.json");
+        let config: serde_json::Value = serde_json::from_str(config).unwrap();
+        for window in config["app"]["windows"].as_array().unwrap() {
+            assert_eq!(window["browserAcceleratorKeys"], false);
+        }
     }
 
     #[test]
