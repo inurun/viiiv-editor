@@ -129,9 +129,9 @@ test("a new Script is named, set up and then written", async () => {
   expect(container.querySelectorAll(".entry.section")).toHaveLength(1);
 });
 
-async function paste() {
+async function paste(text = "三\n\n 四 \r\n") {
   const event = new Event("paste", { bubbles: true, cancelable: true });
-  Object.assign(event, { clipboardData: { getData: () => "三\n\n 四 \r\n" } });
+  Object.assign(event, { clipboardData: { getData: () => text } });
   await act(async () => field("次の行").dispatchEvent(event));
 }
 
@@ -145,6 +145,64 @@ test("several lines are pasted only after a look, and undone together", async ()
   expect(lines()).toEqual([...before, "三", "四"]);
   await press("元に戻す");
   expect(lines()).toEqual(before);
+});
+
+const next = () => field("次の行");
+const above = () => next().closest(".entry")!.previousElementSibling?.querySelector("input")?.value;
+const inputs = () => [...container.querySelectorAll<HTMLInputElement>("[data-row] > input")];
+const write = async (text: string) => {
+  await type(next(), text);
+  await enter(next());
+};
+const marked = () => find("[role=toolbar]", "選んだ行の操作");
+const wait = () => act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+
+test("the form for the next line stays when the line above it is undone or deleted", async () => {
+  expect(lines()).toEqual(["一", "二", "おわり"]);
+  await enter(inputs()[0]!);
+  await wait();
+  await write("間");
+  await write("間の次");
+  expect(lines()).toEqual(["一", "間", "間の次", "二", "おわり"]);
+  expect(above()).toBe("間の次");
+  await press("元に戻す");
+  expect(above()).toBe("間");
+  await press("元に戻す");
+  expect(above()).toBe("一");
+  await write("また間");
+  expect(lines()).toEqual(["一", "また間", "二", "おわり"]);
+
+  await press("元に戻す");
+  await press("row 1 を選ぶ");
+  await press("削除");
+  expect(lines()).toEqual(["二", "おわり"]);
+  expect(above()).toBe("おわり");
+  await press("元に戻す");
+});
+
+test("a Script without any line can still be written", async () => {
+  await enter(inputs()[1]!);
+  await wait();
+  for (const row of inputs()) await press(`${row.ariaLabel} を選ぶ`);
+  await press("削除");
+  expect(lines()).toEqual([]);
+  expect(marked()).toBeUndefined();
+  await write("最初から");
+  expect(lines()).toEqual(["最初から"]);
+  await press("元に戻す");
+  await press("元に戻す");
+  expect(lines()).toEqual(["一", "二", "おわり"]);
+});
+
+test("marked rows that are gone are not marked anymore", async () => {
+  await write("消える行");
+  const [first, last] = [inputs()[0]!, inputs().at(-1)!];
+  await press(`${first.ariaLabel} を選ぶ`);
+  await press(`${last.ariaLabel} を選ぶ`);
+  expect(marked()!.textContent).toContain("2 行");
+  await press("元に戻す");
+  expect(marked()!.textContent).toContain("1 行");
+  await press("選択を解除");
 });
 
 test("replacing needs matches of what is typed now", async () => {
@@ -202,4 +260,30 @@ test("the Script stays where it was after a look at another screen", async () =>
   await press("Script");
   expect(rows().scrollTop).toBe(40_000 * 50);
   expect(field("row 40001")).not.toBeNull();
+});
+
+test("the form follows many pasted lines out of the loaded rows, and back when they are undone", async () => {
+  const scroll = () =>
+    act(async () => {
+      rows().dispatchEvent(new Event("scroll", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+  await enter(field("row 40010"));
+  await wait();
+  await paste(Array.from({ length: 300 }, (_, at) => `貼り付け ${at + 1}`).join("\n"));
+  await press("300 行を追加", dialog());
+  await hasRows(50_300);
+  await wait();
+  expect(rows().scrollTop).toBe((40_010 + 299) * 50);
+  await scroll();
+  expect(above()).toBe("貼り付け 300");
+  await write("続き");
+  expect(above()).toBe("続き");
+  for (const count of [50_300, 50_000]) {
+    await press("元に戻す");
+    await hasRows(count);
+  }
+  await wait();
+  await scroll();
+  expect(above()).toBe("台詞 40010");
 });
