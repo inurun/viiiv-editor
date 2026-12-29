@@ -17,7 +17,7 @@ const SKIP: &str = "skip";
 const DEFAULT_GAP_SECONDS: f64 = 0.3;
 const MAX_GAP_SECONDS: f64 = 5.0;
 const MAX_SHOWN_CHARS: usize = 20;
-const TOO_LONG: &str = "4 GB を超えるので WAV にできません";
+const TOO_LONG: &str = "More than 4 GB does not fit into a WAV";
 
 /// How this script is exported.
 #[derive(Clone, Serialize, Deserialize)]
@@ -102,16 +102,16 @@ impl Guest for AudioExport {
         });
         let skip = UiKind::Switch(Switch {
             slot: SKIP.into(),
-            label: "声がまだない行を飛ばす".into(),
+            label: "Skip lines without audio".into(),
             value: options.skip,
         });
-        let label = UiKind::Text("時刻のない行の前に空ける秒数".into());
+        let label = UiKind::Text("Seconds of silence before a line without a time".into());
         nodes.extend([
             node("spacing", Some("root"), UiKind::Stack(Direction::Row)),
             node("spacing-label", Some("spacing"), label),
             node(GAP, Some("spacing"), gap),
             node(SKIP, Some("root"), skip),
-            button(EXPORT, "root", "WAV を書き出す"),
+            button(EXPORT, "root", "Export WAV"),
         ]);
         let data = context.data.as_deref();
         let result: Option<Data> = data.and_then(|data| serde_json::from_str(data).ok());
@@ -126,14 +126,14 @@ impl Guest for AudioExport {
         match event {
             Event::Action(Action { view, action }) => match (action.as_str(), view.subject) {
                 (EXPORT, Subject::Script(script)) => start(script, options),
-                _ => Err(format!("不明な操作です：{action}")),
+                _ => Err(format!("unknown action: {action}")),
             },
             Event::SlotChanged(SlotChange { slot, value, .. }) => {
                 match (slot.as_str(), value) {
                     (GAP, SlotValue::Number(seconds)) => options.gap_ms = to_ms(seconds),
                     (GAP, SlotValue::Unset) => options.gap_ms = to_ms(DEFAULT_GAP_SECONDS),
                     (SKIP, SlotValue::Boolean(skip)) => options.skip = skip,
-                    _ => return Err(format!("不明な入力です：{slot}")),
+                    _ => return Err(format!("unknown input: {slot}")),
                 }
                 let value = serde_json::to_string(&options).map_err(|error| error.to_string())?;
                 let value = Some(value);
@@ -217,11 +217,11 @@ impl Progress {
             Voice::Ready(file) => file,
         };
         let wav = wav::parse(&file.head, file.size)
-            .ok_or_else(|| format!("「{}」の声は、つなげられる WAV ではありません", shown()))?;
+            .ok_or_else(|| format!("The audio of “{}” is not a WAV that can be joined", shown()))?;
         let format = self.format.get_or_insert_with(|| wav.format.clone());
         if !format.fits(&wav.format) {
             return Err(format!(
-                "「{}」の声は、ほかの行と音声の形式（サンプリング周波数など）が違うのでつなげられません",
+                "The audio of “{}” has another format than the others, such as its sampling rate",
                 shown()
             ));
         }
@@ -253,12 +253,13 @@ impl Progress {
     fn end(&self, options: &Options) -> Result<Vec<u8>, String> {
         if self.missing > 0 && !options.skip {
             return Err(format!(
-                "声がまだない行が {} 行あります（最初は「{}」）。声を作るか、飛ばす設定にしてください",
-                self.missing, self.first_missing
+                "No audio yet: {}, first “{}”. Make the audio or skip these lines",
+                lines(self.missing),
+                self.first_missing
             ));
         }
         let format = self.format.as_ref();
-        let format = format.ok_or("書き出せる声がありません。先に行の声を作ってください")?;
+        let format = format.ok_or("No audio to export. Make the audio of the lines first")?;
         let head = header(format, self.length);
         head.ok_or_else(|| TOO_LONG.into())
     }
@@ -266,26 +267,27 @@ impl Progress {
 
 fn finish(JobResult { id, output, .. }: JobResult) -> Result<Vec<Request>, String> {
     let progress: Progress =
-        serde_json::from_str(&output?).map_err(|_| "結果を読めませんでした".to_owned())?;
-    let mut text = format!(
-        "{} 行の声を exports/{id} に書き出しました",
-        progress.written
-    );
+        serde_json::from_str(&output?).map_err(|_| "Can’t read the result".to_owned())?;
+    let mut text = format!("Exported {} to exports/{id}", lines(progress.written));
     for (count, note) in [
-        (progress.voiceless, "は話者に声がないので入っていません"),
-        (progress.missing, "は声がまだないので飛ばしました"),
         (
-            progress.shifted,
-            "は前の声と重なるので、その後ろにずらしました",
+            progress.voiceless,
+            "left out, since the speaker has no voice",
         ),
+        (progress.missing, "skipped without audio"),
+        (progress.shifted, "moved behind the audio before"),
     ] {
         if count > 0 {
-            text.push_str(&format!("。{count} 行{note}"));
+            text.push_str(&format!(". {} {note}", lines(count)));
         }
     }
     let script = progress.script;
     let data = serde_json::to_string(&Data { script, text }).map_err(|error| error.to_string())?;
     Ok(vec![Request::WriteData(Some(data))])
+}
+
+fn lines(count: u64) -> String {
+    format!("{count} {}", if count == 1 { "line" } else { "lines" })
 }
 
 viiiv_plugin::export!(AudioExport);

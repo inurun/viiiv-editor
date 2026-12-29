@@ -12,7 +12,7 @@ fn line(id: u64, start_ms: Option<u32>, voice: Voice) -> ExportRow {
         row: Row {
             id,
             kind: RowKind::Line,
-            text: format!("台詞{id}"),
+            text: format!("line{id}"),
             time,
             ext: Vec::new(),
         },
@@ -100,7 +100,10 @@ fn a_missing_voice_stops_the_export_or_is_skipped() {
         ]
     };
     let error = exported(false, steps()).err().unwrap();
-    assert!(error.contains("1 行") && error.contains("台詞1"), "{error}");
+    assert!(
+        error.contains("1 line") && error.contains("line1"),
+        "{error}"
+    );
     let (_, pieces, progress) = exported(true, steps()).unwrap();
     assert_eq!(plan(&pieces), [(3, 2)]);
 
@@ -114,9 +117,9 @@ fn a_missing_voice_stops_the_export_or_is_skipped() {
         panic!("{requests:?}");
     };
     for part in [
-        "1 行の声を exports/main.wav",
-        "1 行は話者",
-        "1 行は声がまだ",
+        "Exported 1 line to exports/main.wav",
+        "1 line left out",
+        "1 line skipped",
     ] {
         assert!(data.contains(part), "{data}");
     }
@@ -129,12 +132,12 @@ fn nothing_to_hear_and_voices_that_do_not_fit_are_explained() {
             exported(true, vec![rows])
                 .err()
                 .unwrap()
-                .contains("書き出せる声")
+                .contains("No audio")
         );
     }
     let other = line(2, None, voice(&wav(2_000, 1)));
     let error = exported(false, vec![vec![line(1, None, ready(1)), other]]);
-    assert!(error.err().unwrap().contains("形式"));
+    assert!(error.err().unwrap().contains("format"));
     let error = exported(false, vec![vec![line(1, None, voice(b"OggS"))]]);
     assert!(error.err().unwrap().contains("WAV"));
     let late = line(1, Some(u32::MAX), ready(1));

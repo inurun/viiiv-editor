@@ -137,7 +137,7 @@ fn lines_without_a_time_stop_the_export_or_are_skipped() {
     };
     let error = exported(Format::Srt, false, steps()).unwrap_err();
     assert!(
-        error.contains("1 行") && error.contains("「一」"),
+        error.contains("1 line") && error.contains("“一”"),
         "{error}"
     );
     let (_, state) = exported(Format::Srt, true, steps()).unwrap();
@@ -148,7 +148,11 @@ fn lines_without_a_time_stop_the_export_or_are_skipped() {
     };
     let requests = Subtitle::update(Event::JobFinished(result), context(None, None));
     let data = data(requests.unwrap());
-    for part in ["2 行を exports/main.srt", "1 行は飛ばし", "1 行あります"] {
+    for part in [
+        "2 lines to exports/main.srt",
+        "1 line skipped",
+        "1 line starting",
+    ] {
         assert!(data.contains(part), "{data}");
     }
     assert!(exported(Format::Srt, true, vec![vec![line("一", None)]]).is_err());
@@ -160,7 +164,7 @@ fn a_pasted_file_is_imported_after_a_confirmation() {
     let srt = "1\n00:00:01,000 --> 00:00:02,000\n一\n\n2\n00:00:09,000 --> 00:00:03,000\n二\n";
     let draft = data(change(PASTE, SlotValue::Text(srt.into())).unwrap());
     let nodes = Subtitle::render(view(), context(Some(&draft), None));
-    let is_noted = |node: &UiNode| matches!(&node.kind, UiKind::Text(text) if text.starts_with("1 行") && text.contains("1 件"));
+    let is_noted = |node: &UiNode| matches!(&node.kind, UiKind::Text(text) if text.starts_with("1 line") && text.contains("Skipped 1"));
     assert!(nodes.iter().any(is_noted));
     assert!(nodes.iter().all(|node| node.id != PASTE));
 
@@ -183,7 +187,7 @@ fn a_pasted_file_is_imported_after_a_confirmation() {
     assert!(change(PASTE, SlotValue::Text(large)).is_err());
     let many = "00:01.0 --> 00:02.0\na\n\n".repeat(MAX_CUES + 1);
     let error = change(PASTE, SlotValue::Text(many)).unwrap_err();
-    assert!(error.contains("10001 行"), "{error}");
+    assert!(error.contains("10001 lines"), "{error}");
 }
 
 #[test]

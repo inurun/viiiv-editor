@@ -66,9 +66,9 @@ impl Guest for Voicevox {
         let voice = Voice::of(&row);
         let speakers = context.data.and_then(|data| Speaker::parse(&data).ok());
         let list_label = if speakers.is_some() {
-            "話者一覧を更新"
+            "Refresh voices"
         } else {
-            "話者一覧を取得"
+            "Load voices"
         };
         if speakers.is_some() || voice.is_some() {
             let style = voice.as_ref().map(|voice| voice.style);
@@ -81,12 +81,12 @@ impl Guest for Voicevox {
             return nodes;
         };
         if voice.is_outdated(&row.text) {
-            let note = "台詞か話者が変わったので、読みを取り直してください";
+            let note = "The text or the voice has changed. Get the reading again";
             nodes.push(node("outdated", Some("root"), UiKind::Text(note.into())));
         }
         match voice.current(&row.text) {
             Some(reading) => nodes.extend(show(&reading)),
-            None => nodes.push(button(READ, "root", "読みを取得")),
+            None => nodes.push(button(READ, "root", "Get reading")),
         }
         nodes
     }
@@ -98,7 +98,7 @@ impl Guest for Voicevox {
                 match event.action.as_str() {
                     LIST_SPEAKERS => Ok(vec![list_speakers()]),
                     READ => {
-                        let voice = Voice::of(row).ok_or("話者を選んでください")?;
+                        let voice = Voice::of(row).ok_or("Choose a voice")?;
                         Ok(vec![read(row, voice.style)])
                     }
                     SYNTHESIZE => Ok(vec![synthesize(row, &current(row)?)]),
@@ -107,7 +107,7 @@ impl Guest for Voicevox {
                         reading.reset();
                         Ok(vec![write(row, Some(&reading.into()))?])
                     }
-                    action => Err(format!("不明な操作です：{action}")),
+                    action => Err(format!("unknown action: {action}")),
                 }
             }
             Event::SlotChanged(SlotChange { view, slot, value }) => {
@@ -115,7 +115,7 @@ impl Guest for Voicevox {
                 match slot.as_str() {
                     STYLE => assign(row, &value),
                     PITCH => edit(row, &value),
-                    slot => Err(format!("不明な入力です：{slot}")),
+                    slot => Err(format!("unknown input: {slot}")),
                 }
             }
             Event::JobFinished(result) => finish(result),
@@ -127,7 +127,7 @@ impl Guest for Voicevox {
 fn row(view: View) -> Result<Row, String> {
     match view.subject {
         Subject::Row(row) => Ok(row),
-        Subject::Script(_) | Subject::None => Err("行を選んでください".into()),
+        Subject::Script(_) | Subject::None => Err("Select a line first".into()),
     }
 }
 
@@ -137,7 +137,7 @@ fn mark(row: &Row) -> Option<UiNode> {
     let reading = voice.current(&row.text);
     let action = if reading.is_some() { SYNTHESIZE } else { READ };
     let audio = UiKind::Audio(Audio {
-        label: "再生".into(),
+        label: "Play".into(),
         artifact: reading.map_or_else(|| UNREAD.into(), |reading| reading.artifact()),
         action: action.into(),
     });
@@ -148,7 +148,7 @@ fn select(speakers: &[Speaker], style: Option<u32>) -> UiKind {
     let mut styles = styles(speakers);
     styles.truncate(MAX_STYLES);
     if let Some(style) = style.filter(|style| styles.iter().all(|(id, _)| id != style)) {
-        styles.push((style, format!("一覧にない話者（{style}）")));
+        styles.push((style, format!("Unknown voice ({style})")));
     }
     let option = |(id, label): (u32, String)| Choice {
         value: id.to_string(),
@@ -182,11 +182,11 @@ fn show(reading: &Reading) -> Vec<UiNode> {
         nodes.push(node(PITCH, Some("root"), canvas));
     }
     if is_cut {
-        let note = format!("先頭の {MAX_BARS} モーラだけを表示しています");
+        let note = format!("Showing only the first {MAX_BARS} moras");
         nodes.push(node("cut", Some("root"), UiKind::Text(note)));
     }
     let audio = UiKind::Audio(Audio {
-        label: "再生".into(),
+        label: "Play".into(),
         artifact: reading.artifact(),
         action: SYNTHESIZE.into(),
     });
@@ -197,7 +197,7 @@ fn show(reading: &Reading) -> Vec<UiNode> {
     ));
     nodes.push(node("audio", Some("controls"), audio));
     if reading.is_edited() {
-        nodes.push(button(RESET, "controls", "抑揚を戻す"));
+        nodes.push(button(RESET, "controls", "Reset intonation"));
     }
     nodes
 }
@@ -208,7 +208,7 @@ fn assign(row: &Row, value: &SlotValue) -> Result<Vec<Request>, String> {
         SlotValue::Text(style) => style.parse().ok(),
         _ => None,
     };
-    let style = style.ok_or("話者の番号が正しくありません")?;
+    let style = style.ok_or("This voice is not valid")?;
     let mut requests = vec![write(row, Some(&Voice::assign(row, style)))?];
     if !row.text.trim().is_empty() {
         requests.push(read(row, style));
@@ -223,15 +223,14 @@ fn edit(row: &Row, value: &SlotValue) -> Result<Vec<Request>, String> {
         SlotValue::Numbers(values) if values.len() == reading.labels().len().min(MAX_BARS) => {
             reading.edit(values);
         }
-        _ => return Err("抑揚の数が読みと合いません".into()),
+        _ => return Err("The intonation does not fit the reading".into()),
     }
     Ok(vec![write(row, Some(&reading.into()))?])
 }
 
 fn finish(JobResult { id, row, output }: JobResult) -> Result<Vec<Request>, String> {
-    let output =
-        output.map_err(|reason| format!("VOICEVOX Engine に頼めませんでした：{reason}"))?;
-    let unexpected = || "VOICEVOX Engine の応答を読めませんでした".to_owned();
+    let output = output.map_err(|reason| format!("Can’t connect to VOICEVOX Engine: {reason}"))?;
+    let unexpected = || "Can’t read the answer of VOICEVOX Engine".to_owned();
     match (id.as_str(), row) {
         (LIST_SPEAKERS, _) => {
             let speakers = Speaker::parse(&output).map_err(|_| unexpected())?;
@@ -250,7 +249,7 @@ fn finish(JobResult { id, row, output }: JobResult) -> Result<Vec<Request>, Stri
 
 fn current(row: &Row) -> Result<Reading, String> {
     let reading = Voice::of(row).and_then(|voice| voice.current(&row.text));
-    reading.ok_or_else(|| "先に読みを取得してください".to_owned())
+    reading.ok_or_else(|| "Get the reading first".to_owned())
 }
 
 fn list_speakers() -> Request {

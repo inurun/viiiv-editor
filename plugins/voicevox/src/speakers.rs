@@ -25,7 +25,7 @@ pub(crate) fn styles(speakers: &[Speaker]) -> Vec<(u32, String)> {
     for speaker in speakers {
         for style in &speaker.styles {
             if styles.iter().all(|(id, _)| *id != style.id) {
-                styles.push((style.id, format!("{}（{}）", speaker.name, style.name)));
+                styles.push((style.id, format!("{} ({})", speaker.name, style.name)));
             }
         }
     }

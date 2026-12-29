@@ -68,7 +68,9 @@ impl Data {
     fn write(&self) -> Result<Request, String> {
         let data = serde_json::to_string(self).map_err(|error| error.to_string())?;
         if data.len() > MAX_DATA_BYTES {
-            return Err("字幕が大きすぎます。1 MB より小さく分けてください".into());
+            return Err(
+                "The subtitles are too large. Split them into parts smaller than 1 MB".into(),
+            );
         }
         Ok(Request::WriteData(Some(data)))
     }
@@ -121,9 +123,9 @@ impl Guest for Subtitle {
             None => {
                 let field = UiKind::TextField(TextField {
                     slot: PASTE.into(),
-                    label: "SRT / VTT の取り込み".into(),
+                    label: "Import SRT / VTT".into(),
                     value: String::new(),
-                    placeholder: "字幕ファイルの中身を貼り付ける".into(),
+                    placeholder: "Paste the contents of a subtitle file".into(),
                     is_multiline: true,
                 });
                 nodes.push(node(PASTE, Some("root"), field));
@@ -141,14 +143,14 @@ impl Guest for Subtitle {
                     EXPORT => start(script, Options::of(&context)),
                     IMPORT => {
                         let draft = data.draft.take().filter(|draft| draft.script == script.id);
-                        let draft = draft.ok_or("字幕を貼り付けてください")?;
+                        let draft = draft.ok_or("Paste subtitles first")?;
                         Ok(vec![import(parse(&draft.text)), data.write()?])
                     }
                     DISCARD => {
                         data.draft = data.draft.filter(|draft| draft.script != script.id);
                         Ok(vec![data.write()?])
                     }
-                    action => Err(format!("不明な操作です：{action}")),
+                    action => Err(format!("unknown action: {action}")),
                 }
             }
             Event::SlotChanged(change) => {
@@ -160,7 +162,7 @@ impl Guest for Subtitle {
                         options.format = match chosen.first().map(String::as_str) {
                             Some("srt") => Format::Srt,
                             Some("vtt") => Format::Vtt,
-                            _ => return Err("SRT か VTT を選んでください".into()),
+                            _ => return Err("Choose SRT or VTT".into()),
                         };
                         write(&options)
                     }
@@ -171,7 +173,7 @@ impl Guest for Subtitle {
                         write(&options)
                     }
                     (PASTE, SlotValue::Text(text)) => paste(script, text, Data::of(&context)),
-                    _ => Err(format!("不明な入力です：{slot}")),
+                    _ => Err(format!("unknown input: {slot}")),
                 }
             }
             Event::JobFinished(result) => finish(result, Data::of(&context)),
@@ -184,7 +186,7 @@ impl Guest for Subtitle {
 fn script(view: View) -> Result<Script, String> {
     match view.subject {
         Subject::Script(script) => Ok(script),
-        Subject::Row(_) | Subject::None => Err("台本を開いてください".into()),
+        Subject::Row(_) | Subject::None => Err("Open a script first".into()),
     }
 }
 
@@ -195,17 +197,17 @@ fn show_options(options: &Options) -> [UiNode; 3] {
     };
     let format = UiKind::ToggleGroup(ToggleGroup {
         slot: FORMAT.into(),
-        label: "形式".into(),
+        label: "Format".into(),
         values: vec![options.format.extension().into()],
         options: vec![choice(Format::Srt), choice(Format::Vtt)],
         is_multiple: false,
     });
     let skip = UiKind::Switch(Switch {
         slot: SKIP.into(),
-        label: "時刻のない行を飛ばす".into(),
+        label: "Skip lines without a time".into(),
         value: options.skip,
     });
-    let label = format!("{} を書き出す", options.format.name());
+    let label = format!("Export {}", options.format.name());
     [
         node(FORMAT, Some("root"), format),
         node(SKIP, Some("root"), skip),
@@ -214,20 +216,18 @@ fn show_options(options: &Options) -> [UiNode; 3] {
 }
 
 fn show_draft(Parsed { cues, unread }: &Parsed) -> Vec<UiNode> {
-    let mut note = format!("{} 行を取り込めます", cues.len());
+    let mut note = format!("{} can be imported", lines(cues.len() as u64));
     if *unread > 0 {
-        note.push_str(&format!(
-            "。時刻がないか読めない {unread} 件は取り込みません"
-        ));
+        note.push_str(&format!(". Skipped {unread} without a readable time"));
     }
     let mut nodes = vec![
         node("draft", Some("root"), UiKind::Text(note)),
         node("confirm", Some("root"), UiKind::Stack(Direction::Row)),
     ];
     if !cues.is_empty() {
-        nodes.push(button(IMPORT, "confirm", "台本の末尾に取り込む"));
+        nodes.push(button(IMPORT, "confirm", "Add to the end of the script"));
     }
-    nodes.push(button(DISCARD, "confirm", "やめる"));
+    nodes.push(button(DISCARD, "confirm", "Cancel"));
     nodes
 }
 
@@ -242,10 +242,10 @@ fn paste(script: Script, text: String, mut data: Data) -> Result<Vec<Request>, S
         return Ok(Vec::new());
     }
     match parse(&text).cues.len() {
-        0 => return Err("SRT か VTT の字幕が見つかりませんでした".into()),
+        0 => return Err("No SRT or VTT subtitles found".into()),
         count if count > MAX_CUES => {
             return Err(format!(
-                "{count} 行あります。一度に取り込めるのは {MAX_CUES} 行までなので、分けて貼り付けてください"
+                "{count} lines are too many. Paste at most {MAX_CUES} at once"
             ));
         }
         _ => {}
@@ -332,12 +332,12 @@ fn export(step: ExportRows) -> Result<ExportPart, String> {
         } = &progress;
         if *untimed > 0 && !options.skip {
             return Err(format!(
-                "始まりか終わりの時刻がない行が {untimed} 行あります（最初は「{first_untimed}」）。\
-                 時刻を付けるか、飛ばす設定にしてください"
+                "No start or end time: {}, first “{first_untimed}”. Set the times or skip these lines",
+                lines(*untimed)
             ));
         }
         if *written == 0 {
-            return Err("書き出せる行がありません。行に台詞と時刻を付けてください".into());
+            return Err("No lines to export. Add text and times to them".into());
         }
     }
     let state = serde_json::to_string(&progress).map_err(|error| error.to_string())?;
@@ -350,21 +350,28 @@ fn export(step: ExportRows) -> Result<ExportPart, String> {
 
 fn finish(JobResult { id, output, .. }: JobResult, mut data: Data) -> Result<Vec<Request>, String> {
     let progress: Progress =
-        serde_json::from_str(&output?).map_err(|_| "結果を読めませんでした".to_owned())?;
-    let mut text = format!("{} 行を exports/{id} に書き出しました", progress.written);
+        serde_json::from_str(&output?).map_err(|_| "Can’t read the result".to_owned())?;
+    let mut text = format!("Exported {} to exports/{id}", lines(progress.written));
     if progress.untimed > 0 {
         text.push_str(&format!(
-            "。時刻のない {} 行は飛ばしました",
-            progress.untimed
+            ". {} skipped without a time",
+            lines(progress.untimed)
         ));
     }
     if progress.unordered > 0 {
         let count = progress.unordered;
-        text.push_str(&format!("。前の行より早く始まる行が {count} 行あります"));
+        text.push_str(&format!(
+            ". {} starting before the line above",
+            lines(count)
+        ));
     }
     let script = progress.script;
     data.result = Some(Note { script, text });
     Ok(vec![data.write()?])
+}
+
+fn lines(count: u64) -> String {
+    format!("{count} {}", if count == 1 { "line" } else { "lines" })
 }
 
 viiiv_plugin::export!(Subtitle);

@@ -12,10 +12,10 @@ const REMOVE: &str = "remove:";
 const NAME: &str = "name:";
 
 const DEFAULTS: [(&str, &str); 4] = [
-    ("narrator", "ナレーション"),
-    ("a", "話者 A"),
-    ("b", "話者 B"),
-    ("c", "話者 C"),
+    ("narrator", "Narration"),
+    ("a", "Speaker A"),
+    ("b", "Speaker B"),
+    ("c", "Speaker C"),
 ];
 /// The picker shows three nodes for each within the limit of a tree.
 const MAX_SPEAKERS: usize = 100;
@@ -62,25 +62,25 @@ impl Cast {
     fn rename(&mut self, id: &str, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("名前を入力してください".into());
+            return Err("Enter a name".into());
         }
         let mut speakers = self.speakers.iter_mut();
         let speaker = speakers.find(|speaker| speaker.id == id);
-        speaker.ok_or("この話者はもうありません")?.name = name.into();
+        speaker.ok_or("This speaker is gone")?.name = name.into();
         Ok(())
     }
 
     fn add(&mut self) -> Result<(), String> {
         if self.speakers.len() == MAX_SPEAKERS {
-            return Err(format!("話者は {MAX_SPEAKERS} 人までです"));
+            return Err(format!("No more than {MAX_SPEAKERS} speakers"));
         }
         let is_used = |number: &u32| self.find(&format!("s{number}")).is_some();
         let number = { self.next.. }.find(|number| !is_used(number));
-        let number = number.ok_or("話者をこれ以上追加できません")?;
+        let number = number.ok_or("No more speakers can be added")?;
         self.next = number.saturating_add(1);
         self.speakers.push(Speaker {
             id: format!("s{number}"),
-            name: format!("話者 {}", self.speakers.len() + 1),
+            name: format!("Speaker {}", self.speakers.len() + 1),
         });
         Ok(())
     }
@@ -153,7 +153,7 @@ impl Guest for PlainSpeaker {
                         SlotValue::Unset => None,
                         SlotValue::Texts(ids) => match &ids[..] {
                             [id] if cast.find(id).is_some() => Some(id.clone()),
-                            _ => return Err("この話者はもうありません".into()),
+                            _ => return Err("This speaker is gone".into()),
                         },
                         _ => return Err(unknown(&slot)),
                     };
@@ -197,7 +197,7 @@ fn assign(row: &Row, cast: &Cast) -> Vec<UiNode> {
     nodes.extend(removed.iter().map(|id| name_of(id, cast)));
     let speakers = UiKind::ToggleGroup(ToggleGroup {
         slot: SPEAKER.into(),
-        label: "話者".into(),
+        label: "Speaker".into(),
         values: known,
         options: cast.speakers.iter().map(Choice::from).collect(),
         is_multiple: false,
@@ -214,15 +214,15 @@ fn pick(cast: &Cast) -> Vec<UiNode> {
         let slot = format!("{NAME}{id}");
         let field = UiKind::TextField(TextField {
             slot: slot.clone(),
-            label: "話者の名前".into(),
+            label: "Speaker name".into(),
             value: name.clone(),
-            placeholder: "名前".into(),
+            placeholder: "Name".into(),
             is_multiline: false,
         });
         nodes.push(node(&slot, Some(&line), field));
-        nodes.push(button(&format!("{REMOVE}{id}"), &line, "外す"));
+        nodes.push(button(&format!("{REMOVE}{id}"), &line, "Remove"));
     }
-    nodes.push(button(ADD, "root", "話者を追加"));
+    nodes.push(button(ADD, "root", "Add speaker"));
     nodes
 }
 
@@ -238,7 +238,7 @@ fn write(row: Option<u64>, value: Option<&impl Serialize>) -> Result<Vec<Request
 }
 
 fn unknown(name: &str) -> String {
-    format!("不明な操作です：{name}")
+    format!("unknown action: {name}")
 }
 
 viiiv_plugin::export!(PlainSpeaker);
@@ -335,7 +335,7 @@ mod tests {
             ..line(RowKind::Line, value)
         };
         let (names, actions) = shown(row(Some(r#"{"speaker":"a"}"#)), None);
-        assert_eq!(names, ["話者 A"]);
+        assert_eq!(names, ["Speaker A"]);
         assert!(actions.is_empty());
         assert!(shown(row(None), None).0.is_empty());
     }
@@ -390,13 +390,13 @@ mod tests {
         assert!(rename(" ").is_err());
         let cast = written(rename(" ずんだ ").unwrap()).unwrap();
         let (names, _) = shown(script(), cast.as_deref());
-        assert_eq!(names, ["話者 A", "話者 B", "話者 C", "ずんだ"]);
+        assert_eq!(names, ["Speaker A", "Speaker B", "Speaker C", "ずんだ"]);
         let (names, actions) = shown(
             line(RowKind::Line, Some(r#"{"speaker":"s0"}"#)),
             cast.as_deref(),
         );
         assert_eq!(names, ["s0"]);
-        assert_eq!(actions, ["話者 A", "話者 B", "話者 C", "ずんだ"]);
+        assert_eq!(actions, ["Speaker A", "Speaker B", "Speaker C", "ずんだ"]);
     }
 
     #[test]

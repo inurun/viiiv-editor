@@ -305,7 +305,7 @@ fn a_line_becomes_sound_and_everything_survives_a_restart() {
     let options = client.node(row, "select")["options"].clone();
     assert_eq!(
         options,
-        json!([{ "value": "3", "label": "ずんだもん（ノーマル）" }])
+        json!([{ "value": "3", "label": "ずんだもん (ノーマル)" }])
     );
 
     client.choose_style(row, "3");

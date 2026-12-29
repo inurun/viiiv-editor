@@ -293,13 +293,13 @@ fn voices_become_one_file_at_their_times() {
     export.press(target, "export").unwrap();
     export.settle(target);
     assert!(
-        export.texts(target).contains("2 行"),
+        export.texts(target).contains("2 lines"),
         "{}",
         export.panel(target)
     );
 
     let elsewhere = export.elsewhere();
-    assert!(!elsewhere.texts(target).contains("2 行"));
+    assert!(!elsewhere.texts(target).contains("2 lines"));
 
     let sound = |row| voicevox.sound(row).split_off(WAV_HEAD_BYTES);
     let (one, other) = (sound(first), sound(second));

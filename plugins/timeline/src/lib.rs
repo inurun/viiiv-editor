@@ -65,7 +65,7 @@ impl Guest for Timeline {
         }
         let shown = script.rows.len();
         if (shown as u64) < u64::from(script.total) {
-            let note = format!("全 {} 行のうち、選んだ行の前後 {shown} 行", script.total);
+            let note = format!("{shown} of {} lines, around the selected one", script.total);
             nodes.push(node("rest", Some("root"), UiKind::Text(note)));
         }
         nodes
@@ -82,7 +82,7 @@ impl Guest for Timeline {
                 if let Some(row) = find(&script, &action, END_HERE) {
                     return set(row, row.time.start_ms, position);
                 }
-                Err(format!("不明な操作です：{action}"))
+                Err(format!("unknown action: {action}"))
             }
             Event::SlotChanged(SlotChange { view, slot, value }) => {
                 let script = script(view)?;
@@ -94,8 +94,8 @@ impl Guest for Timeline {
                     SlotValue::Text(text) if text.trim().is_empty() => Ok(None),
                     SlotValue::Text(text) => clock::parse(text)
                         .map(Some)
-                        .ok_or("時刻は 1:23.456 の形で入力してください"),
-                    _ => Err("時刻は 1:23.456 の形で入力してください"),
+                        .ok_or("Enter a time like 1:23.456"),
+                    _ => Err("Enter a time like 1:23.456"),
                 };
                 if let Some(row) = find(&script, &slot, START) {
                     return set(row, time()?, row.time.end_ms);
@@ -103,7 +103,7 @@ impl Guest for Timeline {
                 if let Some(row) = find(&script, &slot, END) {
                     return set(row, row.time.start_ms, time()?);
                 }
-                Err(format!("不明な入力です：{slot}"))
+                Err(format!("unknown input: {slot}"))
             }
             Event::Rows(_) | Event::JobFinished(_) | Event::Export(_) => Ok(Vec::new()),
         }
@@ -113,7 +113,7 @@ impl Guest for Timeline {
 fn script(view: View) -> Result<Script, String> {
     match view.subject {
         Subject::Script(script) => Ok(script),
-        Subject::Row(_) | Subject::None => Err("台本を開いてください".into()),
+        Subject::Row(_) | Subject::None => Err("Open a script first".into()),
     }
 }
 
@@ -130,7 +130,7 @@ fn set(row: &Row, start_ms: Option<u32>, end_ms: Option<u32>) -> Result<Vec<Requ
     {
         let (start, end) = (clock::format(start), clock::format(end));
         return Err(format!(
-            "終わり（{end}）が始まり（{start}）より前になります"
+            "The end ({end}) would come before the start ({start})"
         ));
     }
     Ok(vec![Request::WriteTime(TimeWrite {
@@ -149,7 +149,7 @@ fn seek(script: &Script, value: &SlotValue, mut data: Data) -> Result<Vec<Reques
         let position = position.round() as u32;
         data.positions.insert(script.id.clone(), position);
     } else if !matches!(value, SlotValue::Unset) {
-        return Err("現在位置が正しくありません".into());
+        return Err("This position is not valid".into());
     }
     let data = serde_json::to_string(&data).map_err(|error| error.to_string())?;
     Ok(vec![Request::WriteData(Some(data))])
@@ -160,7 +160,7 @@ fn show_position(script: &Script, position: u32) -> [UiNode; 3] {
     let ends = times.filter_map(|time| time.end_ms.or(time.start_ms));
     let last = ends.max().unwrap_or(0).max(position);
     let max = last.saturating_add(MARGIN_MS).max(MIN_LENGTH_MS);
-    let label = format!("現在位置 {}", clock::format(position));
+    let label = format!("Position {}", clock::format(position));
     let slider = UiKind::Slider(Slider {
         slot: POSITION.into(),
         value: position.into(),
@@ -208,10 +208,10 @@ fn show(row: &Row, position: u32) -> Vec<UiNode> {
     vec![
         node(&line, Some("root"), UiKind::Stack(Direction::Row)),
         node(&format!("text:{id}"), Some(&line), UiKind::Text(label)),
-        field(START, "始まり", time.start_ms),
-        field(END, "終わり", time.end_ms),
-        button(&format!("{START_HERE}{id}"), &line, "ここから"),
-        button(&format!("{END_HERE}{id}"), &line, "ここまで"),
+        field(START, "Start", time.start_ms),
+        field(END, "End", time.end_ms),
+        button(&format!("{START_HERE}{id}"), &line, "Start here"),
+        button(&format!("{END_HERE}{id}"), &line, "End here"),
     ]
 }
 

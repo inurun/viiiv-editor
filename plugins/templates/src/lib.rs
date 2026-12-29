@@ -55,23 +55,23 @@ impl Guest for Templates {
         let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Column))];
         let data = Data::of(&context);
         let (action, label) = if view.surface == Surface::SettingsPage {
-            (APPLY, "この台本に使う")
+            (APPLY, "Use in this script")
         } else {
-            (REMOVE, "削除")
+            (REMOVE, "Delete")
         };
         if data.templates.is_empty() {
-            let note = UiKind::Text("テンプレートはまだありません".into());
+            let note = UiKind::Text("No templates yet".into());
             nodes.push(node("empty", Some("root"), note));
         }
         for (name, settings) in &data.templates {
             let line = format!("template:{name}");
             let namespaces: Vec<_> = settings.keys().map(String::as_str).collect();
             let content = if namespaces.is_empty() {
-                "初期設定".to_owned()
+                "Default".to_owned()
             } else {
-                namespaces.join("、")
+                namespaces.join(", ")
             };
-            let text = format!("{name}（{content}）");
+            let text = format!("{name} ({content})");
             nodes.push(node(&line, Some("root"), UiKind::Stack(Direction::Row)));
             nodes.push(node(
                 &format!("name:{name}"),
@@ -79,8 +79,8 @@ impl Guest for Templates {
                 UiKind::Text(text),
             ));
             if action == REMOVE && data.removing.as_ref() == Some(name) {
-                nodes.push(button(&format!("{CONFIRM}{name}"), &line, "削除する"));
-                nodes.push(button(KEEP, &line, "やめる"));
+                nodes.push(button(&format!("{CONFIRM}{name}"), &line, "Delete"));
+                nodes.push(button(KEEP, &line, "Cancel"));
             } else {
                 nodes.push(button(&format!("{action}{name}"), &line, label));
             }
@@ -88,9 +88,9 @@ impl Guest for Templates {
         if view.surface == Surface::SettingsPage {
             let field = UiKind::TextField(TextField {
                 slot: SAVE.into(),
-                label: "この台本の設定をテンプレートに保存".into(),
+                label: "Save as template".into(),
                 value: String::new(),
-                placeholder: "テンプレートの名前".into(),
+                placeholder: "Template name".into(),
                 is_multiline: false,
             });
             nodes.push(node(SAVE, Some("root"), field));
@@ -102,7 +102,7 @@ impl Guest for Templates {
         let mut data = Data::of(&context);
         match event {
             Event::Action(Action { action, .. }) => {
-                let gone = "このテンプレートはもうありません";
+                let gone = "This template is gone";
                 if let Some(name) = action.strip_prefix(APPLY) {
                     let template = data.templates.remove(name).ok_or(gone)?;
                     return Ok(vec![apply(template, context)]);
@@ -116,7 +116,7 @@ impl Guest for Templates {
                 }
                 if let Some(name) = action.strip_prefix(CONFIRM) {
                     if data.removing.take().as_deref() != Some(name) {
-                        return Err("削除するテンプレートを選び直してください".into());
+                        return Err("Choose the template to delete again".into());
                     }
                     data.templates.remove(name).ok_or(gone)?;
                     return Ok(vec![data.write()?]);
@@ -125,12 +125,12 @@ impl Guest for Templates {
                     data.removing = None;
                     return Ok(vec![data.write()?]);
                 }
-                Err(format!("不明な操作です：{action}"))
+                Err(format!("unknown action: {action}"))
             }
             Event::SlotChanged(SlotChange { slot, value, .. }) => match (slot.as_str(), value) {
                 (SAVE, SlotValue::Text(name)) if name.trim().is_empty() => Ok(Vec::new()),
                 (SAVE, SlotValue::Text(name)) => save(data, name.trim(), context),
-                _ => Err(format!("不明な入力です：{slot}")),
+                _ => Err(format!("unknown input: {slot}")),
             },
             Event::Rows(_) | Event::JobFinished(_) | Event::Export(_) => Ok(Vec::new()),
         }
@@ -157,10 +157,10 @@ fn apply(template: BTreeMap<String, String>, context: Context) -> Request {
 /// Replaces the template of the same name.
 fn save(mut data: Data, name: &str, context: Context) -> Result<Vec<Request>, String> {
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(format!("名前は {MAX_NAME_CHARS} 文字までです"));
+        return Err(format!("A name has at most {MAX_NAME_CHARS} characters"));
     }
     if data.templates.len() >= MAX_TEMPLATES && !data.templates.contains_key(name) {
-        return Err(format!("テンプレートは {MAX_TEMPLATES} 個までです"));
+        return Err(format!("No more than {MAX_TEMPLATES} templates"));
     }
     let settings = context.settings.into_iter();
     let settings = settings.filter(|ext| ext.namespace != NAMESPACE);
