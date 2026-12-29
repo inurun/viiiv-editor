@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createPanels,
+  createPeople,
+  createRows,
+  createSelection,
+  createValue,
+  type Account,
+  type Store,
+  type Workspace,
+} from "@viiiv/client";
+import { createSlots } from "@viiiv/ui-tree";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeAll, expect, test, vi } from "vitest";
+
+import { JoinedView } from "../src/shell/JoinedView";
+
+const { connected } = vi.hoisted(() => ({ connected: { host: {} as object } }));
+vi.mock("@viiiv/remote", () => ({ connectHost: () => connected.host }));
+
+const selection = createSelection();
+const rows: Workspace["rows"] = createRows();
+rows.load({ start: 0, total: 1, rows: [{ id: 1, kind: "line", text: "共有した台詞" }] });
+const people = createPeople();
+people.load([{ id: 1, name: "所有者の PC", role: "owner", row: 1 }]);
+const workspace: Workspace = {
+  at: { projectId: "shared", scriptId: "第1話" },
+  rows,
+  selection,
+  panels: createPanels(selection, () => {}),
+  people,
+  slots: createSlots(async () => {}),
+  waiting: createValue(0),
+  error: createValue(""),
+  range: () => ({ start: 0, count: 100 }),
+  show: () => {},
+  select: selection.select,
+  act: () => {},
+  insert: async () => true,
+  remove: () => {},
+  undo: () => {},
+  redo: () => {},
+  artifact: async () => new Uint8Array(),
+};
+
+const state = createValue("online");
+const project = {
+  id: "shared",
+  name: "借りた Project",
+  scripts: ["第1話"],
+  canCreateScripts: false,
+};
+connected.host = {
+  state,
+  access: createValue({ role: "guest", canCreateProjects: false, projects: [project] }),
+  workspace: createValue(workspace),
+  notice: createValue(""),
+  store: createValue<Store | null>(null),
+  account: createValue<Account | null>(null),
+  open: () => {},
+  wake: () => {},
+};
+
+const container = document.body.appendChild(document.createElement("div"));
+const buttons = () => [...container.querySelectorAll("button")].map((it) => it.textContent);
+const press = (label: string) =>
+  act(async () =>
+    [...container.querySelectorAll("button")].find((it) => it.textContent === label)!.click(),
+  );
+
+beforeAll(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const pairing = { relay: "", room: "", hostKey: "", deviceKey: "", secret: null };
+  await act(async () =>
+    createRoot(container).render(
+      <QueryClientProvider client={new QueryClient()}>
+        <JoinedView host={{ id: "a", name: "書斎の PC", me: "PC", pairing, last: null }} />
+      </QueryClientProvider>,
+    ),
+  );
+});
+
+test("a guest writes, but neither invites nor manages", async () => {
+  expect(container.querySelector("header")!.textContent).toContain("書斎の PC・ゲスト");
+  expect(container.querySelector("[data-row]")!.textContent).toContain("所有者の PC");
+  for (const label of ["Share", "新しい Script", "目次"]) expect(buttons()).not.toContain(label);
+  await press("借りた Project");
+  const nav = container.querySelector("nav")!.textContent;
+  expect(nav).not.toContain("Plugins");
+  expect(nav).not.toContain("Store");
+  await press("Settings");
+  expect(container.textContent).toContain("台本のある PC の所有者が行います");
+  await press("戻る");
+  await press("第1話");
+});
+
+test("nothing is written while the other PC is out of reach", async () => {
+  const line = () => container.querySelector<HTMLInputElement>("[aria-label='row 1']")!;
+  expect(line().readOnly).toBe(false);
+  await act(async () => state.set("connecting"));
+  expect(container.textContent).toContain("接続しています…");
+  expect(line().readOnly).toBe(true);
+  expect(container.querySelector<HTMLInputElement>("[aria-label='次の行']")!.disabled).toBe(true);
+  await act(async () => state.set("online"));
+  expect(line().readOnly).toBe(false);
+});

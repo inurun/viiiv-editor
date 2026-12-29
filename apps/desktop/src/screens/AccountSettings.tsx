@@ -1,4 +1,3 @@
-import { useMutation } from "@tanstack/react-query";
 import {
   describeProblem,
   PLANS,
@@ -8,12 +7,12 @@ import {
   type AccountManager,
 } from "@viiiv/client";
 
-import { useHost } from "./host";
-import { openAccountPage } from "./ipc";
-
-const useAction = () => useMutation({ mutationFn: (run: () => Promise<void>) => run() });
-
-type Action = ReturnType<typeof useAction>;
+import { useAction, type Action } from "../action";
+import { useHost } from "../host";
+import { openAccountPage } from "../ipc";
+import { Button } from "../ui/Button";
+import { Confirm } from "../ui/Dialog";
+import { TextField } from "../ui/Field";
 
 // `isElsewhere` tells that the Host is on another PC, whose browser opens to sign in.
 export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean }) {
@@ -29,48 +28,42 @@ export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean
   const browser = isElsewhere ? "相手の PC のブラウザ" : "ブラウザ";
 
   return (
-    <details>
-      <summary>アカウント（{PLANS[account.plan]}）</summary>
+    <section aria-label="アカウント">
+      <h2>アカウント（{PLANS[account.plan]}）</h2>
       {account.plan !== "none" ? (
         <>
           <p>{account.email}</p>
-          <button
-            disabled={action.isPending}
-            onClick={() => action.mutate(accountManager.refresh)}
-            type="button"
-          >
-            プランを更新
-          </button>
-          <button
-            disabled={action.isPending}
-            onClick={() => action.mutate(openAccountPage)}
-            title="全端末のログアウトやアカウントの削除は、ブラウザの画面で行います。"
-            type="button"
-          >
-            アカウントの画面を開く
-          </button>
-          <button
-            disabled={action.isPending}
-            onClick={() => action.mutate(accountManager.signOut)}
-            title={SIGN_OUT_NOTE}
-            type="button"
-          >
-            ログアウト
-          </button>
+          <div className="inline">
+            <Button
+              disabled={action.isPending}
+              onClick={() => action.mutate(accountManager.refresh)}
+            >
+              プランを更新
+            </Button>
+            <Button disabled={action.isPending} onClick={() => action.mutate(openAccountPage)}>
+              アカウントの画面を開く
+            </Button>
+            <Confirm
+              isBusy={action.isPending}
+              label="ログアウト"
+              note={SIGN_OUT_NOTE}
+              run={() => action.mutate(accountManager.signOut)}
+            />
+          </div>
+          <p className="note">全端末のログアウトやアカウントの削除は、ブラウザの画面で行います。</p>
         </>
       ) : isSigningIn ? (
         <Waiting accountManager={accountManager} action={action} browser={browser} />
       ) : (
-        <button
+        <Button
           disabled={action.isPending}
           onClick={() => action.mutate(accountManager.startSignIn)}
-          type="button"
         >
           {browser}でログイン
-        </button>
+        </Button>
       )}
       {shown !== null && <p role="alert">{describeProblem(shown)}</p>}
-    </details>
+    </section>
   );
 }
 
@@ -88,24 +81,17 @@ function Waiting({ action, accountManager, browser }: WaitingProps) {
         }}
       >
         <p>{RETURN_NOTE}</p>
-        <label>
-          ログイン用の URL
-          <input autoComplete="off" name="url" required />
-        </label>
-        <button disabled={action.isPending} type="submit">
+        <TextField label="ログイン用の URL" name="url" required />
+        <Button disabled={action.isPending} type="submit">
           ログイン
-        </button>
+        </Button>
       </form>
-      <button
-        disabled={action.isPending}
-        onClick={() => action.mutate(accountManager.startSignIn)}
-        type="button"
-      >
+      <Button disabled={action.isPending} onClick={() => action.mutate(accountManager.startSignIn)}>
         もう一度ブラウザを開く
-      </button>
-      <button onClick={() => action.mutate(accountManager.cancelSignIn)} type="button">
+      </Button>
+      <Button onClick={() => action.mutate(accountManager.cancelSignIn)} type="button">
         やめる
-      </button>
+      </Button>
     </>
   );
 }

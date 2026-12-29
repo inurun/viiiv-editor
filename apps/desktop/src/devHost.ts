@@ -1,4 +1,11 @@
-import type { Kind, Person, Row, SurfaceView } from "@viiiv/client";
+import {
+  isEmptyView,
+  type Kind,
+  type Person,
+  type Row,
+  type SurfaceView,
+  type Time,
+} from "@viiiv/client";
 
 import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
@@ -36,11 +43,16 @@ type Args = {
   start: number;
   count: number;
   id: number;
+  ids: number[];
   after: number | null;
   kind: Kind;
   text: string;
+  texts: string[];
+  time: Time;
   query: string;
+  replacement: string;
   view: SurfaceView;
+  views: SurfaceView[];
 };
 
 const scripts = new Map<string, Script>();
@@ -73,17 +85,23 @@ function position({ rows }: Script, id: number) {
 }
 
 const insert =
-  (script: Script, at: number, row: DevRow): Step =>
+  (script: Script, at: number, rows: DevRow[]): Step =>
   () => {
-    script.rows.splice(at, 0, row);
-    return remove(script, at);
+    script.rows.splice(at, 0, ...rows);
+    return remove(script, at, rows.length);
   };
 
 const remove =
-  (script: Script, at: number): Step =>
+  (script: Script, at: number, count = 1): Step =>
+  () =>
+    insert(script, at, script.rows.splice(at, count));
+
+const all =
+  (steps: Step[]): Step =>
   () => {
-    const [row] = script.rows.splice(at, 1);
-    return insert(script, at, row!);
+    const undone = steps.map((step) => step());
+    undone.reverse();
+    return all(undone);
   };
 
 const replace =
@@ -102,8 +120,25 @@ const replaceSettings =
     return replaceSettings(script, previous);
   };
 
-const subject = ({ settings, rows }: Script, { surface, row }: SurfaceView) =>
-  surface === "inspector" ? rows.find(({ id }) => id === row) : settings;
+const isAboutRow = (view: SurfaceView) =>
+  isEmptyView({ ...view, row: null }) || (view.surface === "modal" && view.row !== null);
+
+const subject = ({ settings, rows }: Script, view: SurfaceView) =>
+  isAboutRow(view) ? rows.find(({ id }) => id === view.row) : settings;
+
+function find(script: Script, isWanted: (row: DevRow) => boolean) {
+  const matches = script.rows.flatMap((row, index) =>
+    isWanted(row) ? [{ index, id: row.id, text: row.text }] : [],
+  );
+  return matches.slice(0, MAX_MATCHES);
+}
+
+function show(script: Script, view: SurfaceView) {
+  const { rows, ver } = script;
+  const isGone = view.row !== null && !rows.some(({ id }) => id === view.row);
+  const row = subject(script, view);
+  return row && !isGone ? panel(view, row, rows, script.settings.ext, ver) : null;
+}
 
 function edit(script: Script, step: Step) {
   script.ver++;
@@ -150,12 +185,8 @@ function run(command: string, args: Args): unknown {
       }));
       return { ver: script.ver, start, total: rows.length, rows: window };
     }
-    case "panel": {
-      const { view } = args;
-      const isGone = view.row !== null && !rows.some(({ id }) => id === view.row);
-      const row = subject(script, view);
-      return row && !isGone ? panel(view, row, rows, script.ver) : null;
-    }
+    case "panels":
+      return args.views.map((view) => show(script, view));
     case "plugin_action":
     case "plugin_slot": {
       const get = () => subject(script, args.view);
@@ -168,23 +199,46 @@ function run(command: string, args: Args): unknown {
           if (row.id === 0) edit(script, replaceSettings(script, { ...row, ext }));
           else patch(script, row.id, { ext });
         },
+        setSettings: (ext) => edit(script, replaceSettings(script, { ...script.settings, ext })),
+        settings: () => script.settings.ext,
         setTime: (row, time) => patch(script, row, { time }),
+        insert(texts) {
+          const added = texts.map((text) => newRow(script.nextId++, "line", text));
+          edit(script, insert(script, rows.length, added));
+        },
       });
     }
     case "search":
-      return rows
-        .flatMap(({ id, text }, index) => (text.includes(args.query) ? [{ index, id, text }] : []))
-        .slice(0, MAX_MATCHES);
-    case "insert_row": {
-      const at = args.after === null ? rows.length : position(script, args.after) + 1;
-      const id = script.nextId++;
-      edit(script, insert(script, at, newRow(id, args.kind, args.text)));
-      return id;
+      return find(script, ({ text }) => text.includes(args.query));
+    case "outline":
+      return find(script, ({ kind }) => kind === "section");
+    case "replace_text": {
+      if (args.query === "") throw "nothing to search for";
+      const steps = rows.flatMap((row, at) => {
+        const text = row.text.replaceAll(args.query, args.replacement);
+        return text === row.text ? [] : [replace(script, at, { ...row, text })];
+      });
+      if (steps.length > 0) edit(script, all(steps));
+      return steps.length;
     }
-    case "delete_row":
-      return edit(script, remove(script, position(script, args.id)));
+    case "insert_rows": {
+      const at = args.after === null ? rows.length : position(script, args.after) + 1;
+      const added = args.texts.map((text) => newRow(script.nextId++, args.kind, text));
+      edit(script, insert(script, at, added));
+      return added[0]!.id;
+    }
+    case "delete_rows": {
+      // From the last one, so that each is still where it was found.
+      const places = args.ids.map((id) => position(script, id));
+      places.sort((a, b) => b - a);
+      return edit(script, all(places.map((at) => remove(script, at))));
+    }
     case "set_text":
       return patch(script, args.id, { text: args.text });
+    case "set_time":
+      return patch(script, args.id, {
+        time: Object.keys(args.time).length > 0 ? args.time : undefined,
+      });
     case "undo":
       return replay(script, script.undo, script.redo);
     case "redo":

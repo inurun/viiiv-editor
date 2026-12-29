@@ -13,7 +13,7 @@ use std::sync::Arc;
 use tauri::async_runtime::spawn_blocking;
 use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
-use viiiv_core::{Kind, RowId, Ver};
+use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
     Account, AccountView, App, Desk, Match, Panel, Permit, Person, ProjectId, ProjectView,
     Reported, ScriptId, ScriptKey, Servers, Store, Window,
@@ -129,34 +129,78 @@ fn search(
 }
 
 #[tauri::command(async)]
-fn insert_row(
+fn outline(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+) -> Reported<Vec<Match>> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.with(|session| session.outline())
+}
+
+#[tauri::command(async)]
+fn replace_text(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    query: String,
+    replacement: String,
+    base: Ver,
+) -> Reported<usize> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| {
+        session.replace(&author, &query, &replacement, base)
+    })
+}
+
+#[tauri::command(async)]
+fn insert_rows(
     window: WebviewWindow,
     windows: Here,
     desk: Managed,
     script: ScriptId,
     after: Option<RowId>,
     kind: Kind,
-    text: String,
+    texts: Vec<Box<str>>,
 ) -> Reported<RowId> {
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
     seat.edit(&author, |session| {
-        session.insert(&author, after, kind, &text)
+        session.insert_all(&author, after, kind, texts)
     })
 }
 
 #[tauri::command(async)]
-fn delete_row(
+fn delete_rows(
     window: WebviewWindow,
     windows: Here,
     desk: Managed,
     script: ScriptId,
-    id: RowId,
+    ids: Vec<RowId>,
     base: Ver,
 ) -> Reported<()> {
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
-    seat.edit(&author, |session| session.delete(&author, id, base))
+    let edits = ids.into_iter().map(|id| Edit::Delete { id }).collect();
+    seat.edit(&author, |session| session.commit(&author, edits, base))
+}
+
+fn set_field(
+    window: &WebviewWindow,
+    windows: &Windows,
+    desk: &Arc<Desk>,
+    script: ScriptId,
+    edit: FieldEdit,
+    base: Ver,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| {
+        session.set_fields(&author, vec![edit], base)
+    })
 }
 
 #[tauri::command(async)]
@@ -166,14 +210,25 @@ fn set_text(
     desk: Managed,
     script: ScriptId,
     id: RowId,
-    text: String,
+    text: Box<str>,
     base: Ver,
 ) -> Reported<()> {
-    let seat = windows.seat(window.label(), &desk, script)?;
-    let author = author(window.label());
-    seat.edit(&author, |session| {
-        session.set_text(&author, id, &text, base)
-    })
+    let edit = FieldEdit::SetText { id, text };
+    set_field(&window, &windows, &desk, script, edit, base)
+}
+
+#[tauri::command(async)]
+fn set_time(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    id: RowId,
+    time: Time,
+    base: Ver,
+) -> Reported<()> {
+    let edit = FieldEdit::SetTime { id, time };
+    set_field(&window, &windows, &desk, script, edit, base)
 }
 
 #[tauri::command(async)]
@@ -198,15 +253,15 @@ fn flush(window: WebviewWindow, windows: Here, desk: Managed, script: ScriptId) 
 }
 
 #[tauri::command(async)]
-fn panel(
+fn panels(
     window: WebviewWindow,
     windows: Here,
     desk: Managed,
     script: ScriptId,
-    view: View,
-) -> Reported<Option<Panel>> {
+    views: Vec<View>,
+) -> Reported<Vec<Option<Panel>>> {
     let seat = windows.seat(window.label(), &desk, script)?;
-    seat.panel(view)
+    views.into_iter().map(|view| seat.panel(view)).collect()
 }
 
 #[tauri::command(async)]
@@ -504,13 +559,16 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         select_row,
         window,
         search,
-        insert_row,
-        delete_row,
+        outline,
+        replace_text,
+        insert_rows,
+        delete_rows,
         set_text,
+        set_time,
         undo,
         redo,
         flush,
-        panel,
+        panels,
         plugin_action,
         plugin_slot,
         artifact,

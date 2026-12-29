@@ -1,6 +1,7 @@
-import type { Capability, Row, Surface, Time } from "@viiiv/client";
+import { SURFACES, type Capability, type Row, type Surface, type Time } from "@viiiv/client";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
+const NO_FILES = "開発用の Host はファイルを書き出しません";
 const SAMPLE_RATE = 8_000;
 const MORA_SECONDS = 0.15;
 const ENGINE = "http://127.0.0.1:50021";
@@ -15,15 +16,25 @@ export type DevRow = Row & { ext: Partial<Record<string, unknown>> };
 
 type Voice = { style: string; text?: string; pitch?: number[] };
 
-type Reply = { ext?: unknown; time?: { row: number; time: Time }; job?: () => { ext?: unknown } };
+type Ext = DevRow["ext"];
+
+type Reply = {
+  ext?: unknown;
+  settings?: Ext;
+  insert?: string[];
+  time?: { row: number; time: Time };
+  job?: () => { ext?: unknown };
+};
+
+// `rows` and `settings` are those of the Script.
+type Scene = { surface: Surface; rows: readonly DevRow[]; settings: Ext };
 
 export type DevPlugin = {
   capabilities: Capability[];
   surfaces: Surface[];
-  // `rows` are those of the Script.
-  render: (row: DevRow, rows: readonly DevRow[]) => UiNode[];
-  act: (row: DevRow, action: string, rows: readonly DevRow[]) => Reply;
-  setSlot: (row: DevRow, slot: string, value: SlotValue, rows: readonly DevRow[]) => Reply;
+  render: (row: DevRow, scene: Scene) => UiNode[];
+  act: (row: DevRow, action: string, scene: Scene) => Reply;
+  setSlot: (row: DevRow, slot: string, value: SlotValue, scene: Scene) => Reply;
 };
 
 export const artifacts = new Map<string, ArrayBuffer>();
@@ -43,23 +54,80 @@ const button = (action: string, parent: string, label: string): UiNode => ({
   action,
 });
 
+const field = (
+  slot: string,
+  parent: string,
+  label: string,
+  value: string,
+  placeholder: string,
+  isMultiline = false,
+): UiNode => ({
+  id: slot,
+  parent,
+  kind: "text-field",
+  slot,
+  label,
+  value,
+  placeholder,
+  isMultiline,
+});
+
+const caption = (id: string, parent: string, shown: string): UiNode => ({
+  id,
+  parent,
+  kind: "text",
+  text: shown,
+});
+
+const SPEAKER = "viiiv.plain-speaker";
+const castOf = (settings: Ext) => (settings[SPEAKER] as string[] | undefined) ?? SPEAKERS;
+
 export const speaker: DevPlugin = {
   capabilities: [],
-  surfaces: ["inspector"],
-  render({ kind, ext }) {
+  surfaces: ["speaker-picker", "line-form", "line-row", "inspector"],
+  render({ kind, ext }, { surface, settings }) {
+    const cast = castOf(settings);
+    if (surface === "speaker-picker") {
+      return [
+        stack("root", null, "column"),
+        ...cast.flatMap((name, at) => [
+          stack(`speaker:${at}`, "root", "row"),
+          field(`name:${at}`, `speaker:${at}`, "話者の名前", name, "名前"),
+          button(`remove:${at}`, `speaker:${at}`, "外す"),
+        ]),
+        button("add", "root", "話者を追加"),
+      ];
+    }
     const root = stack("root", null, "row");
     if (kind === "section") return [root];
-    const assigned = ext["viiiv.plain-speaker"] as string | undefined;
-    const others = SPEAKERS.filter((name) => name !== assigned);
+    const assigned = ext[SPEAKER] as string | undefined;
+    if (surface === "line-row") {
+      return assigned ? [root, caption("assigned", "root", assigned)] : [root];
+    }
     return [
       root,
-      { id: "assigned", parent: "root", kind: "text", text: assigned ?? "話者なし" },
-      ...others.map((name) => button(name, "root", name)),
-      ...(assigned ? [button("clear", "root", "解除")] : []),
+      {
+        id: "speaker",
+        parent: "root",
+        kind: "toggle-group",
+        slot: "speaker",
+        label: "話者",
+        values: cast.filter((name) => name === assigned),
+        options: cast.map((name) => ({ value: name, label: name })),
+        isMultiple: false,
+      },
     ];
   },
-  act: (_, action) => ({ ext: action === "clear" ? undefined : action }),
-  setSlot: () => ({}),
+  act(_, action, { settings }) {
+    const cast = castOf(settings);
+    if (action === "add") return { ext: [...cast, `話者 ${cast.length + 1}`] };
+    return { ext: cast.filter((_name, at) => action !== `remove:${at}`) };
+  },
+  setSlot(_, slot, value, { settings }) {
+    if (slot === "speaker") return { ext: (value as string[] | null)?.[0] };
+    if (typeof value !== "string" || value.trim() === "") throw "名前を入力してください";
+    return { ext: castOf(settings).map((name, at) => (slot === `name:${at}` ? value : name)) };
+  },
 };
 
 function original({ style, text = "" }: Voice) {
@@ -98,7 +166,7 @@ function synthesize(pitches: readonly number[]) {
 }
 
 export const voicevox: DevPlugin = {
-  surfaces: ["inspector"],
+  surfaces: ["line-row", "inspector"],
   capabilities: [
     {
       "connect-http": {
@@ -112,10 +180,23 @@ export const voicevox: DevPlugin = {
       },
     },
   ],
-  render({ kind, text, ext }) {
+  render({ kind, text: line, ext }, { surface }) {
     const root = stack("root", null, "column");
     if (kind === "section") return [root];
     const voice = ext["viiiv.voicevox"] as Voice | undefined;
+    const audio = (artifact: string, parent: string): UiNode => ({
+      id: "audio",
+      parent,
+      kind: "audio",
+      label: "再生",
+      artifact,
+      action: voice?.text === line ? "synthesize" : "read",
+      isReady: artifacts.has(artifact),
+    });
+    if (surface === "line-row") {
+      if (!voice || line === "") return [root];
+      return [root, audio(voice.text === line ? artifactOf(voice) : "unread", "root")];
+    }
     const nodes = [root, stack("voice", "root", "row")];
     if (hasSpeakers) {
       const options = STYLES.map(({ value, label }) => ({ value, label }));
@@ -130,8 +211,8 @@ export const voicevox: DevPlugin = {
     }
     const list = hasSpeakers ? "話者一覧を更新" : "話者一覧を取得";
     nodes.push(button("speakers", "voice", list));
-    if (!voice || text === "") return nodes;
-    if (voice.text !== text) return [...nodes, button("read", "root", "読みを取得")];
+    if (!voice || line === "") return nodes;
+    if (voice.text !== line) return [...nodes, button("read", "root", "読みを取得")];
     const artifact = artifactOf(voice);
     nodes.push(
       {
@@ -141,20 +222,12 @@ export const voicevox: DevPlugin = {
         slot: "pitch",
         values: voice.pitch ?? original(voice),
         fallback: original(voice),
-        labels: Array.from(text),
+        labels: Array.from(line),
         min: 3,
         max: 6.5,
       },
       stack("controls", "root", "row"),
-      {
-        id: "audio",
-        parent: "controls",
-        kind: "audio",
-        label: "再生",
-        artifact,
-        action: "synthesize",
-        isReady: artifacts.has(artifact),
-      },
+      audio(artifact, "controls"),
     );
     if (voice.pitch) nodes.push(button("reset", "controls", "抑揚を戻す"));
     return nodes;
@@ -190,36 +263,25 @@ export const voicevox: DevPlugin = {
   },
 };
 
-const field = (slot: string, parent: string, label: string, value: string): UiNode => ({
-  id: slot,
-  parent,
-  kind: "text-field",
-  slot,
-  label,
-  value,
-  placeholder: "秒",
-  isMultiline: false,
-});
-
 const seconds = (ms: number | undefined) => (ms === undefined ? "" : String(ms / 1_000));
 
 export const timeline: DevPlugin = {
   capabilities: [],
   surfaces: ["bottom-panel"],
-  render: (_, rows) => [
+  render: (_, { rows }) => [
     stack("root", null, "column"),
     ...rows
       .filter(({ kind }) => kind === "line")
       .slice(0, 50)
-      .flatMap(({ id, text, time }) => [
+      .flatMap(({ id, text: line, time }) => [
         stack(`row:${id}`, "root", "row"),
-        { id: `text:${id}`, parent: `row:${id}`, kind: "text", text } as const,
-        field(`startMs:${id}`, `row:${id}`, "始まり", seconds(time?.startMs)),
-        field(`endMs:${id}`, `row:${id}`, "終わり", seconds(time?.endMs)),
+        caption(`text:${id}`, `row:${id}`, line),
+        field(`startMs:${id}`, `row:${id}`, "始まり", seconds(time?.startMs), "秒"),
+        field(`endMs:${id}`, `row:${id}`, "終わり", seconds(time?.endMs), "秒"),
       ]),
   ],
   act: () => ({}),
-  setSlot(_, slot, value, rows) {
+  setSlot(_, slot, value, { rows }) {
     const [end, id] = slot.split(":") as ["startMs" | "endMs", string];
     const { [end]: _old, ...time } =
       rows.find((row) => row.id === Number(id))?.time ?? ({} as Time);
@@ -259,20 +321,22 @@ export const subtitle: DevPlugin = {
         value: skip,
       },
       button("export", "root", "書き出す"),
-      {
-        id: "paste",
-        parent: "root",
-        kind: "text-field",
-        slot: "paste",
-        label: "SRT / VTT の取り込み",
-        value: draft ?? "",
-        placeholder: "字幕ファイルの中身を貼り付ける",
-        isMultiline: true,
-      },
+      field(
+        "paste",
+        "root",
+        "SRT / VTT の取り込み",
+        draft ?? "",
+        "字幕ファイルの中身を貼り付ける",
+        true,
+      ),
+      ...(draft ? [button("import", "root", "台本の終わりに入れる")] : []),
     ];
   },
-  act: () => {
-    throw "開発用の Host はファイルを書き出しません";
+  act({ ext }, action) {
+    const { draft = "", ...options } = subtitleOf(ext);
+    if (action === "export") throw NO_FILES;
+    const cues = draft.split(/\n\n+/).map((cue) => cue.split("\n").slice(2).join(" "));
+    return { ext: options, insert: cues.filter((line) => line !== "") };
   },
   setSlot({ ext }, slot, value) {
     const options = subtitleOf(ext);
@@ -285,3 +349,96 @@ export const subtitle: DevPlugin = {
 
 const subtitleOf = (ext: DevRow["ext"]) =>
   (ext["viiiv.subtitle"] as Subtitle | undefined) ?? { format: "srt", skip: false };
+
+export const audioExport: DevPlugin = {
+  capabilities: ["read-voices"],
+  surfaces: ["export-target"],
+  render({ ext }) {
+    const { gap = 0.3, skip = false } = (ext["viiiv.audio-export"] ?? {}) as AudioExport;
+    return [
+      stack("root", null, "column"),
+      caption("gap-label", "root", `行の間隔 ${gap.toFixed(1)} 秒`),
+      {
+        id: "gap",
+        parent: "root",
+        kind: "slider",
+        slot: "gap",
+        value: gap,
+        fallback: 0.3,
+        min: 0,
+        max: 5,
+      },
+      {
+        id: "skip",
+        parent: "root",
+        kind: "switch",
+        slot: "skip",
+        label: "音声のない行を飛ばす",
+        value: skip,
+      },
+      button("export", "root", "WAV に書き出す"),
+    ];
+  },
+  act: () => {
+    throw NO_FILES;
+  },
+  setSlot: ({ ext }, slot, value) => ({
+    ext: { ...(ext["viiiv.audio-export"] as AudioExport), [slot]: value },
+  }),
+};
+
+type AudioExport = { gap?: number; skip?: boolean };
+
+const saved = new Map<string, Ext>();
+
+export const templates: DevPlugin = {
+  capabilities: ["manage-settings"],
+  surfaces: ["settings-page", "plugin-page"],
+  render(_, { surface }) {
+    const isSettings = surface === "settings-page";
+    const [action, label] = isSettings ? ["apply", "この台本に使う"] : ["remove", "削除"];
+    return [
+      stack("root", null, "column"),
+      ...(saved.size === 0 ? [caption("empty", "root", "テンプレートはまだありません")] : []),
+      ...[...saved.keys()].flatMap((name) => [
+        stack(`template:${name}`, "root", "row"),
+        caption(`name:${name}`, `template:${name}`, name),
+        button(`${action}:${name}`, `template:${name}`, label!),
+      ]),
+      ...(isSettings
+        ? [field("save", "root", "この台本の設定をテンプレートに保存", "", "テンプレートの名前")]
+        : []),
+    ];
+  },
+  act(_, action) {
+    const name = action.slice(action.indexOf(":") + 1);
+    if (action.startsWith("apply:")) return { settings: { ...saved.get(name) } };
+    saved.delete(name);
+    return {};
+  },
+  setSlot(_, _slot, value, { settings }) {
+    if (typeof value === "string" && value.trim() !== "") saved.set(value.trim(), settings);
+    return {};
+  },
+};
+
+const EVERYWHERE = Object.keys(SURFACES) as Surface[];
+
+// Shows something at every surface, to see that each has its place.
+export const everywhere: DevPlugin = {
+  capabilities: [],
+  surfaces: EVERYWHERE,
+  render: ({ kind, ext }, { surface }) => [
+    stack("root", null, surface.startsWith("line-") ? "row" : "column"),
+    ...(kind === "section" && surface.startsWith("line-")
+      ? []
+      : [
+          caption("text", "root", `例：${SURFACES[surface]}`),
+          ...(surface === "line-row"
+            ? []
+            : [button("accept", "root", ext["com.example.everywhere"] ? "採用済み" : "採用")]),
+        ]),
+  ],
+  act: () => ({ ext: true }),
+  setSlot: () => ({}),
+};

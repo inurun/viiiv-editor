@@ -1,3 +1,4 @@
+import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
 import { useAudio, useSlot } from "@viiiv/client";
 import {
   barAt,
@@ -9,14 +10,35 @@ import {
   type UiNode,
   type UiTree,
 } from "@viiiv/ui-tree";
-import { useEffect, useRef, type PointerEvent } from "react";
+import { createContext, use, useEffect, useRef, type PointerEvent } from "react";
 
-import { isComposing } from "./keys";
+import { isComposing } from "../keys";
+import { Button } from "../ui/Button";
+import { TextField } from "../ui/Field";
+import { Select, type Option } from "../ui/Select";
+import { Switch } from "../ui/Switch";
+import { Toggles } from "../ui/ToggleGroup";
 
 type Props<Kind extends UiNode["kind"]> = {
   node: Extract<UiNode, { kind: Kind }>;
   slots: Slots;
 };
+
+// Tells that a name has to fit in a circle.
+export const ShortNames = createContext(false);
+
+// `話者 A` and `話者 B` differ in the last letter.
+const initialOf = (name: string) => /\s(\S)$/.exec(name)?.[1] ?? Array.from(name)[0];
+
+function Text({ text }: { text: string }) {
+  const isShort = use(ShortNames);
+  if (!isShort) return <p>{text}</p>;
+  return (
+    <p aria-label={text} role="img" title={text}>
+      {initialOf(text)}
+    </p>
+  );
+}
 
 export function TreeView({
   tree,
@@ -42,123 +64,110 @@ export function TreeView({
         </div>
       );
     case "text":
-      return <p>{node.text}</p>;
+      return <Text text={node.text} />;
     case "button":
-      return (
-        <button onClick={() => act(node.action)} type="button">
-          {node.label}
-        </button>
-      );
+      return <Button onClick={() => act(node.action)}>{node.label}</Button>;
     case "slider":
       return <Slider node={node} slots={slots} />;
     case "select":
-      return <Select node={node} slots={slots} />;
+      return <SelectSlot node={node} slots={slots} />;
     case "canvas":
       return <Bars node={node} slots={slots} />;
     case "audio":
       return <AudioButton act={act} node={node} play={play} />;
     case "switch":
-      return <Switch node={node} slots={slots} />;
+      return <SwitchSlot node={node} slots={slots} />;
     case "toggle-group":
-      return <ToggleGroup node={node} slots={slots} />;
+      return <ToggleSlot node={node} slots={slots} />;
     case "text-field":
-      return <TextField key={node.slot} node={node} slots={slots} />;
+      return <TextSlot key={node.slot} node={node} slots={slots} />;
   }
 }
 
-function Select({ node, slots }: Props<"select">) {
+function SelectSlot({ node, slots }: Props<"select">) {
   const slot = useSlot(slots, node.slot);
   return (
-    <label>
-      <select
-        onChange={(event) => {
-          slots.input(node.slot, event.target.value || null);
+    <div>
+      <Select
+        label="選択"
+        none="（なし）"
+        onChange={(value) => {
+          slots.input(node.slot, value);
           void slots.commit(node.slot);
         }}
-        value={(slot ? (slot.value as string | null) : node.value) ?? ""}
-      >
-        <option value="">（なし）</option>
-        {node.options.map(({ value, label }) => (
-          <option key={value} value={value}>
-            {label}
-          </option>
-        ))}
-      </select>
-      <Rejection slots={slots} slotKey={node.slot} />
-    </label>
-  );
-}
-
-function Switch({ node, slots }: Props<"switch">) {
-  const slot = useSlot(slots, node.slot);
-  return (
-    <label>
-      <input
-        checked={slotValue<boolean>(slot, node.value)}
-        onChange={(event) => {
-          slots.input(node.slot, event.target.checked);
-          void slots.commit(node.slot);
-        }}
-        role="switch"
-        type="checkbox"
+        options={node.options}
+        value={slot ? (slot.value as string | null) : node.value}
       />
-      {node.label}
-      <Rejection slots={slots} slotKey={node.slot} />
-    </label>
-  );
-}
-
-function ToggleGroup({ node, slots }: Props<"toggle-group">) {
-  const slot = useSlot(slots, node.slot);
-  const values = slotValue<readonly string[]>(slot, node.values, []);
-  return (
-    <div aria-label={node.label} role="group">
-      {node.label}
-      {node.options.map(({ value, label }) => (
-        <button
-          aria-pressed={values.includes(value)}
-          key={value}
-          onClick={() => {
-            slots.input(node.slot, toggled(node, values, value));
-            void slots.commit(node.slot);
-          }}
-          type="button"
-        >
-          {label}
-        </button>
-      ))}
       <Rejection slots={slots} slotKey={node.slot} />
     </div>
   );
 }
 
-function TextField({ node, slots }: Props<"text-field">) {
+function SwitchSlot({ node, slots }: Props<"switch">) {
+  const slot = useSlot(slots, node.slot);
+  return (
+    <div>
+      <Switch
+        isOn={slotValue<boolean>(slot, node.value)}
+        label={node.label}
+        onChange={(isOn) => {
+          slots.input(node.slot, isOn);
+          void slots.commit(node.slot);
+        }}
+      />
+      <Rejection slots={slots} slotKey={node.slot} />
+    </div>
+  );
+}
+
+const shorten = ({ value, label }: Option) => ({
+  value,
+  label: initialOf(label) ?? "",
+  title: label,
+});
+
+function ToggleSlot({ node, slots }: Props<"toggle-group">) {
+  const slot = useSlot(slots, node.slot);
+  const values = slotValue<readonly string[]>(slot, node.values, []);
+  const isShort = use(ShortNames);
+  return (
+    <div className="inline">
+      <span>{node.label}</span>
+      <Toggles
+        label={node.label}
+        onPress={(value) => {
+          slots.input(node.slot, toggled(node, values, value));
+          void slots.commit(node.slot);
+        }}
+        options={isShort ? node.options.map(shorten) : node.options}
+        values={values}
+      />
+      <Rejection slots={slots} slotKey={node.slot} />
+    </div>
+  );
+}
+
+function TextSlot({ node, slots }: Props<"text-field">) {
   const { slot: key, label, placeholder } = node;
   const slot = useSlot(slots, key);
   // A field that goes away while it has the focus tells of no blur.
   useEffect(() => () => void slots.commit(key), [slots, key]);
-  const field = {
-    onBlur: () => void slots.commit(key),
-    onChange: ({ target }: { target: { value: string } }) => slots.input(key, target.value),
-    placeholder,
-    value: slotValue<string>(slot, node.value),
-  };
   return (
-    <label className="field">
-      {label}
-      {node.isMultiline ? (
-        <textarea {...field} rows={4} />
-      ) : (
-        <input
-          {...field}
-          onKeyDown={(event) => {
-            if (isComposing(event)) return;
-            if (event.key === "Enter") void slots.commit(key);
-          }}
-        />
-      )}
+    <div>
+      <TextField
+        label={label}
+        onBlur={() => void slots.commit(key)}
+        onKeyDown={(event) => {
+          if (isComposing(event) || node.isMultiline) return;
+          if (event.key === "Enter") void slots.commit(key);
+        }}
+        onValueChange={(value) => slots.input(key, value)}
+        placeholder={placeholder}
+        render={node.isMultiline ? <textarea rows={4} /> : undefined}
+        value={slotValue<string>(slot, node.value)}
+      />
       <Rejection slots={slots} slotKey={key} />
-    </label>
+    </div>
   );
 }
 
@@ -173,9 +182,10 @@ function AudioButton({
 }) {
   const { label, press } = useAudio(node, act, play);
   return (
-    <button onClick={press} type="button">
+    <Button onClick={press}>
+      <PlayIcon />
       {label}
-    </button>
+    </Button>
   );
 }
 
@@ -183,8 +193,9 @@ function Slider({ node, slots }: Props<"slider">) {
   const slot = useSlot(slots, node.slot);
   const commit = () => void slots.commit(node.slot);
   return (
-    <label>
+    <div>
       <input
+        aria-label="値"
         max={node.max}
         min={node.min}
         onBlur={commit}
@@ -196,7 +207,7 @@ function Slider({ node, slots }: Props<"slider">) {
         value={slotValue(slot, node.value, node.fallback)}
       />
       <Rejection slots={slots} slotKey={node.slot} />
-    </label>
+    </div>
   );
 }
 
@@ -213,12 +224,12 @@ function Bars({ node, slots }: Props<"canvas">) {
     if (!context) return;
     const width = WIDTH / values.length;
     context.clearRect(0, 0, WIDTH, HEIGHT);
-    context.fillStyle = slot?.state === "rejected" ? "crimson" : "steelblue";
+    context.fillStyle = slot?.state === "rejected" ? "crimson" : "gray";
     values.forEach((value, at) => {
       const height = ((value - node.min) / (node.max - node.min)) * (HEIGHT - 16);
       context.fillRect(at * width + 1, HEIGHT - 16 - height, width - 2, height);
     });
-    context.fillStyle = "gray";
+    context.fillStyle = getComputedStyle(context.canvas).color;
     node.labels.forEach((label, at) => context.fillText(label, at * width + 2, HEIGHT - 4));
   }, [values, slot?.state, node]);
 
@@ -249,12 +260,24 @@ function Bars({ node, slots }: Props<"canvas">) {
   );
 }
 
-function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string }) {
+export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string }) {
   const slot = useSlot(slots, slotKey);
   if (slot?.state !== "rejected") return null;
   return (
-    <button onClick={() => slots.discard(slotKey)} type="button">
-      {slot.reason}（破棄）
-    </button>
+    <span className="rejection" role="alert">
+      {slot.reason}
+      <Button
+        look="quiet"
+        onClick={() => {
+          slots.input(slotKey, slot.value);
+          void slots.commit(slotKey);
+        }}
+      >
+        もう一度送る
+      </Button>
+      <Button look="quiet" onClick={() => slots.discard(slotKey)}>
+        破棄
+      </Button>
+    </span>
   );
 }

@@ -9,7 +9,13 @@ const JOB_MS = 300;
 const busy = new Map<string, number>();
 let changed = () => {};
 
-export function panel(view: SurfaceView, row: DevRow, rows: readonly DevRow[], ver: number): Panel {
+export function panel(
+  view: SurfaceView,
+  row: DevRow,
+  rows: readonly DevRow[],
+  settings: DevRow["ext"],
+  ver: number,
+): Panel {
   const { ext: _, ...shown } = row;
   return {
     ver,
@@ -17,7 +23,7 @@ export function panel(view: SurfaceView, row: DevRow, rows: readonly DevRow[], v
     row: row.id === 0 ? null : shown,
     plugins: enabled(view.surface).map((plugin) => ({
       plugin,
-      tree: find(plugin).behavior.render(row, rows),
+      tree: find(plugin).behavior.render(row, { surface: view.surface, rows, settings }),
       error: null,
       isStopped: false,
       isBusy: busy.has(`${plugin} ${row.id}`),
@@ -26,6 +32,7 @@ export function panel(view: SurfaceView, row: DevRow, rows: readonly DevRow[], v
 }
 
 type Args = {
+  view: SurfaceView;
   plugin: string;
   action: string;
   slot: string;
@@ -39,6 +46,9 @@ type Store = {
   rows: () => readonly DevRow[];
   set: (plugin: string, value: unknown) => void;
   setTime: (row: number, time: Time) => void;
+  settings: () => DevRow["ext"];
+  setSettings: (ext: DevRow["ext"]) => void;
+  insert: (texts: readonly string[]) => void;
 };
 
 // Changes the row through `store`, which may no longer have it when a job ends.
@@ -47,15 +57,18 @@ export function send(command: "plugin_action" | "plugin_slot", args: Args, store
   const { behavior } = find(plugin);
   const row = store.get();
   if (!row) throw "the row does not exist";
+  const scene = { surface: args.view.surface, rows: store.rows(), settings: store.settings() };
   const reply =
     command === "plugin_action"
-      ? behavior.act(row, action, store.rows())
-      : behavior.setSlot(row, slot, value, store.rows());
+      ? behavior.act(row, action, scene)
+      : behavior.setSlot(row, slot, value, scene);
   const { job } = reply;
-  if (job && behavior.capabilities.length > 0 && !isApproved(plugin)) {
+  if ((job || reply.settings) && behavior.capabilities.length > 0 && !isApproved(plugin)) {
     throw "capability not approved";
   }
   if ("ext" in reply) store.set(plugin, reply.ext);
+  if (reply.settings) store.setSettings(reply.settings);
+  if (reply.insert) store.insert(reply.insert);
   if (reply.time) store.setTime(reply.time.row, reply.time.time);
   if (!job) return;
 

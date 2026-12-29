@@ -6,7 +6,7 @@ import { beforeAll, expect, test, vi } from "vitest";
 
 // Loaded on the first request otherwise, which takes too long on a busy machine.
 import "../src/devHost";
-import { RemoteSettings } from "../src/RemoteSettings";
+import { DeviceSettings, RelaySettings, Share } from "../src/screens/RemoteSettings";
 
 const PROJECTS = [
   { id: "default", name: "既定", path: null, scripts: ["default", "第1話"] },
@@ -16,18 +16,18 @@ const PROJECTS = [
 const container = document.body.appendChild(document.createElement("div"));
 const writeText = vi.fn(async () => {});
 
-const button = (label: string) =>
-  [...container.querySelectorAll("button")].find((found) => found.textContent === label);
+// A dialog is outside of the container.
+const button = (label: string, within: ParentNode = document) =>
+  [...within.querySelectorAll("button")].find((found) => found.textContent === label);
+const dialog = () => document.querySelector("[role=dialog], [role=alertdialog]")!;
 const shows = (text: string) =>
   act(() => vi.waitFor(() => expect(container.textContent).toContain(text), 3_000));
 
-const devices = () => container.querySelectorAll("li");
+const devices = () => container.querySelectorAll('[aria-label="Pairing した端末"] > li');
+const role = () => (button("所有者")!.ariaPressed === "true" ? "owner" : "guest");
 
-async function choose(within: ParentNode, name: string, value: string) {
-  const select = within.querySelector<HTMLSelectElement>(`[name=${name}]`)!;
-  select.value = value;
-  await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
-}
+const press = (label: string, within?: ParentNode) =>
+  act(async () => button(label, within)!.click());
 const check = (within: ParentNode, text: string) =>
   act(async () =>
     [...within.querySelectorAll("label")]
@@ -36,9 +36,21 @@ const check = (within: ParentNode, text: string) =>
       .click(),
   );
 
+async function share(scope: string) {
+  const select = container.querySelector<HTMLElement>(
+    '[role=combobox][aria-label="共有する範囲"]',
+  )!;
+  await act(async () => select.click());
+  const option = [...document.querySelectorAll<HTMLElement>("[role=option]")].find(
+    (found) => found.textContent === scope,
+  )!;
+  await act(async () => option.click());
+}
+
 async function setRelay(relay: string) {
-  container.querySelector<HTMLInputElement>("[name=relay]")!.value = relay;
-  await act(async () => container.querySelector("form")!.requestSubmit());
+  const input = container.querySelector<HTMLInputElement>("[name=relay]")!;
+  input.value = relay;
+  await act(async () => input.form!.requestSubmit());
 }
 
 beforeAll(async () => {
@@ -49,7 +61,9 @@ beforeAll(async () => {
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <RemoteSettings projects={PROJECTS} />
+        <Share openRelay={() => {}} projects={PROJECTS} />
+        <DeviceSettings openRelay={() => {}} projects={PROJECTS} />
+        <RelaySettings />
       </QueryClientProvider>,
     ),
   );
@@ -65,21 +79,21 @@ test("a pairing code is offered only while the Relay is connected", async () => 
 
   await act(async () => button("招待コードを作る")!.click());
   await shows("コードをコピー");
-  expect(container.querySelector("svg path")!.getAttribute("d")!.length).toBeGreaterThan(1_000);
+  expect(container.querySelector(".qr path")!.getAttribute("d")!.length).toBeGreaterThan(1_000);
   await act(async () => button("コードをコピー")!.click());
   await shows("コピーしました");
-  const { value } = container.querySelector<HTMLInputElement>("[aria-label='Pairing コード']")!;
+  const { value } = container.querySelector<HTMLInputElement>("input[readonly]")!;
   expect(value).toMatch(/^viiiv1:/);
   expect(writeText).toHaveBeenCalledWith(value);
 
   await act(async () => button("やめる")!.click());
   await shows("招待コードを作る");
-  expect(container.querySelector("svg")).toBeNull();
+  expect(container.querySelector(".qr")).toBeNull();
 });
 
 test("an invitation says what it shares, and shares nothing by accident", async () => {
-  await choose(container, "role", "guest");
-  await choose(container, "scope", "scripts");
+  await press("ゲスト");
+  await share("選んだ Script だけ");
   expect(button("招待コードを作る")!.disabled).toBe(true);
   await check(container, "別/第1話");
   await act(async () => button("招待コードを作る")!.click());
@@ -89,38 +103,36 @@ test("an invitation says what it shares, and shares nothing by accident", async 
 });
 
 test("whoever gets less than everything is a guest unless the person says otherwise", async () => {
-  const role = () => container.querySelector<HTMLSelectElement>("[name=role]")!.value;
   expect(role()).toBe("owner");
   expect(container.textContent).toContain("共有する範囲の外にも手が届きます");
   expect(container.textContent).toContain("と Project の作成");
-  await choose(container, "scope", "projects");
+  await share("選んだ Project");
   expect(role()).toBe("guest");
   expect(container.textContent).toContain("Script の作成・編集と、Plugin の操作・再生だけ");
-  await choose(container, "scope", "scripts");
+  await share("選んだ Script だけ");
   expect(role()).toBe("guest");
   expect(container.textContent).not.toContain("Script の作成");
-  await choose(container, "role", "owner");
+  await press("所有者");
   expect(container.textContent).not.toContain("Project の作成");
-  await choose(container, "scope", "projects");
+  await share("選んだ Project");
   expect(role()).toBe("owner");
 });
 
 test("the role and the scope of a device can be changed", async () => {
   expect(devices()[0]!.textContent).toContain("ゲスト：既定");
-  const edit = [...devices()[0]!.querySelectorAll("button")].find(
-    (found) => found.textContent === "権限",
-  )!;
-  await act(async () => edit.click());
-  await choose(devices()[0]!, "role", "owner");
-  await check(devices()[0]!, "別");
-  await act(async () => devices()[0]!.querySelector("form")!.requestSubmit());
+  await press("権限", devices()[0]);
+  await press("所有者", dialog());
+  await check(dialog(), "別");
+  await press("権限を変更", dialog());
   await shows("所有者：既定、別");
   expect(devices()[1]!.textContent).toContain("所有者：すべての Project");
 });
 
 test("revoking removes only that device", async () => {
   expect(devices()).toHaveLength(2);
-  await act(async () => [...devices()[0]!.querySelectorAll("button")].at(-1)!.click());
+  await act(async () => devices()[0]!.querySelector<HTMLElement>('[aria-label="解除"]')!.click());
+  expect(dialog().textContent).toContain("新しい招待コードがないと");
+  await press("解除（実行）");
   await vi.waitFor(() => expect(devices()).toHaveLength(1));
   expect(devices()[0]!.textContent).toContain("開発用の端末 2");
 });

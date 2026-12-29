@@ -8,9 +8,10 @@ import { App } from "../src/App";
 const TOTAL = 50_000;
 const WINDOW = 100;
 
-const { renders, edited } = vi.hoisted(() => ({
+const { renders, edited, times } = vi.hoisted(() => ({
   renders: [] as number[],
   edited: new Map<number, string>(),
+  times: new Map<number, object>(),
 }));
 
 // Each row component calls useIsSelected exactly once per render.
@@ -29,6 +30,7 @@ const hostRow = (id: number) => ({
   id,
   kind: "line",
   text: edited.get(id) ?? `line ${id}`,
+  ...(times.has(id) && { time: times.get(id) }),
 });
 
 const host = vi.hoisted(() => ({
@@ -37,35 +39,52 @@ const host = vi.hoisted(() => ({
   people: [] as unknown[],
   tell: (() => {}) as (news: string) => void,
   panelGate: Promise.resolve() as Promise<unknown>,
+  marks: "mark",
+  insertGate: Promise.resolve() as Promise<unknown>,
 }));
 
-const panel = (id: number) => ({
+type View = { surface: string; row: number | null };
+
+const PLUGIN = "test.plugin";
+const root = { id: "root", parent: null, kind: "stack", direction: "column" };
+const text = (shown: string) => ({ id: "text", parent: "root", kind: "text", text: shown });
+
+function nodes({ surface, row }: View) {
+  if (surface === "line-row") return [root, text(host.marks)];
+  if (surface === "line-popover") {
+    return [
+      root,
+      text("shorter"),
+      { id: "take", parent: "root", kind: "button", label: "採用", action: "take" },
+    ];
+  }
+  if (surface !== "inspector") return [root, text(`${surface} ${row}`)];
+  const speed = { slot: "speed", value: host.speed, fallback: 0.5, min: 0, max: 1 };
+  return [root, text(`panel ${row}`), { id: "speed", parent: "root", kind: "slider", ...speed }];
+}
+
+const panel = (view: View) => ({
   ver: 2,
-  view: { surface: "inspector", row: id },
-  row: hostRow(id),
-  plugins: [
-    {
-      plugin: "test.plugin",
-      tree: [
-        { id: "root", parent: null, kind: "stack", direction: "column" },
-        { id: "text", parent: "root", kind: "text", text: `panel ${id}` },
-        {
-          id: "speed",
-          parent: "root",
-          kind: "slider",
-          slot: "speed",
-          value: host.speed,
-          fallback: 0.5,
-          min: 0,
-          max: 1,
-        },
-      ],
-      error: null,
-      isStopped: false,
-      isBusy: false,
-    },
-  ],
+  view,
+  row: view.row === null ? null : hostRow(view.row),
+  plugins: [{ plugin: PLUGIN, tree: nodes(view), error: null, isStopped: false, isBusy: false }],
 });
+
+const plugin = {
+  id: PLUGIN,
+  name: "Test",
+  description: "",
+  version: "0.1.0",
+  tier: "built-in",
+  surfaces: ["line-row", "line-popover", "line-form", "inspector", "bottom-panel"],
+  isSideloaded: false,
+  isEnabled: true,
+  approved: [],
+  pending: [],
+  endpoints: [],
+  update: null,
+  movedTo: null,
+};
 
 vi.hoisted(() => vi.stubGlobal("__TAURI_INTERNALS__", {}));
 
@@ -81,7 +100,9 @@ vi.mock("@tauri-apps/api/core", () => {
         count: number;
         id: number;
         text: string;
-        view: { row: number };
+        views: View[];
+        time: object;
+        texts: string[];
         value: number;
         changed: { listener: (message: unknown) => void };
       },
@@ -99,16 +120,19 @@ vi.mock("@tauri-apps/api/core", () => {
       }
       if (command === "store") {
         const app = { version: "0.0.0", state: "unconfigured" };
-        return { app, plugins: [], offers: [], catalog: { state: "unread" } };
+        return { app, plugins: [plugin], offers: [], catalog: { state: "unread" } };
       }
       if (command === "account") return { plan: "none", signIn: null, problem: null };
       if (command === "remote") {
         return { relay: null, link: { state: "off" }, devices: [], offer: null };
       }
-      if (command === "panel") {
+      if (command === "panels") {
         await host.panelGate;
-        return panel(args.view.row);
+        return args.views.map(panel);
       }
+      if (command === "set_time") times.set(args.id, args.time);
+      if (command === "plugin_action" || command === "insert_rows") host.sent.push(args);
+      if (command === "insert_rows") await host.insertGate;
       if (command === "plugin_slot") {
         host.sent.push(args);
         host.speed = args.value;
@@ -125,20 +149,37 @@ vi.mock("@tauri-apps/api/core", () => {
 const container = document.body.appendChild(document.createElement("div"));
 const field = (id: number) =>
   container.querySelector<HTMLInputElement>(`[aria-label="row ${id}"]`)!;
+const button = (label: string) =>
+  [...document.querySelectorAll("button")].find(
+    (found) => found.textContent === label || found.ariaLabel === label,
+  )!;
 const settle = (run: () => void) =>
   act(async () => {
     run();
     await new Promise((resolve) => setTimeout(resolve));
   });
 
-function type(id: number, text: string) {
-  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-  setValue.call(field(id), text);
-  field(id).dispatchEvent(new Event("input", { bubbles: true }));
+const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+
+function type(input: HTMLInputElement, value: string) {
+  setValue.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-const enter = (id: number) =>
-  field(id).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+const enter = (input: HTMLInputElement) =>
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+const labeled = (label: string) =>
+  document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+
+// The end of the Script is not loaded, so the form for a new line is opened below a row.
+async function writeAfter(id: number) {
+  await settle(() => field(id).focus());
+  await act(async () => {
+    enter(field(id));
+    // The form gets the focus in the next frame.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+}
 
 beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -152,8 +193,8 @@ beforeEach(() => {
 });
 
 test("only the window is rendered out of 50,000 rows", () => {
-  expect(container.textContent).toContain(`${TOTAL} 行`);
-  expect(container.querySelectorAll(".row")).toHaveLength(WINDOW);
+  expect(container.querySelector(`[aria-label="台本（${TOTAL} 行）"]`)).not.toBeNull();
+  expect(container.querySelectorAll("[data-row]")).toHaveLength(WINDOW);
 });
 
 test("selecting rows re-renders only the old and the new row", async () => {
@@ -168,20 +209,19 @@ test("selecting rows re-renders only the old and the new row", async () => {
 test.each([
   ["accepted", "edited"],
   ["rejected", ""],
-])("%s input re-renders no other row", async (_, text) => {
+])("%s input re-renders no other row", async (_, value) => {
   await settle(() => field(5).focus());
   renders.length = 0;
-  await settle(() => type(5, text));
-  await settle(() => enter(5));
+  await settle(() => type(field(5), value));
+  await writeAfter(5);
   expect(new Set(renders)).toEqual(new Set([5]));
-  expect(field(5).value).toBe(text);
-  expect(container.querySelector(".rows button") !== null).toBe(text === "");
+  expect(field(5).value).toBe(value);
+  expect(container.querySelector(".rows [role=alert]") !== null).toBe(value === "");
 });
 
 test("a row changed by the Host re-renders no other row", async () => {
   edited.set(7, "from the Host");
-  const undo = [...container.querySelectorAll("button")].find((b) => b.textContent === "元に戻す")!;
-  await settle(() => undo.click());
+  await settle(() => button("元に戻す").click());
   expect(new Set(renders)).toEqual(new Set([7]));
   expect(field(7).value).toBe("from the Host");
 });
@@ -203,13 +243,9 @@ test("somebody who moves re-renders only the rows that they leave and reach", as
 test("moving a slider of a plugin re-renders no row and reaches the Host once", async () => {
   await settle(() => field(9).focus());
   renders.length = 0;
-  const slider = container.querySelector<HTMLInputElement>("aside input[type=range]")!;
-  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  const slider = container.querySelector<HTMLInputElement>(".inspector input[type=range]")!;
   for (const value of ["0.6", "0.7"]) {
-    await act(async () => {
-      setValue.call(slider, value);
-      slider.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await act(async () => type(slider, value));
     expect(slider.value).toBe(value);
   }
   expect(host.sent).toEqual([]);
@@ -217,7 +253,7 @@ test("moving a slider of a plugin re-renders no row and reaches the Host once", 
   const change = {
     script: "default",
     view: { surface: "inspector", row: 9 },
-    plugin: "test.plugin",
+    plugin: PLUGIN,
     slot: "speed",
     value: 0.7,
     base: 2,
@@ -227,18 +263,145 @@ test("moving a slider of a plugin re-renders no row and reaches the Host once", 
   expect(renders).toEqual([]);
 });
 
+test("the time of a line re-renders no other row", async () => {
+  await settle(() => field(14).focus());
+  renders.length = 0;
+  await settle(() => type(labeled("開始"), "1.5"));
+  await settle(() => enter(labeled("開始")));
+  expect(times.get(14)).toEqual({ startMs: 1_500 });
+  expect(labeled("開始").value).toBe("0:01.500");
+  expect(new Set(renders)).toEqual(new Set([14]));
+
+  await settle(() => type(labeled("終了"), "1"));
+  await settle(() => enter(labeled("終了")));
+  expect(field(14).parentElement!.textContent).toContain("終わりが始まりより前になります");
+  const discard = field(14).parentElement!.querySelectorAll<HTMLElement>(".rejection button")[1]!;
+  await settle(() => discard.click());
+  expect(labeled("終了").value).toBe("");
+  expect(new Set(renders)).toEqual(new Set([14]));
+});
+
+test("what plugins say about the lines re-renders no row", async () => {
+  await settle(() => field(20).focus());
+  renders.length = 0;
+  host.marks = "another mark";
+  await settle(() => host.tell("content"));
+  expect(field(21).parentElement!.textContent).toContain("another mark");
+  expect(renders).toEqual([]);
+});
+
+test("a suggestion is taken from the line without rendering any row", async () => {
+  await settle(() => field(22).focus());
+  renders.length = 0;
+  host.sent.length = 0;
+  await settle(() => button("提案 1").click());
+  expect(document.querySelector(".popover")!.textContent).toContain("shorter");
+  await settle(() => button("採用").click());
+  expect(host.sent).toMatchObject([
+    { view: { surface: "line-popover", row: 22 }, plugin: PLUGIN, action: "take" },
+  ]);
+  expect(renders).toEqual([]);
+});
+
+test("marking rows, writing the next one and moving the panels re-render no row", async () => {
+  await settle(() => button("row 2 を選ぶ").click());
+  await settle(() =>
+    button("row 5 を選ぶ").dispatchEvent(
+      new MouseEvent("click", { bubbles: true, shiftKey: true }),
+    ),
+  );
+  expect(container.querySelector("[role=toolbar]")!.textContent).toContain("4 行");
+  await settle(() => button("選択を解除").click());
+  await writeAfter(8);
+  renders.length = 0;
+  await settle(() => type(labeled("次の行"), "next"));
+  await settle(() => type(labeled("次の行"), ""));
+  for (const label of [
+    "Inspector",
+    "Inspector",
+    "下のパネルを閉じる",
+    "下のパネルを開く",
+    "サイドバー",
+    "サイドバー",
+  ]) {
+    await settle(() => button(label).click());
+  }
+  await settle(() => button("台本の設定").click());
+  expect(document.querySelector("[role=dialog]")).not.toBeNull();
+  await settle(() => button("閉じる").click());
+  expect(renders).toEqual([]);
+});
+
+test("a line that the Host refuses comes back to where it was written", async () => {
+  const gate = Promise.withResolvers<void>();
+  host.insertGate = gate.promise;
+  await settle(() => type(labeled("次の行"), "lost?"));
+  await settle(() => enter(labeled("次の行")));
+  expect(labeled("次の行").value).toBe("");
+  await settle(() => gate.reject("full"));
+  expect(labeled("次の行").value).toBe("lost?");
+  expect(document.querySelector(".toaster")!.textContent).toContain("full");
+  host.insertGate = Promise.resolve();
+});
+
+const undo = (target: HTMLElement) => {
+  const event = new KeyboardEvent("keydown", {
+    key: "z",
+    metaKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+
+test("undo from the keyboard leaves the text that is being typed alone", async () => {
+  await settle(() => field(30).focus());
+  await settle(() => expect(undo(field(30))).toBe(true));
+  await settle(() => type(field(30), "typing"));
+  await settle(() => expect(undo(field(30))).toBe(false));
+  await settle(() => expect(undo(labeled("次の行"))).toBe(false));
+});
+
+const shown = () => container.querySelector<HTMLElement>(".inspector .panels");
+
 test("the panel stays while a row outside the window is loaded", async () => {
   await settle(() => field(9).focus());
-  const search = container.querySelector<HTMLFormElement>("form[role=search]")!;
-  await settle(() => search.requestSubmit());
+  await settle(() => button("検索と置換").click());
+  await settle(() => type(labeled("検索"), "far"));
   const gate = Promise.withResolvers<void>();
   host.panelGate = gate.promise;
-  const shown = () => container.querySelector<HTMLElement>("aside .panel");
 
-  await settle(() => container.querySelector<HTMLElement>(".matches button")!.click());
+  await settle(() =>
+    container.querySelector<HTMLFormElement>("form[role=search]")!.requestSubmit(),
+  );
   expect(shown()?.textContent).toContain("panel 9");
   expect(shown()?.hasAttribute("inert")).toBe(true);
   await settle(gate.resolve);
   expect(shown()?.textContent).toContain("panel 40001");
   expect(shown()?.hasAttribute("inert")).toBe(false);
+});
+
+test("the form of a line that is left leaves the rows below it in place", async () => {
+  const list = container.querySelector<HTMLElement>(".rows")!;
+  await settle(() => field(3).focus());
+  list.scrollTop = 100;
+  await settle(() => field(6).focus());
+  expect(list.scrollTop).toBe(100 - 36);
+  await settle(() => field(4).focus());
+  expect(list.scrollTop).toBe(100 - 36);
+});
+
+test("writing below a line renders no other row, and Escape gives it up", async () => {
+  await writeAfter(8);
+  expect(field(8).closest(".entry")!.nextElementSibling!.contains(labeled("次の行"))).toBe(true);
+  await settle(() => type(labeled("次の行"), "between"));
+  host.sent.length = 0;
+  await settle(() => enter(labeled("次の行")));
+  expect(host.sent).toMatchObject([{ after: 8, kind: "line", texts: ["between"] }]);
+  await settle(() =>
+    labeled("次の行").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  expect(labeled("次の行")).toBeNull();
+  expect(new Set(renders)).toEqual(new Set([4, 8]));
 });

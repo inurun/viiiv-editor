@@ -6,13 +6,13 @@ import { beforeAll, expect, test, vi } from "vitest";
 
 // Loaded on the first request otherwise, which takes too long on a busy machine.
 import "../src/devHost";
-import { AccountSettings } from "../src/AccountSettings";
-import { RemoteSettings } from "../src/RemoteSettings";
+import { AccountSettings } from "../src/screens/AccountSettings";
+import { RelaySettings } from "../src/screens/RemoteSettings";
 
 const container = document.body.appendChild(document.createElement("div"));
 
 const button = (label: string) =>
-  [...container.querySelectorAll("button")].find((found) => found.textContent === label)!;
+  [...document.querySelectorAll("button")].find((found) => found.textContent === label)!;
 const press = (label: string) => act(async () => button(label).click());
 const shows = (text: string) =>
   act(() => vi.waitFor(() => expect(container.textContent).toContain(text), 3_000));
@@ -30,7 +30,7 @@ beforeAll(async () => {
     createRoot(container).render(
       <QueryClientProvider client={client}>
         <AccountSettings />
-        <RemoteSettings projects={[]} />
+        <RelaySettings />
       </QueryClientProvider>,
     ),
   );
@@ -52,6 +52,7 @@ test("the browser signs in, and the official Relay follows the account", async (
   await press("プランを更新");
   await shows("アカウント（サブスク）");
   await press("ログアウト");
+  await press("ログアウト（実行）");
   await shows("アカウント（未ログイン）");
   await shows("Relay：ログインが必要です");
 });

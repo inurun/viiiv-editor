@@ -1,18 +1,19 @@
+import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { ROLES, useValue } from "@viiiv/client";
 import { connectHost, type RemoteHost } from "@viiiv/remote";
-import { useState } from "react";
+import { use, useState } from "react";
 
-import { AccountSettings } from "./AccountSettings";
-import { Desk } from "./Desk";
-import { HostContext } from "./host";
-import { ipc, type JoinedHost } from "./ipc";
-import { NewName, ScriptPicker } from "./pickers";
-import { StoreView } from "./StoreView";
-import { tracer } from "./trace";
+import { HostContext } from "../host";
+import { ipc, type JoinedHost } from "../ipc";
+import { tracer } from "../trace";
+import { Button, IconButton } from "../ui/Button";
+import { Banner } from "../ui/Notice";
+import { StayContext } from "./model";
+import { NameDialog } from "./NameDialog";
+import { Shell } from "./Shell";
 
 const STATES = {
   connecting: "接続しています…",
-  online: "接続中",
   refused: "相手の PC に拒否されました。新しい招待コードで参加し直してください。",
 };
 
@@ -68,56 +69,87 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
 
   return (
     <HostContext value={host}>
-      <header>
-        <strong>{name}</strong>
-        <span role="status">
-          {STATES[state]}
-          {isOnline && access && `（${ROLES[access.role]}）`}
-        </span>
-        <label>
-          Project
-          <select onChange={({ target }) => setChosen(target.value)} value={project?.id ?? ""}>
-            {projects.map(({ id, name: label }) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        {project && (
-          <ScriptPicker
-            open={(scriptId) => {
-              setChosen(null);
-              host.open({ projectId: project.id, scriptId });
-            }}
-            opened={workspace?.at.projectId === project.id ? workspace.at.scriptId : null}
-            scripts={project.scripts}
-          />
-        )}
-        {project?.canCreateScripts && (
-          <NewName
-            create={async (script) => {
+      <Shell
+        model={{
+          project,
+          workspace: workspace && workspace.at.projectId === project?.id ? workspace : null,
+          session: null,
+          isOnline,
+          elsewhere: access ? `${name}・${ROLES[access.role]}` : name,
+          shared: null,
+          open(scriptId) {
+            if (!project) return;
+            setChosen(null);
+            host.open({ projectId: project.id, scriptId });
+          },
+          ...(project?.canCreateScripts && {
+            async create(script: string) {
               await host.createScript(project.id, script);
               setChosen(null);
-            }}
-            label="新しい Script"
-          />
-        )}
+            },
+          }),
+          banner: (state !== "online" || notice) && (
+            <Banner>
+              {state !== "online" && STATES[state]}
+              {notice && <span role="alert">{notice}</span>}
+            </Banner>
+          ),
+          projects: <JoinedProjects host={host} name={name} show={setChosen} />,
+        }}
+      />
+    </HostContext>
+  );
+}
+
+function JoinedProjects({
+  host,
+  name,
+  show,
+}: {
+  host: RemoteHost;
+  name: string;
+  // Null for the one that the Host opens.
+  show: (project: string | null) => void;
+}) {
+  const access = useValue(host.access);
+  const stay = use(StayContext);
+  return (
+    <>
+      <div className="title">
+        <h1>{name}</h1>
         {access?.canCreateProjects && (
-          <NewName
+          <NameDialog
             create={async (label) => {
               await host.createProject(label);
-              setChosen(null);
+              show(null);
+              stay();
             }}
-            label="新しい Project"
+            label="Project の名前"
+            title="新しい Project"
+            trigger={
+              <IconButton label="新しい Project">
+                <PlusIcon />
+              </IconButton>
+            }
           />
         )}
-      </header>
-      {notice && <p role="alert">{notice}</p>}
-      <Desk isOnline={isOnline} session={null} workspace={workspace}>
-        <AccountSettings isElsewhere />
-        <StoreView />
-      </Desk>
-    </HostContext>
+      </div>
+      <ul aria-label="Project の一覧" className="box">
+        {access?.projects.map(({ id, name: label }) => (
+          <li key={id}>
+            <Button
+              className="grow"
+              look="quiet"
+              onClick={() => {
+                show(id);
+                stay();
+              }}
+            >
+              <strong>{label}</strong>
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

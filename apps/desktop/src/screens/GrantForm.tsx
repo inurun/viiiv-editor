@@ -1,7 +1,10 @@
 import { ROLES, type Role, type ScriptKey } from "@viiiv/client";
 import { useState } from "react";
 
-import type { Grant, Project, Scope } from "./ipc";
+import type { Grant, Project, Scope } from "../ipc";
+import { Button } from "../ui/Button";
+import { Select } from "../ui/Select";
+import { Choice } from "../ui/ToggleGroup";
 
 // Follows `may_create_script` and `may_create_project` of the Host.
 function noteOf(role: Role, scope: Scope["type"]) {
@@ -16,6 +19,9 @@ const SCOPES: Record<Scope["type"], string> = {
   projects: "選んだ Project",
   scripts: "選んだ Script だけ",
 };
+
+const optionsOf = <Value extends string>(names: Record<Value, string>) =>
+  Object.entries<string>(names).map(([value, label]) => ({ value: value as Value, label }));
 
 export function describeGrant({ role, scope }: Grant, projects: readonly Project[]) {
   const nameOf = (id: string) => projects.find((project) => project.id === id)?.name ?? "（なし）";
@@ -84,51 +90,44 @@ export function GrantForm({
 
   return (
     <form
-      className="fields"
+      className="grant"
       onSubmit={(event) => {
         event.preventDefault();
         submit({ role, scope: scope() });
       }}
     >
-      <label>
-        役割
-        <select name="role" onChange={({ target }) => setRole(target.value as Role)} value={role}>
-          {Object.entries(ROLES).map(([value, text]) => (
-            <option key={value} value={value}>
-              {text}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        共有する範囲
-        <select
-          name="scope"
-          onChange={({ target }) => setType(target.value as Scope["type"])}
+      <Choice label="役割" onChange={setRole} options={optionsOf(ROLES)} value={role} />
+      <p className="note">{noteOf(role, type)}</p>
+      <div className="title">
+        <h3>共有する範囲</h3>
+        <Select
+          label="共有する範囲"
+          onChange={(next) => setType(next as Scope["type"])}
+          options={optionsOf(SCOPES)}
           value={type}
-        >
-          {Object.entries(SCOPES).map(([value, text]) => (
-            <option key={value} value={value}>
-              {text}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p>{noteOf(role, type)}</p>
+        />
+      </div>
       {choices.length > 0 && (
-        <fieldset>
-          <legend>{SCOPES[type]}</legend>
+        <ul aria-label={SCOPES[type]} className="box checks">
           {choices.map(({ key, text }) => (
-            <label key={key}>
-              <input checked={chosen.has(key)} onChange={() => toggle(key)} type="checkbox" />
-              {text}
-            </label>
+            <li key={key}>
+              <label>
+                <input checked={chosen.has(key)} onChange={() => toggle(key)} type="checkbox" />
+                {text}
+              </label>
+            </li>
           ))}
-        </fieldset>
+        </ul>
       )}
-      <button disabled={isDisabled || (type !== "allProjects" && !isChosen)} type="submit">
-        {label}
-      </button>
+      <div className="actions">
+        <Button
+          disabled={isDisabled || (type !== "allProjects" && !isChosen)}
+          look="strong"
+          type="submit"
+        >
+          {label}
+        </Button>
+      </div>
     </form>
   );
 }

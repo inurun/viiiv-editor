@@ -13,6 +13,7 @@ import type {
   ScriptKey,
   Store,
   SurfaceView,
+  Time,
 } from "@viiiv/client";
 import type { Pairing } from "@viiiv/remote";
 import type { SlotValue } from "@viiiv/ui-tree";
@@ -101,15 +102,22 @@ export const scriptIpc = (script: string) => ({
   selectRow: (row: number | null) => write<void>("select_row", { script, row }),
   window: (start: number, count: number) => read<Window>("window", { script, start, count }),
   search: (query: string) => read<Match[]>("search", { script, query }),
-  insertRow: (after: number | null, kind: Kind, text: string) =>
-    write<number>("insert_row", { script, after, kind, text }),
-  deleteRow: (id: number, base: number) => write<void>("delete_row", { script, id, base }),
+  outline: () => read<Match[]>("outline", { script }),
+  replaceText: (query: string, replacement: string, base: number) =>
+    write<number>("replace_text", { script, query, replacement, base }),
+  insertRows: (after: number | null, kind: Kind, texts: readonly string[]) =>
+    write<number>("insert_rows", { script, after, kind, texts }),
+  deleteRows: (ids: readonly number[], base: number) =>
+    write<void>("delete_rows", { script, ids, base }),
   setText: (id: number, text: string, base: number) =>
     write<void>("set_text", { script, id, text, base }),
+  setTime: (id: number, time: Time, base: number) =>
+    write<void>("set_time", { script, id, time, base }),
   undo: () => write<void>("undo", { script }),
   redo: () => write<void>("redo", { script }),
   flush: () => write<void>("flush", { script }),
-  panel: (view: SurfaceView) => read<Panel | null>("panel", { script, view }),
+  // One for each view, which is null if its row is gone.
+  panels: (views: readonly SurfaceView[]) => read<(Panel | null)[]>("panels", { script, views }),
   act: (view: SurfaceView, plugin: string, action: string, base: number) =>
     write<void>("plugin_action", { script, view, plugin, action, base }),
   setSlot: (view: SurfaceView, plugin: string, slot: string, value: SlotValue, base: number) =>

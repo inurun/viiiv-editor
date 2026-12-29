@@ -1,19 +1,22 @@
 import {
   createEdits,
+  createPanels,
   createPeople,
   createRows,
   createSelection,
   createValue,
-  isEmptyView,
-  isSameView,
+  sendTime,
   slotTarget,
   type Panel,
   type Row,
   type ScriptKey,
   type Surface,
   type SurfaceView,
+  type Time,
   type Workspace,
 } from "@viiiv/client";
+
+import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import { coalesce } from "./coalesce";
 import { scriptIpc } from "./ipc";
@@ -24,8 +27,7 @@ export function createSession(at: ScriptKey) {
   const host = scriptIpc(at.scriptId);
   const rows = createRows<Row>();
   const selection = createSelection();
-  const surface = createValue<Surface>("inspector");
-  const panel = createValue<Panel | null>(null);
+  const panels = createPanels(selection, () => void loadPanels().catch(report));
   const people = createPeople();
   const waiting = createValue(0);
   const error = createValue("");
@@ -40,24 +42,48 @@ export function createSession(at: ScriptKey) {
     rows.load(window);
   });
 
-  const viewed = (): SurfaceView => ({ surface: surface.get(), row: selection.get() });
+  const loaders = new Map<Surface, () => Promise<void>>();
 
-  const loadPanel = coalesce(async () => {
-    let view = viewed();
-    let next = isEmptyView(view) ? null : await host.panel(view);
-    if (next === null && view.row !== null && isSameView(view, viewed())) {
-      // The row is gone.
-      selection.select(null);
-      view = viewed();
-      next = isEmptyView(view) ? null : await host.panel(view);
-    }
-    if (isSameView(view, viewed())) panel.set(next);
-  });
+  // Each surface loads apart, so a plugin that does not answer holds up only its own.
+  function loaderOf(surface: Surface) {
+    const known = loaders.get(surface);
+    if (known) return known;
+    const isIts = (view: SurfaceView) => view.surface === surface;
+    const loader = coalesce(async () => {
+      const views = panels.take(surface);
+      if (views.length === 0) return;
+      try {
+        const found = await host.panels(views);
+        views.forEach((view, index) => receive(view, found[index] ?? null));
+      } catch (reason) {
+        panels.forget(isIts);
+        throw reason;
+      }
+    });
+    loaders.set(surface, loader);
+    return loader;
+  }
+
+  function receive(view: SurfaceView, panel: Panel | null) {
+    panels.receive(view, panel);
+    if (panel !== null || view.row === null || view.row !== selection.get()) return;
+    // The row is gone.
+    selection.select(null);
+    loadPanels().catch(report);
+  }
+
+  // The marks of the rows may be many, and nothing that a person does waits for them.
+  async function loadPanels() {
+    const surfaces = new Set(panels.wanted().map((view) => view.surface));
+    if (surfaces.delete("line-row")) loaderOf("line-row")().catch(report);
+    await Promise.all([...surfaces].map((surface) => loaderOf(surface)()));
+  }
 
   const loadPeople = coalesce(async () => people.load(await host.people()));
 
   const reload = async () => {
-    await Promise.all([loadRows(), loadPanel()]);
+    panels.forget();
+    await Promise.all([loadRows(), loadPanels()]);
   };
 
   async function wait<T>(action: () => Promise<T>) {
@@ -73,34 +99,34 @@ export function createSession(at: ScriptKey) {
     error.set("");
     try {
       await wait(action);
-      await reload();
     } catch (reason) {
       report(reason);
+      return false;
     }
+    await reload().catch(report);
+    return true;
   }
 
-  const seen = (view: SurfaceView) => {
-    const shown = panel.get();
-    return shown && isSameView(shown.view, view) ? shown.ver : ver;
-  };
-
-  const seenRow = (row: number) => {
-    const shown = panel.get();
-    return shown?.row?.id === row ? shown.ver : ver;
-  };
+  const seen = (view: SurfaceView) => panels.seen(view) ?? ver;
 
   const seenIn = (key: string) => {
     const target = slotTarget(key);
-    return target.type === "text" ? ver : seen(target.view);
+    return target.type === "plugin" ? seen(target.view) : ver;
   };
 
-  const ownSlots = createEdits(seenIn, async (key, value, base) => {
+  function write(key: string, value: SlotValue, base: number) {
     const target = slotTarget(key);
-    await wait(() =>
-      target.type === "text"
-        ? host.setText(target.row, value as string, base)
-        : host.setSlot(target.view, target.plugin, target.slot, value, base),
-    );
+    if (target.type === "plugin") {
+      return host.setSlot(target.view, target.plugin, target.slot, value, base);
+    }
+    const { row } = target;
+    if (target.type === "text") return host.setText(row, value as string, base);
+    const send = (time: Time) => host.setTime(row, time, base);
+    return sendTime(ownSlots, { ...target, value }, rows.get(row)?.time, send);
+  }
+
+  const ownSlots: Slots = createEdits(seenIn, async (key, value, base) => {
+    await wait(() => write(key, value, base));
     // The write is committed, so a failed reload must not mark the slot as rejected.
     await reload().catch(report);
   });
@@ -109,8 +135,7 @@ export function createSession(at: ScriptKey) {
     at,
     rows,
     selection,
-    surface,
-    panel,
+    panels,
     people,
     slots: tracer?.slots(ownSlots) ?? ownSlots,
     waiting,
@@ -126,16 +151,14 @@ export function createSession(at: ScriptKey) {
       tracer?.frame("select");
       selection.select(id);
       host.selectRow(id).catch(report);
-      loadPanel().catch(report);
-    },
-    look(next) {
-      if (surface.get() === next) return;
-      surface.set(next);
-      loadPanel().catch(report);
+      loadPanels().catch(report);
     },
     act: (view, plugin, action) => void run(() => host.act(view, plugin, action, seen(view))),
-    insert: (after, kind) => void run(() => host.insertRow(after, kind, "")),
-    remove: (row) => void run(() => host.deleteRow(row, Math.max(ver, seenRow(row)))),
+    insert: (after, kind, texts) => run(() => host.insertRows(after, kind, texts)),
+    remove: (ids) => {
+      const seenIds = ids.map((id) => panels.seenRow(id) ?? 0);
+      void run(() => host.deleteRows(ids, Math.max(ver, ...seenIds)));
+    },
     undo: () => void run(host.undo),
     redo: () => void run(host.redo),
     artifact: async (plugin, path) => new Uint8Array(await host.artifact(plugin, path)),
@@ -144,6 +167,9 @@ export function createSession(at: ScriptKey) {
   return {
     ...workspace,
     search: host.search,
+    outline: host.outline,
+    replace: (query: string, replacement: string) =>
+      run(() => host.replaceText(query, replacement, ver)),
     flush: () => void run(host.flush),
     async open() {
       await host.open((news) => {

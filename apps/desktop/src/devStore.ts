@@ -1,6 +1,15 @@
 import type { AppStatus, Capability, Offer, Plugin, Store, Surface } from "@viiiv/client";
 
-import { speaker, subtitle, timeline, voicevox, type DevPlugin } from "./devPlugins";
+import {
+  audioExport,
+  everywhere,
+  speaker,
+  subtitle,
+  templates,
+  timeline,
+  voicevox,
+  type DevPlugin,
+} from "./devPlugins";
 
 const ASK_MS = 300;
 const ENGINE = "http://127.0.0.1:50021";
@@ -15,9 +24,9 @@ type Held = {
   origin: string;
 };
 
-const marker = (capabilities: Capability[], surfaces: Surface[] = ["inspector"]): DevPlugin => ({
+const marker = (capabilities: Capability[]): DevPlugin => ({
   capabilities,
-  surfaces,
+  surfaces: ["inspector"],
   render: () => [
     { id: "root", parent: null, kind: "stack", direction: "row" },
     { id: "text", parent: "root", kind: "text", text: "開発用の Plugin" },
@@ -47,13 +56,11 @@ function release(
 }
 
 const VERIFIED = "com.example.verified";
-const TEMPLATES = marker(["manage-settings"], ["settings-page", "plugin-page"]);
-const AUDIO_EXPORT = marker(["read-voices"], ["export-target"]);
 const builtIn = [
   release("viiiv.plain-speaker", "built-in", "0.1.0", "プレーン話者", speaker),
   release("viiiv.timeline", "built-in", "0.1.0", "タイムライン", timeline),
-  release("viiiv.templates", "built-in", "0.1.0", "テンプレート", TEMPLATES),
-  release("viiiv.audio-export", "built-in", "0.1.0", "音声の書き出し", AUDIO_EXPORT),
+  release("viiiv.templates", "built-in", "0.1.0", "テンプレート", templates),
+  release("viiiv.audio-export", "built-in", "0.1.0", "音声の書き出し", audioExport),
   release("viiiv.subtitle", "built-in", "0.1.0", "字幕", subtitle),
 ];
 const official = release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox);
@@ -62,6 +69,13 @@ const verified = [
   release(VERIFIED, "verified", "0.1.0", "確認済みの例", marker([reads("pitch")])),
   release(VERIFIED, "verified", "0.2.0", "確認済みの例", marker([reads("pitch"), reads("speed")])),
 ];
+const everywhereElse = release(
+  "com.example.everywhere",
+  "verified",
+  "0.1.0",
+  "全領域の例",
+  everywhere,
+);
 const thirdParty = release("com.example.third", "third-party", "0.1.0", "第三者の例", marker([]));
 
 const hold = (made: Release, isSideloaded = false): Held => ({
@@ -107,7 +121,7 @@ export function isApproved(id: string) {
 
 function offered(): Release[] {
   const first = held.has(VERIFIED) ? verified[1]! : verified[0]!;
-  return [official, ...(catalog.state === "read" ? [first, thirdParty] : [])];
+  return [official, ...(catalog.state === "read" ? [first, everywhereElse, thirdParty] : [])];
 }
 
 function view(plugin: Held): Plugin {
@@ -116,6 +130,9 @@ function view(plugin: Held): Plugin {
   const update = offered().find(({ id, version }) => id === made.id && version > made.version);
   return {
     id: made.id,
+    name: made.name,
+    description: made.description,
+    surfaces: made.behavior.surfaces,
     version: made.version,
     tier: made.tier,
     isSideloaded,
