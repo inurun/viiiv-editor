@@ -9,6 +9,7 @@ use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
 use crate::folder::is_portable_name;
 use crate::http::{Endpoint, Origin, Route};
+use crate::surface::Surface;
 use crate::text::is_shown;
 
 const OFFICIAL_PREFIX: &str = "viiiv.";
@@ -272,6 +273,8 @@ impl Argument {
 #[serde(rename_all = "kebab-case")]
 pub enum Capability {
     ReadExt(Namespace),
+    ManageSettings,
+    ReadVoices,
     RunCommand(Command),
     ConnectHttp(Endpoint),
 }
@@ -280,14 +283,18 @@ impl Capability {
     pub(crate) fn command(&self) -> Option<&Command> {
         match self {
             Self::RunCommand(command) => Some(command),
-            Self::ReadExt(_) | Self::ConnectHttp(_) => None,
+            Self::ReadExt(_) | Self::ManageSettings | Self::ReadVoices | Self::ConnectHttp(_) => {
+                None
+            }
         }
     }
 
     pub(crate) fn endpoint(&self) -> Option<&Endpoint> {
         match self {
             Self::ConnectHttp(endpoint) => Some(endpoint),
-            Self::ReadExt(_) | Self::RunCommand(_) => None,
+            Self::ReadExt(_) | Self::ManageSettings | Self::ReadVoices | Self::RunCommand(_) => {
+                None
+            }
         }
     }
 }
@@ -296,6 +303,8 @@ impl fmt::Display for Capability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ReadExt(ns) => write!(f, "read-ext {}", ns.as_str()),
+            Self::ManageSettings => f.write_str("manage-settings"),
+            Self::ReadVoices => f.write_str("read-voices"),
             Self::RunCommand(Command {
                 name,
                 program,
@@ -322,6 +331,7 @@ pub struct Manifest {
     pub version: Version,
     pub tier: Tier,
     pub namespace: Namespace,
+    pub surfaces: BTreeSet<Surface>,
     pub capabilities: BTreeSet<Capability>,
 }
 
@@ -339,6 +349,7 @@ struct Unchecked {
     version: Version,
     tier: Tier,
     namespace: Namespace,
+    surfaces: BTreeSet<Surface>,
     capabilities: BTreeSet<Capability>,
 }
 
@@ -351,6 +362,7 @@ impl TryFrom<Unchecked> for Manifest {
             version,
             tier,
             namespace,
+            surfaces,
             capabilities,
         } = manifest;
         tier.check(&id)?;
@@ -386,6 +398,7 @@ impl TryFrom<Unchecked> for Manifest {
             version,
             tier,
             namespace,
+            surfaces,
             capabilities,
         })
     }
@@ -408,6 +421,7 @@ impl TryFrom<api::Manifest> for Manifest {
                 api::Tier::ThirdParty => Tier::ThirdParty,
             },
             namespace: namespace(manifest.namespace)?,
+            surfaces: manifest.surfaces.into_iter().map(Surface::from).collect(),
             capabilities: capabilities.collect::<Result<_>>()?,
         })
     }
@@ -419,6 +433,8 @@ impl TryFrom<api::Capability> for Capability {
     fn try_from(capability: api::Capability) -> Result<Self> {
         Ok(match capability {
             api::Capability::ReadExt(ns) => Self::ReadExt(namespace(ns)?),
+            api::Capability::ManageSettings => Self::ManageSettings,
+            api::Capability::ReadVoices => Self::ReadVoices,
             api::Capability::RunCommand(command) => Self::RunCommand(Command {
                 name: command.name,
                 program: command.program,
@@ -494,6 +510,7 @@ mod tests {
             version: "1.0.0".into(),
             tier: api::Tier::ThirdParty,
             namespace: "test".into(),
+            surfaces: vec![api::Surface::Inspector],
             capabilities: vec![api::Capability::RunCommand(api::Command {
                 name: "run".into(),
                 program: program.into(),

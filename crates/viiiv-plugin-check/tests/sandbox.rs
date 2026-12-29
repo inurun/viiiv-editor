@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::*;
-use viiiv_core::{ExtValue, RowId};
+use viiiv_core::{Edit, ExtValue, FieldEdit, RowId};
 use viiiv_plugin_host::{Error, Event, Failure, Grant, Registry, Reply, SlotValue, Tier, UiKind};
 
 fn run_event() -> Event {
     Event::Action {
-        row: FIRST,
+        view: FIRST.into(),
         action: "run".into(),
     }
 }
@@ -226,21 +226,24 @@ fn requested_rows_arrive_in_script_order() {
     let f = Fixture::new();
     let plugin = f.load_hostile("none");
     let event = Event::SlotChanged {
-        row: RowId(2),
+        view: RowId(2).into(),
         slot: "slider".into(),
         value: SlotValue::Unset,
     };
     let answer = plugin.update(&f.script, event).unwrap();
     let reads = answer.recv().unwrap().unwrap().reads;
     let answer = plugin.update(&f.script, Event::Rows(reads[0])).unwrap();
-    let writes = answer.recv().unwrap().unwrap().writes;
-    assert_eq!(writes[0].value.as_ref().unwrap().as_json(), "[1,2,3]");
+    let edits = answer.recv().unwrap().unwrap().edits;
+    let [Edit::Field(FieldEdit::SetExt { value, .. })] = &edits[..] else {
+        panic!("{edits:?}");
+    };
+    assert_eq!(value.as_json(), "[1,2,3]");
 }
 
 #[test]
 fn an_unused_plugin_costs_only_its_manifest() {
     let f = Fixture::new();
-    let wasm = f.plain_speaker();
+    let wasm = f.shipped("plain_speaker");
     f.runtime.inspect(&wasm, Tier::BuiltIn).unwrap();
     let code = cached_code(&f);
     fs::remove_file(&code).unwrap();
@@ -257,7 +260,7 @@ fn an_unused_plugin_costs_only_its_manifest() {
 #[test]
 fn damaged_code_is_compiled_again() {
     let f = Fixture::new();
-    let wasm = f.plain_speaker();
+    let wasm = f.shipped("plain_speaker");
     let installed = f.runtime.inspect(&wasm, Tier::BuiltIn).unwrap();
     let code = cached_code(&f);
     let intact = fs::read(&code).unwrap();
@@ -300,7 +303,7 @@ fn a_cache_that_cannot_be_written_does_not_stop_plugins() {
     let cache = f.dir.path().join("cache");
     fs::remove_dir_all(&cache).unwrap();
     fs::write(&cache, "").unwrap();
-    let plugin = f.load(&f.plain_speaker(), Tier::BuiltIn);
+    let plugin = f.load(&f.shipped("plain_speaker"), Tier::BuiltIn);
     let tree = plugin.render(&f.script, FIRST).unwrap().recv().unwrap();
     assert!(tree.is_ok());
 }

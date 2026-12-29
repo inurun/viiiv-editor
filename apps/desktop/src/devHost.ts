@@ -1,4 +1,4 @@
-import type { Kind, Person, Row } from "@viiiv/client";
+import type { Kind, Person, Row, SurfaceView } from "@viiiv/client";
 
 import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
@@ -20,7 +20,15 @@ const SAMPLE: [Kind, string][] = [
 
 type Step = () => Step;
 
-type Script = { ver: number; rows: DevRow[]; nextId: number; undo: Step[]; redo: Step[] };
+type Script = {
+  ver: number;
+  // The row 0, which holds what plugins keep for the Script.
+  settings: DevRow;
+  rows: DevRow[];
+  nextId: number;
+  undo: Step[];
+  redo: Step[];
+};
 
 type Args = {
   script: string;
@@ -32,7 +40,7 @@ type Args = {
   kind: Kind;
   text: string;
   query: string;
-  row: number;
+  view: SurfaceView;
 };
 
 const scripts = new Map<string, Script>();
@@ -54,7 +62,8 @@ function create(name: string, isSample: boolean): Script {
       ? SAMPLE
       : [];
   const rows = seeds.map(([kind, text], at) => newRow(at + 1, kind, text));
-  return { ver: 0, rows, nextId: rows.length + 1, undo: [], redo: [] };
+  const settings = newRow(0, "line", "");
+  return { ver: 0, settings, rows, nextId: rows.length + 1, undo: [], redo: [] };
 }
 
 function position({ rows }: Script, id: number) {
@@ -84,6 +93,17 @@ const replace =
     script.rows[at] = next;
     return replace(script, at, previous);
   };
+
+const replaceSettings =
+  (script: Script, next: DevRow): Step =>
+  () => {
+    const previous = script.settings;
+    script.settings = next;
+    return replaceSettings(script, previous);
+  };
+
+const subject = ({ settings, rows }: Script, { surface, row }: SurfaceView) =>
+  surface === "inspector" ? rows.find(({ id }) => id === row) : settings;
 
 function edit(script: Script, step: Step) {
   script.ver++;
@@ -122,22 +142,33 @@ function run(command: string, args: Args): unknown {
     case "window": {
       const start = Math.min(args.start, rows.length);
       const end = start + Math.min(args.count, MAX_WINDOW);
-      const window = rows.slice(start, end).map(({ id, kind, text }): Row => ({ id, kind, text }));
+      const window = rows.slice(start, end).map(({ id, kind, text, time }): Row => ({
+        id,
+        kind,
+        text,
+        ...(time && { time }),
+      }));
       return { ver: script.ver, start, total: rows.length, rows: window };
     }
     case "panel": {
-      const row = rows.find(({ id }) => id === args.row);
-      return row ? panel(row, script.ver) : null;
+      const { view } = args;
+      const isGone = view.row !== null && !rows.some(({ id }) => id === view.row);
+      const row = subject(script, view);
+      return row && !isGone ? panel(view, row, rows, script.ver) : null;
     }
     case "plugin_action":
     case "plugin_slot": {
-      const get = () => rows.find(({ id }) => id === args.row);
+      const get = () => subject(script, args.view);
       return send(command, args as never, {
         get,
+        rows: () => rows,
         set(plugin, value) {
-          const { ext } = script.rows[position(script, args.row)]!;
-          patch(script, args.row, { ext: { ...ext, [plugin]: value } });
+          const row = get()!;
+          const ext = { ...row.ext, [plugin]: value };
+          if (row.id === 0) edit(script, replaceSettings(script, { ...row, ext }));
+          else patch(script, row.id, { ext });
         },
+        setTime: (row, time) => patch(script, row, { time }),
       });
     }
     case "search":

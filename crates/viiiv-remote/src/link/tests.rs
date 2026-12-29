@@ -256,8 +256,12 @@ impl Host {
     }
 }
 
+fn inspector(row: impl Into<Option<u64>>) -> Value {
+    json!({ "surface": "inspector", "row": row.into() })
+}
+
 fn show(at: &ScriptKey, row: Option<u64>) -> Value {
-    json!({ "type": "show", "at": at, "start": 0, "count": 100, "row": row })
+    json!({ "type": "show", "at": at, "start": 0, "count": 100, "view": inspector(row) })
 }
 
 fn request(rows: &Value, seq: u64, action: &Value) -> Value {
@@ -281,9 +285,24 @@ fn manage(id: u32, action: &Value) -> Value {
     json!({ "type": "manage", "id": id, "action": action })
 }
 
+/// The plugin that the Host brings but does not install.
+fn find_offer(store: &Value) -> Value {
+    let mut offers = store["offers"].as_array().unwrap().iter();
+    offers
+        .find(|offer| offer["tier"] == "official")
+        .unwrap()
+        .clone()
+}
+
+fn find_plugin<'a>(store: &'a Value, id: &Value) -> &'a Value {
+    let mut plugins = store["plugins"].as_array().unwrap().iter();
+    plugins.find(|plugin| plugin["id"] == *id).unwrap()
+}
+
 fn assign(rows: &Value, seq: u64, row: u64) -> Value {
     let plugin = "viiiv.plain-speaker";
-    let action = json!({ "type": "act", "plugin": plugin, "row": row, "action": "assign:x" });
+    let action =
+        json!({ "type": "act", "plugin": plugin, "view": inspector(row), "action": "assign:x" });
     request(rows, seq, &action)
 }
 
@@ -534,15 +553,14 @@ fn a_device_installs_and_approves_a_plugin_and_sees_only_changes() {
     let store = host.hear_a(&phone, "store")["store"].clone();
     assert_eq!(store["state"], Value::Null);
     assert_eq!(store["app"]["state"], "unconfigured");
-    let offer = &store["offers"][0];
+    let offer = find_offer(&store);
     let plugin = offer["id"].clone();
     assert_eq!(plugin, "viiiv.voicevox");
 
     let install = json!({ "type": "install", "plugin": plugin, "sha256": offer["sha256"] });
     host.tell(&phone, &manage(1, &install));
     let store = host.hear_a(&phone, "store")["store"].clone();
-    let installed = &store["plugins"][1];
-    assert_eq!(installed["id"], plugin);
+    let installed = find_plugin(&store, &plugin);
     assert_eq!(installed["approved"], json!([]));
     let managed = json!({ "type": "managed", "id": 1, "error": null });
     assert_eq!(host.hear_a(&phone, "managed"), managed);
@@ -551,8 +569,9 @@ fn a_device_installs_and_approves_a_plugin_and_sees_only_changes() {
     let approve = json!({ "type": "approve", "plugin": plugin, "shown": pending });
     host.tell(&phone, &manage(2, &approve));
     let store = host.hear_a(&phone, "store")["store"].clone();
-    assert_eq!(store["plugins"][1]["approved"], *pending);
-    assert_eq!(store["plugins"][1]["pending"], json!([]));
+    let approved = find_plugin(&store, &plugin);
+    assert_eq!(approved["approved"], *pending);
+    assert_eq!(approved["pending"], json!([]));
     host.hear_a(&phone, "managed");
 
     // Asking for the same again changes nothing, so only the answer comes.
@@ -581,7 +600,8 @@ fn a_device_that_is_not_paired_manages_nothing() {
     host.tell(&phone, &manage(1, &enable));
     assert!(host.connect(&device, None).is_none());
     let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
-    assert_eq!(store["plugins"][0]["isEnabled"], true);
+    let plugin = find_plugin(&store, &json!("viiiv.plain-speaker"));
+    assert_eq!(plugin["isEnabled"], true);
 }
 
 /// Refuses every connection with `status` and tells what it was asked.
@@ -963,7 +983,7 @@ fn a_device_reaches_only_the_projects_or_scripts_that_are_shared_with_it() {
     assert!(host.create_script(&phone, &json!("default"), "new")["error"].is_string());
     host.tell(
         &phone,
-        &json!({ "type": "show", "at": created["at"], "start": 0, "count": 9, "row": null }),
+        &json!({ "type": "show", "at": created["at"], "start": 0, "count": 9, "view": inspector(None) }),
     );
     assert_eq!(host.hear_a(&phone, "rows")["total"], 0);
 
@@ -995,11 +1015,11 @@ fn a_path_instead_of_an_id_ends_the_connection() {
             json!({ "type": "createScript", "id": 1, "project": bad, "script": "new" }),
             json!({
                 "type": "show", "at": { "projectId": "default", "scriptId": bad },
-                "start": 0, "count": 1, "row": null,
+                "start": 0, "count": 1, "view": inspector(None),
             }),
             json!({
                 "type": "show", "at": { "projectId": bad, "scriptId": "default" },
-                "start": 0, "count": 1, "row": null,
+                "start": 0, "count": 1, "view": inspector(None),
             }),
             set_text(
                 &json!({ "at": { "projectId": "default", "scriptId": bad }, "ver": 1 }),
@@ -1142,12 +1162,13 @@ fn a_job_of_a_device_commits_nothing_after_the_grant_is_gone() {
     let mut host = Host::start(1);
     let Shelves { other, .. } = Shelves::fill(&host);
     let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
-    let offer = &store["offers"][0];
+    let offer = find_offer(&store);
     let plugin: PluginId = serde_json::from_value(offer["id"].clone()).unwrap();
     let sha256 = serde_json::from_value(offer["sha256"].clone()).unwrap();
     host.desk.install_plugin(&plugin, sha256, || true).unwrap();
     let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
-    let shown = serde_json::from_value(store["plugins"][1]["pending"].clone()).unwrap();
+    let pending = find_plugin(&store, &offer["id"])["pending"].clone();
+    let shown = serde_json::from_value(pending).unwrap();
     host.desk
         .decide(&plugin, |settings, manifest| {
             settings.approve(manifest, &shown)?;
@@ -1159,7 +1180,7 @@ fn a_job_of_a_device_commits_nothing_after_the_grant_is_gone() {
     let phone = host.pair(&guest(Scope::AllProjects));
     let rows = host.show(&phone, Some(1));
     let style = json!({
-        "type": "setSlot", "plugin": plugin, "row": 1, "slot": "style", "value": "3",
+        "type": "setSlot", "plugin": plugin, "view": inspector(1), "slot": "style", "value": "3",
     });
     host.tell(&phone, &request(&rows, 1, &style));
     requests.recv_timeout(WAIT).unwrap();

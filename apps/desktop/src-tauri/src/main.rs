@@ -18,7 +18,7 @@ use viiiv_host::{
     Account, AccountView, App, Desk, Match, Panel, Permit, Person, ProjectId, ProjectView,
     Reported, ScriptId, ScriptKey, Servers, Store, Window,
 };
-use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, WasmHash};
+use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, View, WasmHash};
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
 
 use crate::joined::{Joined, JoinedHost, JoinedName};
@@ -203,10 +203,10 @@ fn panel(
     windows: Here,
     desk: Managed,
     script: ScriptId,
-    row: RowId,
+    view: View,
 ) -> Reported<Option<Panel>> {
     let seat = windows.seat(window.label(), &desk, script)?;
-    seat.panel(row)
+    seat.panel(view)
 }
 
 #[tauri::command(async)]
@@ -220,14 +220,14 @@ fn plugin_action(
     desk: Managed,
     script: ScriptId,
     plugin: PluginId,
-    row: RowId,
+    view: View,
     action: String,
     base: Ver,
 ) -> Reported<()> {
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
-    let event = Event::Action { row, action };
-    seat.send(&author, base, &plugin, row, event, Permit::always())
+    let event = Event::Action { view, action };
+    seat.send(&author, base, &plugin, view, event, Permit::always())
 }
 
 #[tauri::command(async)]
@@ -241,15 +241,15 @@ fn plugin_slot(
     desk: Managed,
     script: ScriptId,
     plugin: PluginId,
-    row: RowId,
+    view: View,
     slot: String,
     value: SlotValue,
     base: Ver,
 ) -> Reported<()> {
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
-    let event = Event::SlotChanged { row, slot, value };
-    seat.send(&author, base, &plugin, row, event, Permit::always())
+    let event = Event::SlotChanged { view, slot, value };
+    seat.send(&author, base, &plugin, view, event, Permit::always())
 }
 
 #[tauri::command(async)]

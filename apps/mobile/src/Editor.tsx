@@ -84,19 +84,20 @@ function Selected({ workspace, isOnline, host }: Props) {
   const row = useRow(rows, selected);
   const key = textSlot(selected ?? 0);
   const slot = useSlot(slots, key);
-  if (!row) return null;
   return (
     <View style={styles.selected}>
       {/* A reused input could deliver an unconfirmed IME composition to the next row. */}
-      <TextInput
-        accessibilityLabel="台詞"
-        editable={isOnline}
-        key={selected}
-        onChangeText={(text) => slots.input(key, text)}
-        onEndEditing={() => slots.commit(key)}
-        style={styles.input}
-        value={(slot?.value as string | undefined) ?? row.text}
-      />
+      {row && (
+        <TextInput
+          accessibilityLabel="台詞"
+          editable={isOnline}
+          key={selected}
+          onChangeText={(text) => slots.input(key, text)}
+          onEndEditing={() => slots.commit(key)}
+          style={styles.input}
+          value={(slot?.value as string | undefined) ?? row.text}
+        />
+      )}
       <Rejection slotKey={key} slots={slots} />
       <PanelView host={host} isOnline={isOnline} workspace={workspace} />
     </View>

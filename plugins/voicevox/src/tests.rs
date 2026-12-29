@@ -1,5 +1,5 @@
 use serde_json::json;
-use viiiv_plugin::{Action, Ext};
+use viiiv_plugin::{Action, Ext, Time};
 
 use super::*;
 
@@ -15,7 +15,22 @@ fn row(text: &str, ext: Option<String>) -> Row {
         id: 1,
         kind: RowKind::Line,
         text: text.into(),
+        time: Time::UNSET,
         ext: ext.into_iter().collect(),
+    }
+}
+
+fn view(row: Row) -> View {
+    View {
+        surface: Surface::Inspector,
+        subject: Subject::Row(row),
+    }
+}
+
+fn context(data: Option<&str>) -> Context {
+    Context {
+        data: data.map(Into::into),
+        settings: Vec::new(),
     }
 }
 
@@ -36,7 +51,7 @@ fn answered(row: Row, output: &str) -> Result<Vec<Request>, String> {
         row: Some(row),
         output: Ok(output.into()),
     };
-    Voicevox::update(Event::JobFinished(result), None)
+    Voicevox::update(Event::JobFinished(result), context(None))
 }
 
 fn written(requests: Vec<Request>) -> String {
@@ -55,16 +70,19 @@ fn read_row() -> Row {
 
 fn press(row: Row, action: &str) -> Result<Vec<Request>, String> {
     let action = action.into();
-    Voicevox::update(Event::Action(Action { row, action }), None)
+    let view = view(row);
+    Voicevox::update(Event::Action(Action { view, action }), context(None))
 }
 
 fn change(row: Row, slot: &str, value: SlotValue) -> Result<Vec<Request>, String> {
     let slot = slot.into();
-    Voicevox::update(Event::SlotChanged(SlotChange { row, slot, value }), None)
+    let view = view(row);
+    let change = SlotChange { view, slot, value };
+    Voicevox::update(Event::SlotChanged(change), context(None))
 }
 
 fn kind(row: Row, data: Option<&str>, id: &str) -> Option<UiKind> {
-    let nodes = Voicevox::render(row, data.map(Into::into));
+    let nodes = Voicevox::render(view(row), context(data));
     nodes.into_iter().find(|node| node.id == id).map(|n| n.kind)
 }
 
@@ -80,7 +98,7 @@ fn a_broken_ext_or_an_empty_line_does_not_panic() {
     for ext in exts {
         for text in ["", "  ", TEXT] {
             let row = row(text, Some(ext.into()));
-            assert!(!Voicevox::render(row.clone(), Some("{".into())).is_empty());
+            assert!(!Voicevox::render(view(row.clone()), context(Some("{"))).is_empty());
             for action in [READ, SYNTHESIZE, RESET] {
                 let _ = press(row.clone(), action);
             }
@@ -162,4 +180,27 @@ fn an_edited_pitch_can_be_reset() {
         assert!(kind(reset, None, RESET).is_none());
     }
     assert!(change(edited, PITCH, SlotValue::Numbers(vec![4.0])).is_err());
+}
+
+#[test]
+fn the_voice_of_a_line_is_missing_until_it_is_read() {
+    let marked = |row| {
+        let view = View {
+            surface: Surface::LineRow,
+            subject: Subject::Row(row),
+        };
+        let nodes = Voicevox::render(view, context(None)).into_iter();
+        let mut kinds = nodes.map(|node| node.kind);
+        kinds.find_map(|kind| match kind {
+            UiKind::Audio(audio) => Some((audio.artifact, audio.action)),
+            _ => None,
+        })
+    };
+    assert!(marked(row(TEXT, None)).is_none());
+    assert!(marked(row(" ", Some(assigned(3)))).is_none());
+    let unread = marked(row(TEXT, Some(assigned(3)))).unwrap();
+    assert_eq!(unread, (UNREAD.to_owned(), READ.to_owned()));
+    let (artifact, action) = marked(read_row()).unwrap();
+    assert!(artifact.ends_with(".wav"));
+    assert_eq!(action, SYNTHESIZE);
 }

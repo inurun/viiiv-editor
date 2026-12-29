@@ -1,9 +1,13 @@
 import {
+  isSameView,
   scoped,
+  SURFACES,
+  surfacesFor,
   useSelected,
   useValue,
   type Plugin,
   type PluginPanel,
+  type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
 import { buildTree } from "@viiiv/ui-tree";
@@ -17,39 +21,59 @@ import { TreeView } from "./TreeView";
 export function PanelView({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
   const panel = useValue(workspace.panel);
   const selected = useSelected(workspace.selection);
-  const plugins = useValue(useHost().store)?.plugins ?? [];
-  if (!panel) return null;
-  const { row } = panel;
+  const surface = useValue(workspace.surface);
+  // A guest gets none.
+  const store = useValue(useHost().store);
+  const surfaces = surfacesFor(store !== null);
   return (
-    <div
-      aria-label="選択中の行"
-      className="panel"
-      inert={!isOnline || row.id !== selected}
-      role="group"
-    >
-      <p>
-        {row.id}: {row.text}
-      </p>
-      {panel.plugins.map((shown) => (
-        <OnePlugin
-          key={`${row.id}:${shown.plugin}`}
-          plugin={plugins.find(({ id }) => id === shown.plugin)}
-          row={row.id}
-          shown={shown}
-          workspace={workspace}
-        />
-      ))}
-    </div>
+    <>
+      <nav aria-label="パネルの表示" className="surfaces">
+        {surfaces.map((name) => (
+          <button
+            aria-pressed={name === surface}
+            key={name}
+            onClick={() => workspace.look(name)}
+            type="button"
+          >
+            {SURFACES[name]}
+          </button>
+        ))}
+      </nav>
+      {panel && surfaces.includes(panel.view.surface) && (
+        <div
+          aria-label={SURFACES[panel.view.surface]}
+          className="panel"
+          inert={!isOnline || !isSameView(panel.view, { surface, row: selected })}
+          role="group"
+        >
+          {panel.row && (
+            <p>
+              {panel.row.id}: {panel.row.text}
+            </p>
+          )}
+          {panel.plugins.length === 0 && <p>ここに表示する Plugin はありません</p>}
+          {panel.plugins.map((shown) => (
+            <OnePlugin
+              key={`${panel.view.surface}:${panel.row?.id}:${shown.plugin}`}
+              plugin={store?.plugins.find(({ id }) => id === shown.plugin)}
+              shown={shown}
+              view={panel.view}
+              workspace={workspace}
+            />
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
 function OnePlugin({
-  row,
+  view,
   shown,
   plugin,
   workspace,
 }: {
-  row: number;
+  view: SurfaceView;
   shown: PluginPanel;
   plugin: Plugin | undefined;
   workspace: Workspace;
@@ -58,7 +82,7 @@ function OnePlugin({
   const isManager = useValue(store) !== null;
   const { plugin: id, tree: nodes, error, isBusy, isStopped } = shown;
   const [playError, setPlayError] = useState("");
-  const tree = useMemo(() => nodes && buildTree(scoped(row, id, nodes)), [row, id, nodes]);
+  const tree = useMemo(() => nodes && buildTree(scoped(view, id, nodes)), [view, id, nodes]);
   const message = error ?? playError;
 
   return (
@@ -70,7 +94,7 @@ function OnePlugin({
       {plugin && <Approval plugin={plugin} />}
       {tree && (
         <TreeView
-          act={(action) => workspace.act(row, id, action)}
+          act={(action) => workspace.act(view, id, action)}
           play={(artifact) => {
             setPlayError("");
             play(() => workspace.artifact(id, artifact), artifact).catch((reason) =>

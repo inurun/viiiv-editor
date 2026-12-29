@@ -22,7 +22,8 @@ viiiv plugin check my-plugin.wasm
 
 ## 守ること
 
-- 状態は Ext に置く。取り直せる一覧などは Plugin Data（`write-data`）に置く。Host はいつでもインスタンスを作り直す
+- 表示する場所は `surfaces` に宣言する。宣言していない Surface では呼ばれない
+- 行の状態は行の Ext に、Script 全体の設定は Script の Ext（`row` が none の `write-ext`）に置く。取り直せる一覧などは Plugin Data（`write-data`）に置く。Host はいつでもインスタンスを作り直す
 - どんな `text` と Ext でも panic しない。自分の Ext も外部で書き換えられる
 - 外部プログラムに渡せるパスは、Plugin 専用のフォルダの中だけ。台本のファイルは指せない
 - 1 回の呼び出しは 50 ミリ秒、メモリは 64 MB、戻り値は 4 MB まで

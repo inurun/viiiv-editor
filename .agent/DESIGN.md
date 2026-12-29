@@ -36,6 +36,8 @@
 | 保存形式          | 正本は JSONL。台本と名前空間ごとの Ext をファイルで分け、重い Ext は Pack に置く                                    |
 | 保存と検索         | Commit は Journal への追記。JSONL へは後でまとめて書き戻す。検索はメモリ内で行う                                    |
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |
+| Surface       | Plugin が表示する場所。Plugin は Manifest で宣言し、Host は表示中の Surface を宣言した Plugin だけを動かす。ほかの Script の情報も見せる `settings-page` と `plugin-page` は、端末では Owner だけが使える |
+| 書き出し          | Plugin は行を少しずつ受け取り、本文・無音・音声の切り出しの並びを返す。ファイルは Host が Project の `exports/` に、できあがってから置く。途中で Script が変わったら最初からやり直す |
 | 自動処理の書き込み     | 直接書く方式と Accept を待つ方式を Plugin が選ぶ。人の値は上書きしない                                            |
 | Plugin の配布     | 区分は Built-in / Official / Verified / Third-party。Plugin ストアは GitHub Releases に置いた Catalog を読み、Wasm の SHA-256・ID・区分・版が Catalog と一致するときだけ入れる。Catalog は署名せず、HTTPS と GitHub を信頼する。取得できなくても、入っている Plugin はそのまま使える |
 | ストア外の Plugin  | URL かファイルから入れる。いつも Third-party として扱い、入れる前に警告する |
@@ -43,7 +45,7 @@
 | Plugin の無効化と削除 | 無効にしても承認は残す。削除すると承認・設定・Plugin Data を消す。どちらも Persisted には触れない。Built-in Plugin は無効にはできるが、削除はできない |
 | Plugin の実行    | Rust で書く Wasm（Component Model / WIT）。開発テンプレートと Conformance Test を提供する                  |
 | Plugin の隔離   | Plugin は何も import しない。行を受け取り、要求をデータで返し、Host が検査して実行する。失敗した Plugin だけを止める |
-| Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない）。Plugin が渡せるパスは Artifact などを置く Plugin 専用のフォルダの中だけで、Persisted は指せない。外部プログラムには起動に必要な環境変数だけを渡し、毎回新しい空のフォルダで始め、ファイルは絶対パスで渡す。シェルと、`env` のように別のプログラムを起動するものは宣言できず、インタープリタにはパスを渡せない（一覧にないものもあるので、承認の画面でも警告する）。承認する文字列には、見えない文字や並びを変える文字と、読み切れない量を許さない |
+| Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない）。Plugin が渡せるパスは Artifact などを置く Plugin 専用のフォルダの中だけで、Persisted は指せない。外部プログラムには起動に必要な環境変数だけを渡し、毎回新しい空のフォルダで始め、ファイルは絶対パスで渡す。シェルと、`env` のように別のプログラムを起動するものは宣言できず、インタープリタにはパスを渡せない（一覧にないものもあるので、承認の画面でも警告する）。承認する文字列には、見えない文字や並びを変える文字と、読み切れない量を許さない。すべての Plugin の Script の設定を扱うことと、ほかの Plugin の音声を読むことにも承認が要る |
 | HTTP 通信       | 接続先・メソッド・パスを Manifest で宣言し、Host が代理で送る。宣言できる接続先はこの PC の中だけで、ほかの PC へは人だけが変えられる。リダイレクトとプロキシには従わない。`https` は必要になったときに加える。Plugin の取得は Host 自身の通信で、ほかの PC への `https` だけを使う。開発用に Catalog をこの PC に置いたときだけ、この PC の `http` も使える |
 | Plugin の承認    | Capability の宣言 1 つごとに承認し、PC ごとに保存する。聞き直すのは、宣言が増えたか変わったときだけ。ID と配布元の区分が一致しない Plugin と、ストア外から入れた Plugin には引き継がない |
 | Plugin の識別    | ID と名前空間は、入っている Plugin の間で重ならない。`viiiv.` で始まる ID は公式の Plugin だけが使える |

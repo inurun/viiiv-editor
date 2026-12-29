@@ -8,9 +8,9 @@ use viiiv_plugin_host::Tier;
 fn shipped_plugins_conform() {
     let f = Fixture::new();
     for (wasm, tier) in [
-        (f.plain_speaker(), Tier::BuiltIn),
-        (f.voicevox(), Tier::Official),
-        (f.template(), Tier::ThirdParty),
+        (f.shipped("plain_speaker"), Tier::BuiltIn),
+        (f.shipped("voicevox"), Tier::Official),
+        (f.shipped("my_plugin"), Tier::ThirdParty),
         (f.hostile("none"), Tier::ThirdParty),
     ] {
         let report = check(&wasm, tier).unwrap();
@@ -45,6 +45,17 @@ fn every_flaw_is_reported() {
         ("many-writes", "too many writes"),
         ("many-reads", "too many rows"),
         ("all-rows", "too many rows"),
+        ("many-rows", "too many new rows"),
+        ("backwards", "cannot end"),
+        ("foreign-place", "did not come with"),
+        ("settings", "not declared"),
+        ("stray-part", "one part"),
+        ("no-part", "one part"),
+        ("two-parts", "one part"),
+        ("early-head", "head before"),
+        ("foreign-voice", "voice of row"),
+        ("export-row", "export of"),
+        ("export-escape", "export of"),
     ] {
         let report = check(&f.hostile(flaw), Tier::ThirdParty).unwrap();
         let violations: Vec<_> = report.violations.iter().map(ToString::to_string).collect();

@@ -50,11 +50,12 @@
 | **Plugin ストア**    | アプリ内で Plugin をインストールする UI                                                                                                |
 | **Catalog**          | Plugin ストアが読む、入れられる Plugin の一覧（`plugins.json`） |
 | **ストア外**           | Catalog を通さず、URL かファイルから Plugin を入れること。区分はいつも Third-party |
-| **Manifest**         | Plugin が自分の識別子・区分・名前空間・Capability を申告する宣言。Host が保存し、使っていない Plugin はこれだけを持つ |
+| **Manifest**         | Plugin が自分の識別子・区分・名前空間・Surface・Capability を申告する宣言。Host が保存し、使っていない Plugin はこれだけを持つ |
+| **Surface**          | Plugin が UI を表示する場所（`inspector`、`bottom-panel`、`export-target` など 13 種） |
 | **Capability**       | Host が Plugin に許可制で貸し出す外部アクセス手段                                                                                    |
 | **Plugin Data**      | Plugin・PC・接続先ごとに Host が持つ、取り直せるデータ（話者一覧など）。Project には含めない                                                          |
 | **Conformance Test** | Plugin が契約を満たすかを検証するテスト／チェッカー                                                                                      |
-| **Job**              | Plugin が頼み、Host が実行する非同期タスク（外部プログラムの実行、HTTP 通信）                                                                                                 |
+| **Job**              | Plugin が頼み、Host が実行する非同期タスク（外部プログラムの実行、HTTP 通信、書き出し）                                                                                                 |
 | **Host**             | PC で常駐するランタイム本体                                                                                                    |
 | **Client**           | Host に対等に接続する PC・モバイル・CLI の画面                                                                                      |
 | **Relay**            | Host と Client の間で暗号化通信を中継するサーバー                                                                                    |

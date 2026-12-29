@@ -18,7 +18,8 @@ test("a command is shown with every argument and stands out", () => {
     '外部プログラムを実行する：ffmpeg "-i x" <Project 内の Plugin 専用フォルダのファイル> <"wav" か "mp3">',
   );
   assert.equal(runsCommand([{ "read-ext": "pitch" }, command]), true);
-  assert.equal(runsCommand([{ "read-ext": "pitch" }]), false);
+  assert.equal(runsCommand([{ "read-ext": "pitch" }, "read-voices"]), false);
+  assert.equal(describe("read-voices", []), "ほかの Plugin が作った音声を読む");
 });
 
 test("a server that a person changed is shown with the declared one", () => {

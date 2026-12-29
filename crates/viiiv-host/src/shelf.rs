@@ -6,10 +6,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use tracing::{info, warn};
+use viiiv_core::Namespace;
 use viiiv_plugin_host::{
     Address, Capability, Catalog, Entry, Error, Folders, Installed, Limits, Manifest, Origin,
-    Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Source, Tier, Wasm,
-    WasmHash, download, read_wasm, stage,
+    Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Source, Surface,
+    Tier, Wasm, WasmHash, download, read_wasm, stage,
 };
 
 macro_rules! embedded {
@@ -402,12 +403,14 @@ impl Shelf {
         self.dir.join("data").join(id.as_str())
     }
 
-    pub(crate) fn enabled(&self) -> Vec<PluginId> {
+    /// The enabled plugins that show something at `surface`, with the namespaces that they write to.
+    pub(crate) fn enabled(&self, surface: Surface) -> Vec<(PluginId, Namespace)> {
         let state = self.state();
         let manifests = state.registry.iter().map(Installed::manifest);
         manifests
+            .filter(|manifest| manifest.surfaces.contains(&surface))
             .filter(|manifest| state.settings.is_enabled(manifest))
-            .map(|manifest| manifest.id.clone())
+            .map(|manifest| (manifest.id.clone(), manifest.namespace.clone()))
             .collect()
     }
 
@@ -464,7 +467,10 @@ impl State {
         let grant = self.settings.grant(manifest);
         let endpoints = manifest.capabilities.iter().filter_map(|c| match c {
             Capability::ConnectHttp(endpoint) => Some(endpoint),
-            Capability::ReadExt(_) | Capability::RunCommand(_) => None,
+            Capability::ReadExt(_)
+            | Capability::ManageSettings
+            | Capability::ReadVoices
+            | Capability::RunCommand(_) => None,
         });
         PluginView {
             id: manifest.id.clone(),

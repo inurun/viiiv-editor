@@ -5,7 +5,7 @@ use viiiv_core::{Body, Edit, FieldEdit, Kind, NewRow, RowId, Time, Ver};
 use viiiv_host::{
     AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Store,
 };
-use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, WasmHash};
+use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, View, WasmHash};
 
 /// The first message, which also proves that the device is not a copy of an earlier one.
 #[derive(Deserialize)]
@@ -25,7 +25,8 @@ pub(crate) enum FromDevice {
         at: ScriptKey,
         start: usize,
         count: usize,
-        row: Option<RowId>,
+        /// What the device wants the panel of. Its row is the selected one.
+        view: View,
     },
     Request(Request),
     Artifact {
@@ -146,12 +147,12 @@ pub(crate) enum Action {
     Redo,
     Act {
         plugin: PluginId,
-        row: RowId,
+        view: View,
         action: String,
     },
     SetSlot {
         plugin: PluginId,
-        row: RowId,
+        view: View,
         slot: String,
         value: SlotValue,
     },
@@ -160,7 +161,7 @@ pub(crate) enum Action {
 pub(crate) enum Work {
     Commit(Body),
     /// The plugin decides what to commit.
-    Plugin(PluginId, RowId, Event),
+    Plugin(PluginId, View, Event),
 }
 
 impl From<Action> for Work {
@@ -170,13 +171,13 @@ impl From<Action> for Work {
                 Body::Edit(vec![Edit::Field(FieldEdit::SetText { id, text })])
             }
             Action::Insert { after, kind, text } => {
-                let ext = Vec::new();
-                let rows = vec![NewRow {
+                let row = NewRow {
                     kind,
                     text,
                     time: Time::default(),
-                    ext,
-                }];
+                    ext: Vec::new(),
+                };
+                let rows = vec![row];
                 Body::Edit(vec![Edit::Insert { after, rows }])
             }
             Action::Delete { row: id } => Body::Edit(vec![Edit::Delete { id }]),
@@ -184,15 +185,15 @@ impl From<Action> for Work {
             Action::Redo => Body::Redo,
             Action::Act {
                 plugin,
-                row,
+                view,
                 action,
-            } => return Self::Plugin(plugin, row, Event::Action { row, action }),
+            } => return Self::Plugin(plugin, view, Event::Action { view, action }),
             Action::SetSlot {
                 plugin,
-                row,
+                view,
                 slot,
                 value,
-            } => return Self::Plugin(plugin, row, Event::SlotChanged { row, slot, value }),
+            } => return Self::Plugin(plugin, view, Event::SlotChanged { view, slot, value }),
         })
     }
 }
@@ -235,7 +236,7 @@ pub(crate) enum ToDevice<'a> {
     },
     Panel {
         at: &'a ScriptKey,
-        row: RowId,
+        view: View,
         panel: Option<Panel>,
     },
     /// Follows everything that the request changed.

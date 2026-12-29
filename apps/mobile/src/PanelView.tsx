@@ -1,15 +1,19 @@
 import {
   createValue,
+  isSameView,
   scoped,
+  SURFACES,
+  surfacesFor,
   useSelected,
   useValue,
   type PluginPanel,
   type Store,
+  type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
 import { buildTree } from "@viiiv/ui-tree";
 import { useMemo, useState } from "react";
-import { Button, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Button, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { play } from "./player";
 import { Approval, type StoreAccess } from "./StoreView";
@@ -28,33 +32,53 @@ export function PanelView({
 }) {
   const panel = useValue(workspace.panel);
   const selected = useSelected(workspace.selection);
-  if (!panel) return null;
-  const { row, plugins } = panel;
-  const isUsable = isOnline && row.id === selected;
+  const surface = useValue(workspace.surface);
+  // A guest gets none.
+  const isOwner = useValue(host?.store ?? NO_STORE) !== null;
+  const surfaces = surfacesFor(isOwner);
+  const isUsable = isOnline && panel && isSameView(panel.view, { surface, row: selected });
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" style={styles.panel}>
-      <View pointerEvents={isUsable ? "auto" : "none"} style={!isUsable && styles.old}>
-        {plugins.map((shown) => (
-          <OnePlugin
-            host={host}
-            key={`${row.id}:${shown.plugin}`}
-            row={row.id}
-            shown={shown}
-            workspace={workspace}
-          />
+    <>
+      <View style={styles.surfaces}>
+        {surfaces.map((name) => (
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: name === surface }}
+            key={name}
+            onPress={() => workspace.look(name)}
+            style={[styles.surface, name === surface && styles.chosen]}
+          >
+            <Text>{SURFACES[name]}</Text>
+          </Pressable>
         ))}
       </View>
-    </ScrollView>
+      {panel && surfaces.includes(panel.view.surface) && (
+        <ScrollView keyboardShouldPersistTaps="handled" style={styles.panel}>
+          <View pointerEvents={isUsable ? "auto" : "none"} style={!isUsable && styles.old}>
+            {panel.plugins.length === 0 && <Text>ここに表示する Plugin はありません</Text>}
+            {panel.plugins.map((shown) => (
+              <OnePlugin
+                host={host}
+                key={`${panel.view.surface}:${panel.row?.id}:${shown.plugin}`}
+                shown={shown}
+                view={panel.view}
+                workspace={workspace}
+              />
+            ))}
+          </View>
+        </ScrollView>
+      )}
+    </>
   );
 }
 
 function OnePlugin({
-  row,
+  view,
   shown,
   workspace,
   host,
 }: {
-  row: number;
+  view: SurfaceView;
   shown: PluginPanel;
   workspace: Workspace;
   host: StoreAccess | undefined;
@@ -63,7 +87,10 @@ function OnePlugin({
   const store = useValue(host?.store ?? NO_STORE);
   const installed = store?.plugins.find(({ id }) => id === plugin);
   const [playError, setPlayError] = useState("");
-  const tree = useMemo(() => nodes && buildTree(scoped(row, plugin, nodes)), [row, plugin, nodes]);
+  const tree = useMemo(
+    () => nodes && buildTree(scoped(view, plugin, nodes)),
+    [view, plugin, nodes],
+  );
   const message = error ?? playError;
 
   return (
@@ -82,7 +109,7 @@ function OnePlugin({
       )}
       {tree && (
         <TreeView
-          act={(action) => workspace.act(row, plugin, action)}
+          act={(action) => workspace.act(view, plugin, action)}
           play={(artifact) => {
             setPlayError("");
             play(() => workspace.artifact(plugin, artifact), artifact).catch((reason) =>
@@ -103,6 +130,9 @@ function OnePlugin({
 }
 
 const styles = StyleSheet.create({
+  surfaces: { flexDirection: "row", flexWrap: "wrap" },
+  surface: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12 },
+  chosen: { backgroundColor: "#dde8f4" },
   panel: { flexGrow: 0 },
   old: { opacity: 0.5 },
   plugin: { gap: 4, paddingBottom: 8 },

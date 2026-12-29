@@ -3,7 +3,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::*;
-use viiiv_core::{Body, ClientMessage, Connection, Edit, FieldEdit, Host, HostMessage, Request};
+use viiiv_core::{Body, ClientMessage, Connection, Host, HostMessage, Request};
 use viiiv_plugin_host::{Error, Event, Plugin, Tier, UiKind};
 
 fn shown(host: &Host, plugin: &Plugin) -> (String, Vec<String>) {
@@ -22,16 +22,16 @@ fn shown(host: &Host, plugin: &Plugin) -> (String, Vec<String>) {
 
 fn press(host: &mut Host, plugin: &Plugin, connection: &Connection, seq: u64, action: &str) {
     let event = Event::Action {
-        row: FIRST,
+        view: FIRST.into(),
         action: action.into(),
     };
     let answer = plugin.update(host.script(), event).unwrap();
-    let writes = answer.recv().unwrap().unwrap().writes.into_iter();
+    let edits = answer.recv().unwrap().unwrap().edits;
     let request = Request {
         seq,
         settled: seq - 1,
         base: host.script().ver(),
-        body: Body::Edit(writes.map(|w| Edit::Field(FieldEdit::from(w))).collect()),
+        body: Body::Edit(edits),
     };
     let received = host.receive(connection, ClientMessage::Request(request));
     let messages = received.unwrap().messages;
@@ -41,7 +41,7 @@ fn press(host: &mut Host, plugin: &Plugin, connection: &Connection, seq: u64, ac
 #[test]
 fn choosing_a_speaker_reaches_the_script() {
     let f = Fixture::new();
-    let plugin = f.load(&f.plain_speaker(), Tier::BuiltIn);
+    let plugin = f.load(&f.shipped("plain_speaker"), Tier::BuiltIn);
     let mut host = Host::new(f.script);
     let connection = host.connect(author(), BTreeSet::from([ns("speaker")]));
     let (name, actions) = shown(&host, &plugin);
@@ -64,9 +64,9 @@ fn choosing_a_speaker_reaches_the_script() {
 fn an_unknown_speaker_is_shown_and_kept() {
     let mut f = Fixture::new();
     f.set_ext("speaker", r#"{"speaker":"guest"}"#);
-    let plugin = f.load(&f.plain_speaker(), Tier::BuiltIn);
+    let plugin = f.load(&f.shipped("plain_speaker"), Tier::BuiltIn);
     let event = Event::Action {
-        row: FIRST,
+        view: FIRST.into(),
         action: "assign:missing".into(),
     };
     let answer = plugin.update(&f.script, event).unwrap();

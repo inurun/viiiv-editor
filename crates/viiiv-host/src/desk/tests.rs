@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use serde_json::{Value, json};
 use viiiv_core::{ClientId, Kind, RowId, Ver};
-use viiiv_plugin_host::{Capability, Event, Origin, SlotValue};
+use viiiv_plugin_host::{Capability, Event, Origin, SlotValue, View};
 
 use super::*;
 use crate::people::{Place, Role};
@@ -17,6 +17,7 @@ use crate::projects::default_script;
 use crate::session::Session;
 
 const WAIT: Duration = Duration::from_secs(20);
+const WAV_HEAD_BYTES: usize = 44;
 
 /// Answers like VOICEVOX Engine. The WAV holds the request, so different requests sound different.
 struct Engine {
@@ -90,7 +91,7 @@ fn answer(mut stream: &TcpStream, requests: &Mutex<Vec<String>>, gate: &Mutex<()
             let query = json!({ "accent_phrases": [{ "moras": moras }], "speedScale": 1.0 });
             ("200 OK", query.to_string().into_bytes())
         }
-        "/synthesis" => ("200 OK", [b"RIFF", &body[..]].concat()),
+        "/synthesis" => ("200 OK", wav(&body)),
         _ => ("422 Unprocessable Entity", b"no such style".to_vec()),
     };
     let head = format!(
@@ -99,6 +100,25 @@ fn answer(mut stream: &TcpStream, requests: &Mutex<Vec<String>>, gate: &Mutex<()
     );
     stream.write_all(head.as_bytes()).unwrap();
     stream.write_all(&body).unwrap();
+}
+
+/// At 1,000 samples a second, so each millisecond has two bytes.
+fn wav(sound: &[u8]) -> Vec<u8> {
+    let mut sound = sound.to_vec();
+    if sound.len() % 2 == 1 {
+        sound.push(b' ');
+    }
+    let length = sound.len() as u32;
+    let mut wav = Vec::from(b"RIFF");
+    wav.extend((length + 36).to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    wav.extend(1_000_u32.to_le_bytes());
+    wav.extend(2_000_u32.to_le_bytes());
+    wav.extend(b"\x02\0\x10\0data");
+    wav.extend(length.to_le_bytes());
+    assert_eq!(wav.len(), WAV_HEAD_BYTES);
+    wav.extend(sound);
+    wav
 }
 
 fn author() -> ClientId {
@@ -117,7 +137,7 @@ struct Client {
     seat: Seat,
     _place: Place,
     changes: Receiver<()>,
-    voicevox: PluginId,
+    plugin: PluginId,
 }
 
 impl Client {
@@ -129,7 +149,8 @@ impl Client {
     fn at(desk: &Arc<Desk>, key: &ScriptKey) -> Self {
         let (sender, changes): (Sender<()>, _) = mpsc::channel();
         let seat = desk.seat(key).unwrap();
-        let place = seat.join("test", 0, "test", Role::Owner, move |change| {
+        let who = desk.next_number().to_string();
+        let place = seat.join(&who, 0, "test", Role::Owner, move |change| {
             if matches!(change, Change::Content { by: None }) {
                 sender.send(()).unwrap_or_default();
             }
@@ -139,7 +160,7 @@ impl Client {
             seat,
             _place: place,
             changes,
-            voicevox: "viiiv.voicevox".to_owned().try_into().unwrap(),
+            plugin: "viiiv.voicevox".to_owned().try_into().unwrap(),
         }
     }
 
@@ -170,7 +191,7 @@ impl Client {
     fn find(&self, list: &str) -> Value {
         let store = serde_json::to_value(self.desk.store().unwrap()).unwrap();
         let mut views = store[list].as_array().unwrap().iter();
-        let view = views.find(|view| view["id"] == self.voicevox.as_str());
+        let view = views.find(|view| view["id"] == self.plugin.as_str());
         view.cloned().unwrap_or_default()
     }
 
@@ -178,13 +199,13 @@ impl Client {
         let sha256 = self.find("offers")["sha256"].clone();
         let sha256 = serde_json::from_value(sha256).unwrap();
         self.desk
-            .install_plugin(&self.voicevox, sha256, || true)
+            .install_plugin(&self.plugin, sha256, || true)
             .unwrap();
     }
 
     fn set_enabled(&self, is_enabled: bool) {
         self.desk
-            .decide(&self.voicevox, |settings, manifest| {
+            .decide(&self.plugin, |settings, manifest| {
                 settings.set_enabled(manifest, is_enabled)
             })
             .unwrap();
@@ -195,33 +216,32 @@ impl Client {
         let shown: BTreeSet<Capability> = shown;
         let approve =
             |settings: &mut Settings, manifest: &Manifest| settings.approve(manifest, &shown);
-        self.desk.decide(&self.voicevox, approve).unwrap();
+        self.desk.decide(&self.plugin, approve).unwrap();
     }
 
     fn set_origin(&self, origin: &str) -> Reported<()> {
-        self.desk.decide(&self.voicevox, |settings, manifest| {
+        self.desk.decide(&self.plugin, |settings, manifest| {
             let origin = Origin::try_from(origin.to_owned())?;
             settings.set_origin(manifest, "engine", Some(origin))
         })
     }
 
-    fn press(&self, row: RowId, action: &str) -> Reported<()> {
-        let action = action.to_owned();
-        self.send(row, Event::Action { row, action })
+    fn press(&self, view: impl Into<View>, action: &str) -> Reported<()> {
+        let (view, action) = (view.into(), action.to_owned());
+        self.send(view, Event::Action { view, action })
     }
 
-    fn set(&self, row: RowId, slot: &str, value: SlotValue) -> Reported<()> {
-        let slot = slot.to_owned();
-        let event = Event::SlotChanged { row, slot, value };
-        self.send(row, event)
+    fn set(&self, view: impl Into<View>, slot: &str, value: SlotValue) -> Reported<()> {
+        let (view, slot) = (view.into(), slot.to_owned());
+        self.send(view, Event::SlotChanged { view, slot, value })
     }
 
-    fn send(&self, row: RowId, event: Event) -> Reported<()> {
+    fn send(&self, view: View, event: Event) -> Reported<()> {
         self.seat.send(
             &author(),
             Ver::MAX,
-            &self.voicevox,
-            row,
+            &self.plugin,
+            view,
             event,
             Permit::always(),
         )
@@ -232,23 +252,24 @@ impl Client {
         self.set(row, "style", style).unwrap();
     }
 
-    fn panel(&self, row: RowId) -> Value {
-        let panel = serde_json::to_value(self.seat.panel(row).unwrap()).unwrap();
+    fn panel(&self, view: impl Into<View>) -> Value {
+        let panel = serde_json::to_value(self.seat.panel(view).unwrap()).unwrap();
         let mut plugins = panel["plugins"].as_array().unwrap().iter();
-        let found = plugins.find(|panel| panel["plugin"] == self.voicevox.as_str());
+        let found = plugins.find(|panel| panel["plugin"] == self.plugin.as_str());
         found.unwrap().clone()
     }
 
-    fn node(&self, row: RowId, kind: &str) -> Value {
-        let panel = self.panel(row);
+    fn node(&self, view: impl Into<View>, kind: &str) -> Value {
+        let panel = self.panel(view);
         let mut nodes = panel["tree"].as_array().unwrap().iter();
         let node = nodes.find(|node| node["kind"] == kind);
         node.cloned().unwrap_or_default()
     }
 
-    /// Waits until no job of the row runs.
-    fn settle(&self, row: RowId) {
-        while self.panel(row)["isBusy"] == true {
+    /// Waits until no job of the view runs.
+    fn settle(&self, view: impl Into<View>) {
+        let view = view.into();
+        while self.panel(view)["isBusy"] == true {
             self.changes.recv_timeout(WAIT).unwrap();
         }
     }
@@ -266,9 +287,7 @@ impl Client {
 
     fn sound(&self, row: RowId) -> Vec<u8> {
         let artifact = self.node(row, "audio")["artifact"].clone();
-        let sound = self
-            .seat
-            .artifact(&self.voicevox, artifact.as_str().unwrap());
+        let sound = self.seat.artifact(&self.plugin, artifact.as_str().unwrap());
         fs::read(sound.unwrap()).unwrap()
     }
 }
@@ -312,7 +331,7 @@ fn a_line_becomes_sound_and_everything_survives_a_restart() {
     client.settle(row);
     assert_eq!(client.node(row, "audio")["isReady"], true);
     let sound = client.sound(row);
-    let query: Value = serde_json::from_slice(sound.strip_prefix(b"RIFF").unwrap()).unwrap();
+    let query: Value = serde_json::from_slice(&sound[WAV_HEAD_BYTES..]).unwrap();
     let moras = &query["accent_phrases"][0]["moras"];
     assert_eq!([&moras[0]["pitch"], &moras[1]["pitch"]], [6.0, 0.0]);
 
@@ -392,7 +411,7 @@ fn nothing_is_sent_without_approval_or_to_an_invalid_origin() {
     assert_eq!(engine.count("/speakers"), 1);
 
     let revoke = |settings: &mut Settings, manifest: &Manifest| settings.revoke(manifest);
-    client.desk.decide(&client.voicevox, revoke).unwrap();
+    client.desk.decide(&client.plugin, revoke).unwrap();
     assert!(client.press(row, "speakers").is_err());
     assert_eq!(engine.count("/speakers"), 1);
 }
@@ -505,11 +524,14 @@ fn a_plugin_commits_and_starts_nothing_for_somebody_who_is_not_allowed_anymore()
     });
     let press = |action: &str| {
         let action = action.to_owned();
-        let event = Event::Action { row, action };
-        let (id, permit) = (&client.voicevox, permit.clone());
+        let event = Event::Action {
+            view: row.into(),
+            action,
+        };
+        let (id, permit) = (&client.plugin, permit.clone());
         client
             .seat
-            .send(&author(), Ver::MAX, id, row, event, permit)
+            .send(&author(), Ver::MAX, id, row.into(), event, permit)
     };
 
     let (asked, before) = (engine.count("/audio_query"), ver());
@@ -574,8 +596,18 @@ fn clients_of_one_script_share_it_and_other_scripts_stay_apart() {
 
     let plain: PluginId = "viiiv.plain-speaker".to_owned().try_into().unwrap();
     let action = "assign:ナレーター".to_owned();
-    let event = Event::Action { row, action };
-    let _ = second.send(&author(), Ver::MAX, &plain, row, event, Permit::always());
+    let event = Event::Action {
+        view: row.into(),
+        action,
+    };
+    let _ = second.send(
+        &author(),
+        Ver::MAX,
+        &plain,
+        row.into(),
+        event,
+        Permit::always(),
+    );
     let panels = [&first.seat, &second].map(|seat| {
         let panel = seat.panel(row).unwrap().unwrap();
         serde_json::to_value(panel).unwrap()

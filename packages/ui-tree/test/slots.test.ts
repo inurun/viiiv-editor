@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createSlots, slotValue, type SlotValue } from "../src/index.ts";
+import { createSlots, slotValue, toggled, type SlotValue } from "../src/index.ts";
 
 function harness() {
   const sent: { value: SlotValue; accept: () => void; reject: (reason: string) => void }[] = [];
@@ -103,4 +103,22 @@ test("a null slot shows the fallback", () => {
   assert.equal(slotValue(slots.get("k"), 2, 1), 2);
   slots.input("k", null);
   assert.equal(slotValue(slots.get("k"), 2, 1), 1);
+});
+
+test("a press on an option turns it on or off", () => {
+  const options = ["a", "b", "c"].map((value) => ({ value, label: value }));
+  const node = {
+    kind: "toggle-group",
+    id: "",
+    parent: null,
+    slot: "",
+    label: "",
+    options,
+  } as const;
+  const one = { ...node, options, values: [], isMultiple: false };
+  const many = { ...one, isMultiple: true };
+  assert.deepEqual(toggled(one, ["a"], "b"), ["b"]);
+  assert.deepEqual(toggled(many, ["c"], "b"), ["b", "c"]);
+  assert.deepEqual(toggled(many, ["b", "c"], "c"), ["b"]);
+  assert.equal(toggled(one, ["a"], "a"), null);
 });

@@ -3,12 +3,15 @@ import {
   barAt,
   paint,
   slotValue,
+  toggled,
   valueAt,
   type Slots,
   type UiNode,
   type UiTree,
 } from "@viiiv/ui-tree";
 import { useEffect, useRef, type PointerEvent } from "react";
+
+import { isComposing } from "./keys";
 
 type Props<Kind extends UiNode["kind"]> = {
   node: Extract<UiNode, { kind: Kind }>;
@@ -54,6 +57,12 @@ export function TreeView({
       return <Bars node={node} slots={slots} />;
     case "audio":
       return <AudioButton act={act} node={node} play={play} />;
+    case "switch":
+      return <Switch node={node} slots={slots} />;
+    case "toggle-group":
+      return <ToggleGroup node={node} slots={slots} />;
+    case "text-field":
+      return <TextField key={node.slot} node={node} slots={slots} />;
   }
 }
 
@@ -76,6 +85,79 @@ function Select({ node, slots }: Props<"select">) {
         ))}
       </select>
       <Rejection slots={slots} slotKey={node.slot} />
+    </label>
+  );
+}
+
+function Switch({ node, slots }: Props<"switch">) {
+  const slot = useSlot(slots, node.slot);
+  return (
+    <label>
+      <input
+        checked={slotValue<boolean>(slot, node.value)}
+        onChange={(event) => {
+          slots.input(node.slot, event.target.checked);
+          void slots.commit(node.slot);
+        }}
+        role="switch"
+        type="checkbox"
+      />
+      {node.label}
+      <Rejection slots={slots} slotKey={node.slot} />
+    </label>
+  );
+}
+
+function ToggleGroup({ node, slots }: Props<"toggle-group">) {
+  const slot = useSlot(slots, node.slot);
+  const values = slotValue<readonly string[]>(slot, node.values, []);
+  return (
+    <div aria-label={node.label} role="group">
+      {node.label}
+      {node.options.map(({ value, label }) => (
+        <button
+          aria-pressed={values.includes(value)}
+          key={value}
+          onClick={() => {
+            slots.input(node.slot, toggled(node, values, value));
+            void slots.commit(node.slot);
+          }}
+          type="button"
+        >
+          {label}
+        </button>
+      ))}
+      <Rejection slots={slots} slotKey={node.slot} />
+    </div>
+  );
+}
+
+function TextField({ node, slots }: Props<"text-field">) {
+  const { slot: key, label, placeholder } = node;
+  const slot = useSlot(slots, key);
+  // A field that goes away while it has the focus tells of no blur.
+  useEffect(() => () => void slots.commit(key), [slots, key]);
+  const field = {
+    onBlur: () => void slots.commit(key),
+    onChange: ({ target }: { target: { value: string } }) => slots.input(key, target.value),
+    placeholder,
+    value: slotValue<string>(slot, node.value),
+  };
+  return (
+    <label className="field">
+      {label}
+      {node.isMultiline ? (
+        <textarea {...field} rows={4} />
+      ) : (
+        <input
+          {...field}
+          onKeyDown={(event) => {
+            if (isComposing(event)) return;
+            if (event.key === "Enter") void slots.commit(key);
+          }}
+        />
+      )}
+      <Rejection slots={slots} slotKey={key} />
     </label>
   );
 }

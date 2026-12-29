@@ -11,7 +11,7 @@ use viiiv_host::{
     Account, Change, Desk, NO_SCRIPT, Permit, Place, ProjectId, Reported, RowView, ScriptId,
     ScriptKey, Seat, describe,
 };
-use viiiv_plugin_host::{Event, Origin, PluginId};
+use viiiv_plugin_host::{Event, Origin, PluginId, Scope, Surface, View};
 
 use crate::channel::{Channel, Content, Refused, fragments};
 use crate::grant::Grant;
@@ -135,7 +135,7 @@ enum Input {
         at: ScriptKey,
         start: usize,
         count: usize,
-        row: Option<RowId>,
+        view: View,
     },
     Request(Request),
     Create(u32, Create),
@@ -273,12 +273,12 @@ impl Guest {
                 at,
                 start,
                 count,
-                row,
+                view,
             } => Input::Show {
                 at,
                 start,
                 count,
-                row,
+                view,
             },
             FromDevice::CreateScript {
                 id,
@@ -329,11 +329,11 @@ struct Stage {
     showing: Mutex<Option<Showing>>,
 }
 
-/// The script that the device shows and the row that it has selected there.
+/// The script that the device shows and what it wants the panel of.
 #[derive(Clone)]
 struct Showing {
     seat: Seat,
-    row: Option<RowId>,
+    view: View,
     /// A device that comes back to a script has forgotten what it had of it.
     opening: u64,
 }
@@ -350,6 +350,12 @@ impl Stage {
 
     fn may_show(&self, at: &ScriptKey) -> bool {
         self.visit.standing.is(|grant| grant.allows(at))
+    }
+
+    /// The defaults of a script and the plugins of this PC show what belongs to other scripts too, such as templates.
+    fn may_use(&self, surface: Surface) -> bool {
+        let is_for_owners = matches!(surface, Surface::SettingsPage | Surface::PluginPage);
+        !is_for_owners || self.visit.standing.is(|grant| grant.may_manage())
     }
 
     /// Lasts as long as the script is shared with the device.
@@ -421,8 +427,8 @@ impl Rows {
                     at,
                     start,
                     count,
-                    row,
-                } => self.show(&at, (start, count), row),
+                    view,
+                } => self.show(&at, (start, count), view),
                 Input::Request(request) => self.handle(request),
                 Input::Create(id, what) => self.create(id, what),
                 Input::Task(task) => {
@@ -448,7 +454,7 @@ impl Rows {
         self.has_stale_panel.mark(CONTENT, &self.tasks, Task::Wake);
     }
 
-    fn show(&mut self, at: &ScriptKey, range: (usize, usize), row: Option<RowId>) {
+    fn show(&mut self, at: &ScriptKey, range: (usize, usize), view: View) {
         self.range = range;
         self.shows += 1;
         let place = self.place.take_if(|place| place.seat().key() == at);
@@ -460,17 +466,17 @@ impl Rows {
                 return;
             }
         };
-        place.select(row);
+        place.select(view.row);
         self.openings += u64::from(is_new);
         let showing = Showing {
             seat: place.seat().clone(),
-            row,
+            view,
             opening: self.openings,
         };
         let before = self.stage.showing().replace(showing);
         self.place = Some(place);
         self.update(true);
-        if is_new || before.is_none_or(|before| before.row != row) {
+        if is_new || before.is_none_or(|before| before.view != view) {
             self.render();
         }
         if is_new {
@@ -614,7 +620,7 @@ impl Rows {
         let seat = place.seat().clone();
         let at = seat.key();
         let (start, count) = self.range;
-        let selected = self.stage.showing().as_ref().and_then(|now| now.row);
+        let selected = self.stage.showing().as_ref().and_then(|now| now.view.row);
         let view = seat.with(|session| {
             let window = session.window(start, count);
             let selected = selected.and_then(|id| session.row(id));
@@ -687,9 +693,10 @@ impl Rows {
 
         let (body, plugin) = match action.into() {
             Work::Commit(body) => (body, None),
-            Work::Plugin(plugin, row, event) => {
-                let inputs = vec![(row, Field::Row)];
-                (Body::Effect { inputs }, Some((plugin, row, event)))
+            Work::Plugin(plugin, view, event) => {
+                let subject = view.subject().into_iter();
+                let inputs = subject.map(|row| (row, Field::Row)).collect();
+                (Body::Effect { inputs }, Some((plugin, view, event)))
             }
         };
         let refusal = match body {
@@ -721,7 +728,7 @@ impl Rows {
             handled.map(|handled| (handled, seat))
         });
         let result = match (handled, plugin) {
-            (Ok((Handled::RunEffect, seat)), Some((plugin, row, event))) => {
+            (Ok((Handled::RunEffect, seat)), Some((plugin, view, event))) => {
                 let finished = Finished::default();
                 standing.with_ledger(&client, |all| all.insert(seq, finished.clone()));
                 let task = Task::Event {
@@ -732,7 +739,7 @@ impl Rows {
                     author,
                     base,
                     plugin,
-                    row,
+                    view,
                     event,
                 };
                 let _ = self.tasks.send(task);
@@ -773,7 +780,7 @@ enum Task {
         author: ClientId,
         base: Ver,
         plugin: PluginId,
-        row: RowId,
+        view: View,
         event: Event,
     },
     /// The device missed the reply of an event.
@@ -825,15 +832,17 @@ impl Plugins {
                 author,
                 base,
                 plugin,
-                row,
+                view,
                 event,
             } => {
-                let sent = if self.stage.may_show(seat.key()) {
+                let sent = if !self.stage.may_use(view.surface) {
+                    Err(NOT_ALLOWED.to_owned())
+                } else if self.stage.may_show(seat.key()) {
                     seat.send(
                         &author,
                         base,
                         &plugin,
-                        row,
+                        view,
                         event,
                         self.stage.permit(seat.key()),
                     )
@@ -884,15 +893,19 @@ impl Plugins {
         let showing = self.stage.showing().clone();
         let Some(Showing {
             seat,
-            row: Some(row),
+            view,
             opening,
-        }) = showing
+        }) = showing.filter(|now| {
+            let is_missing = now.view.subject().is_none()
+                && matches!(now.view.surface.scope(), Scope::Line | Scope::Row);
+            !is_missing && self.stage.may_use(now.view.surface)
+        })
         else {
             self.shown = None;
             return;
         };
         let at = seat.key();
-        let Ok(panel) = seat.panel(row) else {
+        let Ok(panel) = seat.panel(view) else {
             return;
         };
         if !self.stage.may_show(at) {
@@ -905,7 +918,7 @@ impl Plugins {
             let artifacts = panel.artifacts();
             named.extend(artifacts.map(|(plugin, path)| (plugin.clone(), path.to_owned())));
         }
-        let message = ToDevice::Panel { at, row, panel };
+        let message = ToDevice::Panel { at, view, panel };
         let Ok(json) = serde_json::to_vec(&message) else {
             return;
         };

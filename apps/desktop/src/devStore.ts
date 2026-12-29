@@ -1,6 +1,6 @@
-import type { AppStatus, Capability, Offer, Plugin, Store } from "@viiiv/client";
+import type { AppStatus, Capability, Offer, Plugin, Store, Surface } from "@viiiv/client";
 
-import { speaker, voicevox, type DevPlugin } from "./devPlugins";
+import { speaker, subtitle, timeline, voicevox, type DevPlugin } from "./devPlugins";
 
 const ASK_MS = 300;
 const ENGINE = "http://127.0.0.1:50021";
@@ -15,8 +15,9 @@ type Held = {
   origin: string;
 };
 
-const marker = (capabilities: Capability[]): DevPlugin => ({
+const marker = (capabilities: Capability[], surfaces: Surface[] = ["inspector"]): DevPlugin => ({
   capabilities,
+  surfaces,
   render: () => [
     { id: "root", parent: null, kind: "stack", direction: "row" },
     { id: "text", parent: "root", kind: "text", text: "開発用の Plugin" },
@@ -46,10 +47,16 @@ function release(
 }
 
 const VERIFIED = "com.example.verified";
-const bundled = [
+const TEMPLATES = marker(["manage-settings"], ["settings-page", "plugin-page"]);
+const AUDIO_EXPORT = marker(["read-voices"], ["export-target"]);
+const builtIn = [
   release("viiiv.plain-speaker", "built-in", "0.1.0", "プレーン話者", speaker),
-  release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox),
+  release("viiiv.timeline", "built-in", "0.1.0", "タイムライン", timeline),
+  release("viiiv.templates", "built-in", "0.1.0", "テンプレート", TEMPLATES),
+  release("viiiv.audio-export", "built-in", "0.1.0", "音声の書き出し", AUDIO_EXPORT),
+  release("viiiv.subtitle", "built-in", "0.1.0", "字幕", subtitle),
 ];
+const official = release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox);
 // The newer release appears once the older one is installed.
 const verified = [
   release(VERIFIED, "verified", "0.1.0", "確認済みの例", marker([reads("pitch")])),
@@ -65,7 +72,7 @@ const hold = (made: Release, isSideloaded = false): Held => ({
   origin: ENGINE,
 });
 
-const held = new Map([[bundled[0]!.id, hold(bundled[0]!)]]);
+const held = new Map(builtIn.map((made) => [made.id, hold(made)]));
 let catalog: Store["catalog"] = { state: "unread" };
 let app: AppStatus = { version: "0.0.0", state: "unchecked" };
 let storeChanged = () => {};
@@ -83,7 +90,10 @@ function get(id: string) {
 }
 
 export const find = (id: string) => get(id).release;
-export const enabled = () => [...held].flatMap(([id, { isEnabled }]) => (isEnabled ? [id] : []));
+export const enabled = (surface: Surface) =>
+  [...held].flatMap(([id, { isEnabled, release: made }]) =>
+    isEnabled && made.behavior.surfaces.includes(surface) ? [id] : [],
+  );
 
 const isPending =
   ({ approved }: Held) =>
@@ -97,7 +107,7 @@ export function isApproved(id: string) {
 
 function offered(): Release[] {
   const first = held.has(VERIFIED) ? verified[1]! : verified[0]!;
-  return [...bundled.slice(1), ...(catalog.state === "read" ? [first, thirdParty] : [])];
+  return [official, ...(catalog.state === "read" ? [first, thirdParty] : [])];
 }
 
 function view(plugin: Held): Plugin {
@@ -113,7 +123,9 @@ function view(plugin: Held): Plugin {
     approved: capabilities.filter((capability) => !isPending(plugin)(capability)),
     pending: capabilities.filter(isPending(plugin)),
     endpoints: capabilities.flatMap((capability) =>
-      "connect-http" in capability ? [{ name: "engine", declared: ENGINE, origin }] : [],
+      typeof capability === "object" && "connect-http" in capability
+        ? [{ name: "engine", declared: ENGINE, origin }]
+        : [],
     ),
     update: update ? offerOf(update) : null,
     movedTo: null,

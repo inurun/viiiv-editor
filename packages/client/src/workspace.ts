@@ -1,6 +1,6 @@
 import type { Slots } from "@viiiv/ui-tree";
 
-import type { Kind, Panel, Row } from "./panel.ts";
+import type { Kind, Panel, Row, Surface, SurfaceView } from "./panel.ts";
 import type { People } from "./people.ts";
 import type { Rows } from "./rows.ts";
 import type { Selection } from "./selection.ts";
@@ -14,6 +14,8 @@ export type Workspace = {
   at: ScriptKey;
   rows: Rows<Row>;
   selection: Selection;
+  // Where the panel is, next to the selection.
+  surface: Value<Surface>;
   panel: Value<Panel | null>;
   people: People;
   slots: Slots;
@@ -25,7 +27,8 @@ export type Workspace = {
   range: () => { start: number; count: number };
   show: (start: number, count: number) => void;
   select: (id: number | null) => void;
-  act: (row: number, plugin: string, action: string) => void;
+  look: (surface: Surface) => void;
+  act: (view: SurfaceView, plugin: string, action: string) => void;
   insert: (after: number | null, kind: Kind) => void;
   remove: (row: number) => void;
   undo: () => void;

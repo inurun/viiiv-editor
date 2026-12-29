@@ -222,12 +222,16 @@ impl Host {
     fn write(&self, row: RowId) -> Result<(), String> {
         let slot = "slider".to_owned();
         let value = SlotValue::Number(0.5);
-        let event = Event::SlotChanged { row, slot, value };
+        let event = Event::SlotChanged {
+            view: row.into(),
+            slot,
+            value,
+        };
         self.seat.send(
             &author(),
             Ver::MAX,
             &id(PLUGIN),
-            row,
+            row.into(),
             event,
             Permit::always(),
         )
@@ -465,7 +469,9 @@ fn only_files_and_addresses_that_are_safe_to_ask_are_sideloaded() {
         let error = host.desk.sideload_plugin(from, || true).unwrap_err();
         assert!(error.contains("not an https URL or"), "{from}: {error}");
     }
-    assert_eq!(host.store()["plugins"].as_array().unwrap().len(), 1);
+    let plugins = host.store()["plugins"].clone();
+    let mut plugins = plugins.as_array().unwrap().iter();
+    assert!(plugins.all(|plugin| plugin["source"] == "built-in" || plugin["tier"] == "built-in"));
 }
 
 #[test]
@@ -598,10 +604,20 @@ fn the_log_names_what_happened_but_no_text_of_a_script() {
     host.insert(SECRET);
     host.write(row).unwrap();
     let action = "run".to_owned();
-    let event = Event::Action { row, action };
+    let event = Event::Action {
+        view: row.into(),
+        action,
+    };
     let plugin = id(PLUGIN);
     host.seat
-        .send(&author(), Ver::MAX, &plugin, row, event, Permit::always())
+        .send(
+            &author(),
+            Ver::MAX,
+            &plugin,
+            row.into(),
+            event,
+            Permit::always(),
+        )
         .unwrap();
     let is_busy = || {
         let panel = serde_json::to_string(&host.seat.panel(row).unwrap());

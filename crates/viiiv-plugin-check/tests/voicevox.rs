@@ -23,7 +23,10 @@ struct Desk {
 impl Desk {
     fn new() -> Self {
         let f = Fixture::new();
-        let installed = f.runtime.inspect(&f.voicevox(), Tier::Official).unwrap();
+        let installed = f
+            .runtime
+            .inspect(&f.shipped("voicevox"), Tier::Official)
+            .unwrap();
         let plugin = f.load_approved(&installed, &installed.manifest().capabilities);
         Self { f, plugin }
     }
@@ -31,9 +34,8 @@ impl Desk {
     fn send(&mut self, event: Event) -> Result<Reply> {
         let answer = self.plugin.update(&self.f.script, event)?;
         let reply = answer.recv().unwrap()?;
-        let edits = reply.writes.iter().cloned();
-        let edits: Vec<_> = edits.map(|w| Edit::Field(FieldEdit::from(w))).collect();
-        if !edits.is_empty() {
+        if !reply.edits.is_empty() {
+            let edits = reply.edits.clone();
             self.f.script.edit(&author(), edits).unwrap();
         }
         if let Some(data) = &reply.data {
@@ -44,13 +46,16 @@ impl Desk {
 
     fn press(&mut self, action: &str) -> Result<Reply> {
         let action = action.to_owned();
-        self.send(Event::Action { row: FIRST, action })
+        self.send(Event::Action {
+            view: FIRST.into(),
+            action,
+        })
     }
 
     fn set(&mut self, slot: &str, value: SlotValue) -> Result<Reply> {
         let slot = slot.to_owned();
         self.send(Event::SlotChanged {
-            row: FIRST,
+            view: FIRST.into(),
             slot,
             value,
         })
@@ -112,7 +117,7 @@ fn the_speaker_list_is_kept_outside_the_script() {
     assert_eq!(desk.select(), None);
     let reply = desk.press("speakers").unwrap();
     let reply = desk.finish(&reply, SPEAKERS).unwrap();
-    assert!(reply.writes.is_empty());
+    assert!(reply.edits.is_empty());
     let select = desk.select().unwrap();
     assert_eq!(select.value, None);
     let options: Vec<_> = select

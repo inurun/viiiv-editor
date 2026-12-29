@@ -1,4 +1,5 @@
 import {
+  describeTime,
   ROLES,
   textSlot,
   useIsSelected,
@@ -13,6 +14,8 @@ import {
 } from "@viiiv/client";
 import { rangeAround, visibleRange, type Slots } from "@viiiv/ui-tree";
 import { memo, useEffect, useRef, type RefObject } from "react";
+
+import { isComposing } from "./keys";
 
 export const ROW_HEIGHT = 32;
 const LOADED = { buffer: 50, margin: 10 };
@@ -102,13 +105,13 @@ const Line = memo(function Line({
         onChange={(event) => slots.input(key, event.target.value)}
         onFocus={() => select(id)}
         onKeyDown={(event) => {
-          // WebKit reports the Enter that ends an IME composition only as keyCode 229.
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (isComposing(event)) return;
           if (event.key === "Enter") void slots.commit(key);
         }}
         readOnly={!isOnline}
         value={(slot?.value as string | undefined) ?? row.text}
       />
+      {row.time && <span className="time">{describeTime(row.time)}</span>}
       {others?.map((person) => (
         <span className="person" key={person.id} title={ROLES[person.role]}>
           {person.name}

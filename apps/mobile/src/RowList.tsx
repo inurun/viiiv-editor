@@ -1,4 +1,5 @@
 import {
+  describeTime,
   textSlot,
   useIsSelected,
   useRow,
@@ -114,6 +115,7 @@ const Line = memo(function Line({
       >
         {id} {(slot?.value as string | undefined) ?? row?.text}
       </Text>
+      {row?.time && <Text style={styles.time}>{describeTime(row.time)}</Text>}
       {others?.map((person) => (
         <Text key={person.id} numberOfLines={1} style={styles.person}>
           {person.name}
@@ -133,6 +135,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   text: { flex: 1 },
+  time: { fontSize: 12, color: "#666", fontVariant: ["tabular-nums"] },
   person: { maxWidth: 120, paddingHorizontal: 6, fontSize: 12, backgroundColor: "#ffe0b0" },
   selected: { backgroundColor: "#dde8f4" },
   section: { fontWeight: "bold" },

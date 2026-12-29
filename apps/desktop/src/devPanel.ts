@@ -1,4 +1,4 @@
-import type { Panel } from "@viiiv/client";
+import type { Panel, SurfaceView, Time } from "@viiiv/client";
 import type { SlotValue } from "@viiiv/ui-tree";
 
 import { artifacts, type DevRow } from "./devPlugins";
@@ -9,13 +9,15 @@ const JOB_MS = 300;
 const busy = new Map<string, number>();
 let changed = () => {};
 
-export function panel({ ext, ...row }: DevRow, ver: number): Panel {
+export function panel(view: SurfaceView, row: DevRow, rows: readonly DevRow[], ver: number): Panel {
+  const { ext: _, ...shown } = row;
   return {
     ver,
-    row,
-    plugins: enabled().map((plugin) => ({
+    view,
+    row: row.id === 0 ? null : shown,
+    plugins: enabled(view.surface).map((plugin) => ({
       plugin,
-      tree: find(plugin).behavior.render({ ...row, ext }),
+      tree: find(plugin).behavior.render(row, rows),
       error: null,
       isStopped: false,
       isBusy: busy.has(`${plugin} ${row.id}`),
@@ -34,7 +36,9 @@ type Args = {
 
 type Store = {
   get: () => DevRow | undefined;
+  rows: () => readonly DevRow[];
   set: (plugin: string, value: unknown) => void;
+  setTime: (row: number, time: Time) => void;
 };
 
 // Changes the row through `store`, which may no longer have it when a job ends.
@@ -44,12 +48,15 @@ export function send(command: "plugin_action" | "plugin_slot", args: Args, store
   const row = store.get();
   if (!row) throw "the row does not exist";
   const reply =
-    command === "plugin_action" ? behavior.act(row, action) : behavior.setSlot(row, slot, value);
+    command === "plugin_action"
+      ? behavior.act(row, action, store.rows())
+      : behavior.setSlot(row, slot, value, store.rows());
   const { job } = reply;
   if (job && behavior.capabilities.length > 0 && !isApproved(plugin)) {
     throw "capability not approved";
   }
   if ("ext" in reply) store.set(plugin, reply.ext);
+  if (reply.time) store.setTime(reply.time.row, reply.time.time);
   if (!job) return;
 
   const started = store.get();

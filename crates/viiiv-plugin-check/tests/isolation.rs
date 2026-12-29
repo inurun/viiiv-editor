@@ -19,7 +19,9 @@ fn p99(mut times: Vec<Duration>) -> Duration {
 #[test]
 fn an_unresponsive_plugin_delays_neither_the_host_nor_the_others() {
     let f = Fixture::new();
-    let speaker = f.runtime.inspect(&f.plain_speaker(), Tier::BuiltIn);
+    let speaker = f
+        .runtime
+        .inspect(&f.shipped("plain_speaker"), Tier::BuiltIn);
     let speaker = speaker.unwrap();
     let hostile = ["loop", "trap"].map(|flaw| {
         let installed = f.runtime.inspect(&f.hostile(flaw), Tier::ThirdParty);

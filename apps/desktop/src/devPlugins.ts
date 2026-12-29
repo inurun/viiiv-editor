@@ -1,4 +1,4 @@
-import type { Capability, Row } from "@viiiv/client";
+import type { Capability, Row, Surface, Time } from "@viiiv/client";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
 const SAMPLE_RATE = 8_000;
@@ -10,18 +10,20 @@ const STYLES = [
   { value: "2", label: "開発用の声（高い）", base: 5.4 },
 ];
 
-// Each value belongs to one plugin, as ext does.
+// Each value belongs to one plugin, as ext does. The Script itself is the row 0.
 export type DevRow = Row & { ext: Partial<Record<string, unknown>> };
 
 type Voice = { style: string; text?: string; pitch?: number[] };
 
-type Reply = { ext?: unknown; job?: () => { ext?: unknown } };
+type Reply = { ext?: unknown; time?: { row: number; time: Time }; job?: () => { ext?: unknown } };
 
 export type DevPlugin = {
   capabilities: Capability[];
-  render: (row: DevRow) => UiNode[];
-  act: (row: DevRow, action: string) => Reply;
-  setSlot: (row: DevRow, slot: string, value: SlotValue) => Reply;
+  surfaces: Surface[];
+  // `rows` are those of the Script.
+  render: (row: DevRow, rows: readonly DevRow[]) => UiNode[];
+  act: (row: DevRow, action: string, rows: readonly DevRow[]) => Reply;
+  setSlot: (row: DevRow, slot: string, value: SlotValue, rows: readonly DevRow[]) => Reply;
 };
 
 export const artifacts = new Map<string, ArrayBuffer>();
@@ -43,6 +45,7 @@ const button = (action: string, parent: string, label: string): UiNode => ({
 
 export const speaker: DevPlugin = {
   capabilities: [],
+  surfaces: ["inspector"],
   render({ kind, ext }) {
     const root = stack("root", null, "row");
     if (kind === "section") return [root];
@@ -95,6 +98,7 @@ function synthesize(pitches: readonly number[]) {
 }
 
 export const voicevox: DevPlugin = {
+  surfaces: ["inspector"],
   capabilities: [
     {
       "connect-http": {
@@ -185,3 +189,99 @@ export const voicevox: DevPlugin = {
     return { ext: { style }, job: () => ({ ext: { style, text: row.text } }) };
   },
 };
+
+const field = (slot: string, parent: string, label: string, value: string): UiNode => ({
+  id: slot,
+  parent,
+  kind: "text-field",
+  slot,
+  label,
+  value,
+  placeholder: "秒",
+  isMultiline: false,
+});
+
+const seconds = (ms: number | undefined) => (ms === undefined ? "" : String(ms / 1_000));
+
+export const timeline: DevPlugin = {
+  capabilities: [],
+  surfaces: ["bottom-panel"],
+  render: (_, rows) => [
+    stack("root", null, "column"),
+    ...rows
+      .filter(({ kind }) => kind === "line")
+      .slice(0, 50)
+      .flatMap(({ id, text, time }) => [
+        stack(`row:${id}`, "root", "row"),
+        { id: `text:${id}`, parent: `row:${id}`, kind: "text", text } as const,
+        field(`startMs:${id}`, `row:${id}`, "始まり", seconds(time?.startMs)),
+        field(`endMs:${id}`, `row:${id}`, "終わり", seconds(time?.endMs)),
+      ]),
+  ],
+  act: () => ({}),
+  setSlot(_, slot, value, rows) {
+    const [end, id] = slot.split(":") as ["startMs" | "endMs", string];
+    const { [end]: _old, ...time } =
+      rows.find((row) => row.id === Number(id))?.time ?? ({} as Time);
+    const ms = Math.round(Number(value) * 1_000);
+    if (Number.isNaN(ms)) throw "時刻は秒で入力してください";
+    const next: Time = value ? { ...time, [end]: ms } : time;
+    if ((next.endMs ?? Infinity) < (next.startMs ?? 0)) throw "終わりが始まりより前になります";
+    return { time: { row: Number(id), time: next } };
+  },
+};
+
+type Subtitle = { format: string; skip: boolean; draft?: string };
+
+export const subtitle: DevPlugin = {
+  capabilities: [],
+  surfaces: ["export-target"],
+  render({ ext }) {
+    const { format, skip, draft } = subtitleOf(ext);
+    return [
+      stack("root", null, "column"),
+      {
+        id: "format",
+        parent: "root",
+        kind: "toggle-group",
+        slot: "format",
+        label: "形式",
+        values: [format],
+        options: ["SRT", "VTT"].map((label) => ({ value: label.toLowerCase(), label })),
+        isMultiple: false,
+      },
+      {
+        id: "skip",
+        parent: "root",
+        kind: "switch",
+        slot: "skip",
+        label: "時刻のない行を飛ばす",
+        value: skip,
+      },
+      button("export", "root", "書き出す"),
+      {
+        id: "paste",
+        parent: "root",
+        kind: "text-field",
+        slot: "paste",
+        label: "SRT / VTT の取り込み",
+        value: draft ?? "",
+        placeholder: "字幕ファイルの中身を貼り付ける",
+        isMultiline: true,
+      },
+    ];
+  },
+  act: () => {
+    throw "開発用の Host はファイルを書き出しません";
+  },
+  setSlot({ ext }, slot, value) {
+    const options = subtitleOf(ext);
+    if (slot === "format") {
+      return value === null ? {} : { ext: { ...options, format: (value as string[])[0] } };
+    }
+    return { ext: { ...options, [slot === "skip" ? "skip" : "draft"]: value } };
+  },
+};
+
+const subtitleOf = (ext: DevRow["ext"]) =>
+  (ext["viiiv.subtitle"] as Subtitle | undefined) ?? { format: "srt", skip: false };

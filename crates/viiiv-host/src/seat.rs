@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tracing::{info, warn};
-use viiiv_core::{ClientId, RowId, Ver};
+use viiiv_core::{ClientId, Kind, RowId, Ver};
 use viiiv_plugin_host::{
-    Answer, Capability, Error, Event, Failure, Job, Plugin, PluginId, Reply, RowRange, Seen,
-    UiKind, UiTree,
+    Answer, Capability, Error, Event, Export, ExportPart, ExportStep, Failure, Job, Piece, Plugin,
+    PluginId, Reply, RowRange, Seen, Surface, UiKind, UiTree, View, Voice,
 };
 
 use crate::desk::{Desk, Reported};
@@ -24,6 +24,8 @@ const MAX_RUNNING_JOBS: usize = 16;
 const MAX_CHAINED_JOBS: usize = 8;
 const MAX_ATTEMPTS: usize = 3;
 const MAX_FAILURE_CHARS: usize = 500;
+const MAX_STEP_ROWS: usize = 500;
+const MAX_STEP_BYTES: usize = 1 << 20;
 
 /// Everything that belongs to one loading of a script. It is dropped as a whole.
 struct Open {
@@ -154,7 +156,9 @@ struct Started {
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
     ver: Ver,
-    row: RowView,
+    view: View,
+    /// The row that the view is about.
+    row: Option<RowView>,
     plugins: Vec<PluginPanel>,
 }
 
@@ -245,42 +249,52 @@ impl Seat {
         Ok(changed)
     }
 
-    /// Nothing if the row does not exist.
-    pub fn panel(&self, row: RowId) -> Reported<Option<Panel>> {
-        let ids = self.0.desk.shelf()?.enabled().into_iter();
-        let targets: Vec<_> = ids.map(|id| (self.target(&id), id)).collect();
+    /// Nothing if the view is about a row that does not exist. Only plugins that show something there are loaded.
+    pub fn panel(&self, view: impl Into<View>) -> Reported<Option<Panel>> {
+        let view = view.into();
+        let plugins = self.0.desk.shelf()?.enabled(view.surface).into_iter();
+        let targets: Vec<_> = plugins.map(|(id, _)| (self.target(&id), id)).collect();
         let asked = self.with_open(|open| {
-            let view = open.session.row(row)?;
+            let is_gone = |row| open.session.row(row).is_none();
+            if view.row.is_some_and(is_gone) {
+                return None;
+            }
+            let subject = view.subject();
+            let row = subject.map(|row| open.session.row(row).ok_or(()));
+            let row = row.transpose().ok()?;
+            let is_taken = row.as_ref().is_none_or(|row| view.surface.takes(row.kind));
             let ask = |(target, id): (Reported<Target>, PluginId)| Asked {
-                tree: target.map(|target| target.plugin.render(open.session.script(), row)),
-                is_busy: open.is_busy(&id, row),
-                failure: open.failure(&id, row),
+                tree: target.map(|target| target.plugin.render(open.session.script(), view)),
+                is_busy: open.is_busy(&id, subject),
+                failure: open.failure(&id, subject),
                 plugin: id,
             };
-            let asked: Vec<_> = targets.into_iter().map(ask).collect();
-            Some((open.session.script().ver(), view, asked))
+            let targets = targets.into_iter().filter(|_| is_taken);
+            let asked: Vec<_> = targets.map(ask).collect();
+            Some((open.session.script().ver(), row, asked))
         })?;
         Ok(asked.map(|(ver, row, asked)| Panel {
             ver,
+            view,
             row,
             plugins: asked.into_iter().map(PluginPanel::from).collect(),
         }))
     }
 
-    /// Hands over what a person did in `row` and performs what the plugin asks for.
+    /// Hands over what a person did in `view` and performs what the plugin asks for.
     /// `base` is the version that `author` saw. Once `permit` ends, nothing more is committed or started.
     pub fn send(
         &self,
         author: &ClientId,
         base: Ver,
         id: &PluginId,
-        row: RowId,
+        view: View,
         event: Event,
         permit: Permit,
     ) -> Reported<()> {
         let target = self.target(id)?;
         if let Some(open) = self.0.script.lock().as_mut() {
-            open.failures.remove(&(id.clone(), Some(row)));
+            open.failures.remove(&(id.clone(), view.subject()));
             open.failures.remove(&(id.clone(), None));
         }
         let cause = Cause {
@@ -391,10 +405,9 @@ impl Seat {
         if let Some(data) = reply.data {
             plugin.write_data(data).map_err(|error| error.to_string())?;
         }
-        if !reply.writes.is_empty() {
-            let edits = reply.writes.into_iter().map(Into::into).collect();
+        if !reply.edits.is_empty() {
             let Cause { author, base, .. } = cause;
-            open.session.set_fields(author, edits, *base)?;
+            open.session.commit(author, reply.edits, *base)?;
         }
         let mut started = Vec::with_capacity(reply.jobs.len());
         for job in reply.jobs {
@@ -438,7 +451,10 @@ impl Seat {
                 seen,
             } = started;
             let start = Instant::now();
-            let output = job.run(JOB_LIMIT);
+            let output = match job.export() {
+                Some(export) => seat.export(&target, export, &cause.permit),
+                None => job.run(JOB_LIMIT),
+            };
             let is_latest = seat.is_latest(&target, ticket, &key);
             let (is_ok, ms) = (output.is_ok(), start.elapsed().as_millis());
             info!(job = ticket, is_ok, is_latest, ms, "job finished");
@@ -474,6 +490,122 @@ impl Seat {
             });
             seat.changed(None);
         });
+    }
+
+    /// Starts over if the script changes meanwhile. Returns the last state of the plugin.
+    fn export(&self, target: &Target, export: &Export, permit: &Permit) -> Reported<String> {
+        for _ in 0..MAX_ATTEMPTS {
+            if let Some((pieces, last)) = self.export_steps(target, export)? {
+                permit.run(|| ())?;
+                let written = export.write(&last.head, &pieces);
+                written.map_err(|error| error.to_string())?;
+                return Ok(last.state.unwrap_or_default());
+            }
+        }
+        Err("the script kept changing".to_owned())
+    }
+
+    /// Nothing if the script changed meanwhile.
+    fn export_steps(
+        &self,
+        target: &Target,
+        export: &Export,
+    ) -> Reported<Option<(Vec<Piece>, ExportPart)>> {
+        let (ver, steps) = self.with_target(target, |open| {
+            let script = open.session.script();
+            let mut steps: Vec<Vec<(RowId, Voice)>> = vec![Vec::new()];
+            let mut bytes = 0;
+            for row in script.rows().iter() {
+                bytes += row.text.len();
+                let is_full = |step: &Vec<_>| step.len() == MAX_STEP_ROWS || bytes > MAX_STEP_BYTES;
+                if steps
+                    .last()
+                    .is_some_and(|step| !step.is_empty() && is_full(step))
+                {
+                    steps.push(Vec::new());
+                    bytes = row.text.len();
+                }
+                if let Some(step) = steps.last_mut() {
+                    step.push((row.id, Voice::None));
+                }
+            }
+            (script.ver(), steps)
+        })?;
+        let voicers = self.voicers(target)?;
+        let mut pieces = Vec::new();
+        let mut last = ExportPart::default();
+        let count = steps.len();
+        for (index, mut rows) in steps.into_iter().enumerate() {
+            for voicer in &voicers {
+                if !self.ask_voices(voicer, ver, &mut rows)? {
+                    return Ok(None);
+                }
+            }
+            let step = Event::Export(ExportStep {
+                options: export.options().to_owned(),
+                state: last.state.take(),
+                rows,
+                is_last: index + 1 == count,
+            });
+            let answer = self.with_target(target, |open| {
+                let script = open.session.script();
+                (script.ver() == ver).then(|| target.plugin.update(script, step))
+            })?;
+            let Some(answer) = answer else {
+                return Ok(None);
+            };
+            last = wait(answer)?.part.unwrap_or_default();
+            pieces.append(&mut last.pieces);
+        }
+        Ok(Some((pieces, last)))
+    }
+
+    /// The plugins that may have given a voice to a line of this script.
+    fn voicers(&self, target: &Target) -> Reported<Vec<Target>> {
+        if !target.plugin.approved().contains(&Capability::ReadVoices) {
+            return Ok(Vec::new());
+        }
+        let used = self.with_target(target, |open| {
+            let used = open.session.script().namespaces();
+            used.cloned().collect::<HashSet<_>>()
+        })?;
+        let plugins = self.0.desk.shelf()?.enabled(Surface::LineRow).into_iter();
+        let used = plugins.filter(|(_, ns)| used.contains(ns));
+        used.map(|(id, _)| self.target(&id)).collect()
+    }
+
+    /// Fills in the voices that nobody has given yet. Returns false if the script is not at `ver` anymore.
+    fn ask_voices(&self, voicer: &Target, ver: Ver, rows: &mut [(RowId, Voice)]) -> Reported<bool> {
+        let asked = self.with_target(voicer, |open| {
+            let script = open.session.script();
+            if script.ver() != ver {
+                return Ok(None);
+            }
+            let ns = &voicer.plugin.manifest().namespace;
+            let mut lines = Vec::new();
+            for (at, (id, voice)) in rows.iter().enumerate() {
+                let kind = script.rows().get(*id).map(|row| row.kind);
+                if *voice == Voice::None
+                    && kind == Some(Kind::Line)
+                    && script
+                        .ext(*id, ns)
+                        .map_err(|error| describe(&error))?
+                        .is_some()
+                {
+                    lines.push((at, *id));
+                }
+            }
+            let ids: Vec<_> = lines.iter().map(|(_, id)| *id).collect();
+            Ok(Some((lines, voicer.plugin.voices(script, &ids))))
+        })?;
+        let asked: Reported<Option<_>> = asked;
+        let Some((lines, answer)) = asked? else {
+            return Ok(false);
+        };
+        for ((at, _), voice) in lines.into_iter().zip(wait(answer)?) {
+            rows[at].1 = voice;
+        }
+        Ok(true)
     }
 
     /// Whether the result still matters. A person may have started the job again or changed the plugin.
@@ -570,15 +702,21 @@ impl Seat {
 }
 
 impl Open {
-    fn is_busy(&self, plugin: &PluginId, row: RowId) -> bool {
+    fn is_busy(&self, plugin: &PluginId, row: Option<RowId>) -> bool {
         let mut keys = self.running.iter().map(|running| &running.key);
-        keys.any(|key| key.plugin == *plugin && key.row.is_none_or(|other| other == row))
+        keys.any(|key| key.plugin == *plugin && (key.row.is_none() || key.row == row))
     }
 
-    fn failure(&self, plugin: &PluginId, row: RowId) -> Option<String> {
+    fn failure(&self, plugin: &PluginId, row: Option<RowId>) -> Option<String> {
         let find = |row| self.failures.get(&(plugin.clone(), row));
-        find(Some(row)).or_else(|| find(None)).cloned()
+        find(row).or_else(|| find(None)).cloned()
     }
+}
+
+fn wait<T>(answer: viiiv_plugin_host::Result<Answer<T>>) -> Reported<T> {
+    let failed = Err(Error::Failed(Failure::Trap));
+    let answer = answer.and_then(|answer| answer.recv().unwrap_or(failed));
+    answer.map_err(|error| error.to_string())
 }
 
 struct Asked {

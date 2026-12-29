@@ -17,6 +17,8 @@ use viiiv_plugin_host::{Capability, Folders, Grant, Installed, Limits, Plugin, R
 
 pub const FIRST: RowId = RowId(1);
 
+const PACKAGES: [&str; 4] = ["hostile-plugin", "my-plugin", "plain-speaker", "voicevox"];
+
 fn module(name: &str) -> Vec<u8> {
     static TARGET: OnceLock<PathBuf> = OnceLock::new();
     let target = TARGET.get_or_init(|| {
@@ -24,16 +26,7 @@ fn module(name: &str) -> Vec<u8> {
         let status = Command::new(env!("CARGO"))
             .args(["build", "--locked", "--profile", "plugin"])
             .args(["--target", "wasm32-unknown-unknown"])
-            .args([
-                "-p",
-                "plain-speaker",
-                "-p",
-                "voicevox",
-                "-p",
-                "hostile-plugin",
-                "-p",
-                "my-plugin",
-            ])
+            .args(PACKAGES.iter().flat_map(|name| ["-p", name]))
             .arg("--target-dir")
             .arg(target)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -71,16 +64,9 @@ impl Fixture {
         }
     }
 
-    pub fn plain_speaker(&self) -> PathBuf {
-        self.pack("plain_speaker", &module("plain_speaker"))
-    }
-
-    pub fn voicevox(&self) -> PathBuf {
-        self.pack("voicevox", &module("voicevox"))
-    }
-
-    pub fn template(&self) -> PathBuf {
-        self.pack("my_plugin", &module("my_plugin"))
+    /// The plugin of a package, named like its library.
+    pub fn shipped(&self, name: &str) -> PathBuf {
+        self.pack(name, &module(name))
     }
 
     pub fn hostile(&self, flaw: &str) -> PathBuf {

@@ -49,6 +49,22 @@ export const Pressable = ({ children, onPress }: Children & { onPress: () => voi
     {children}
   </button>
 );
+export const Switch = ({
+  value,
+  onValueChange,
+  accessibilityLabel,
+}: {
+  value: boolean;
+  onValueChange: (value: boolean) => void;
+  accessibilityLabel?: string;
+}) => (
+  <input
+    aria-label={accessibilityLabel}
+    checked={value}
+    onChange={(event) => onValueChange(event.target.checked)}
+    type="checkbox"
+  />
+);
 export const TextInput = ({
   value,
   onChangeText,

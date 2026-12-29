@@ -57,9 +57,10 @@ test("an update that asks for more is approved again before anything is granted"
   await press("0.2.0 に更新", plugin());
   await shows("speed のデータを読む");
   expect(plugin().querySelectorAll("li")).toHaveLength(1);
-  expect(text()).toContain("許可待ち 1");
+  // Two built-in plugins wait too.
+  expect(text()).toContain("許可待ち 3");
   await press("無効にする", plugin());
-  await vi.waitFor(() => expect(text()).not.toContain("許可待ち"));
+  await vi.waitFor(() => expect(text()).toContain("許可待ち 2"));
   await press("削除", plugin());
   expect(plugin().textContent).toContain("台本に保存したデータは残ります");
   await press("削除（実行）", plugin());

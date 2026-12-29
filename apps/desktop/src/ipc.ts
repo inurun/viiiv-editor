@@ -12,6 +12,7 @@ import type {
   Row,
   ScriptKey,
   Store,
+  SurfaceView,
 } from "@viiiv/client";
 import type { Pairing } from "@viiiv/remote";
 import type { SlotValue } from "@viiiv/ui-tree";
@@ -108,11 +109,11 @@ export const scriptIpc = (script: string) => ({
   undo: () => write<void>("undo", { script }),
   redo: () => write<void>("redo", { script }),
   flush: () => write<void>("flush", { script }),
-  panel: (row: number) => read<Panel | null>("panel", { script, row }),
-  act: (row: number, plugin: string, action: string, base: number) =>
-    write<void>("plugin_action", { script, row, plugin, action, base }),
-  setSlot: (row: number, plugin: string, slot: string, value: SlotValue, base: number) =>
-    write<void>("plugin_slot", { script, row, plugin, slot, value, base }),
+  panel: (view: SurfaceView) => read<Panel | null>("panel", { script, view }),
+  act: (view: SurfaceView, plugin: string, action: string, base: number) =>
+    write<void>("plugin_action", { script, view, plugin, action, base }),
+  setSlot: (view: SurfaceView, plugin: string, slot: string, value: SlotValue, base: number) =>
+    write<void>("plugin_slot", { script, view, plugin, slot, value, base }),
   artifact: (plugin: string, path: string) =>
     read<ArrayBuffer>("artifact", { script, plugin, path }),
 });

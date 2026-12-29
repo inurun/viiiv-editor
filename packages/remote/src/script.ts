@@ -4,12 +4,15 @@ import {
   createRows,
   createSelection,
   createValue,
+  isSameView,
   slotTarget,
   type Kind,
   type Panel,
   type Person,
   type Row,
   type ScriptKey,
+  type Surface,
+  type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
@@ -50,7 +53,7 @@ export type RowsMessage = {
 export type PanelMessage = {
   type: "panel";
   at: ScriptKey;
-  row: number;
+  view: SurfaceView;
   panel: Panel | null;
 };
 export type PeopleMessage = { type: "people"; at: ScriptKey; people: Person[] };
@@ -62,8 +65,8 @@ type Action =
   | { type: "delete"; row: number }
   | { type: "undo" }
   | { type: "redo" }
-  | { type: "act"; plugin: string; row: number; action: string }
-  | { type: "setSlot"; plugin: string; row: number; slot: string; value: SlotValue };
+  | { type: "act"; plugin: string; view: SurfaceView; action: string }
+  | { type: "setSlot"; plugin: string; view: SurfaceView; slot: string; value: SlotValue };
 
 type Request = {
   seq: number;
@@ -96,6 +99,7 @@ export function createScript({
 }) {
   const rows = createRows<Row>();
   const selection = createSelection();
+  const surface = createValue<Surface>("inspector");
   const panel = createValue<Panel | null>(null);
   const people = createPeople();
   const waiting = createValue(0);
@@ -109,10 +113,12 @@ export function createScript({
   // The first Show of this opening on this connection. Answers to earlier ones are not for it.
   let first = 0;
 
+  const viewed = (): SurfaceView => ({ surface: surface.get(), row: selection.get() });
+
   function show() {
     asked = range;
     const number = shows().add(selection.get());
-    send({ type: "show", at, ...range, row: selection.get() });
+    send({ type: "show", at, ...range, view: viewed() });
     return number;
   }
 
@@ -139,15 +145,20 @@ export function createScript({
     request(action, base).catch((reason) => error.set(String(reason)));
   }
 
-  const seen = (row: number) => {
+  const seen = (view: SurfaceView) => {
     const shown = panel.get();
-    return shown?.row.id === row ? shown.ver : ver;
+    return shown && isSameView(shown.view, view) ? shown.ver : ver;
+  };
+
+  const seenRow = (row: number) => {
+    const shown = panel.get();
+    return shown?.row?.id === row ? shown.ver : ver;
   };
 
   const ownSlots = createEdits(
     (key) => {
       const target = slotTarget(key);
-      return target.type === "text" ? ver : seen(target.row);
+      return target.type === "text" ? ver : seen(target.view);
     },
     (key, value, base) => {
       const target = slotTarget(key);
@@ -164,6 +175,7 @@ export function createScript({
     at,
     rows,
     selection,
+    surface,
     panel,
     people,
     slots,
@@ -180,9 +192,14 @@ export function createScript({
       selection.select(row);
       show();
     },
-    act: (row, plugin, action) => attempt({ type: "act", plugin, row, action }, seen(row)),
+    look(next) {
+      if (next === surface.get()) return;
+      surface.set(next);
+      show();
+    },
+    act: (view, plugin, action) => attempt({ type: "act", plugin, view, action }, seen(view)),
     insert: (after, kind) => attempt({ type: "insert", after, kind, text: "" }, ver),
-    remove: (row) => attempt({ type: "delete", row }, Math.max(ver, seen(row))),
+    remove: (row) => attempt({ type: "delete", row }, Math.max(ver, seenRow(row))),
     undo: () => attempt({ type: "undo" }, ver),
     redo: () => attempt({ type: "redo" }, ver),
     artifact: (plugin, path) => artifact(at, plugin, path),
@@ -219,9 +236,12 @@ export function createScript({
       return true;
     },
     receivePanel(message: PanelMessage) {
-      if (message.row !== selection.get()) return;
-      if (message.panel === null) selection.select(null);
+      if (!isSameView(message.view, viewed())) return;
       panel.set(message.panel);
+      if (message.panel !== null) return;
+      // The row is gone. Other surfaces than the inspector are there without one.
+      selection.select(null);
+      if (surface.get() !== "inspector") show();
     },
     receivePeople: (message: PeopleMessage) => people.load(message.people),
     receiveReply(message: ReplyMessage) {

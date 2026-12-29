@@ -3,13 +3,23 @@ import {
   barAt,
   paint,
   slotValue,
+  toggled,
   valueAt,
   type Slots,
   type UiNode,
   type UiTree,
 } from "@viiiv/ui-tree";
-import { Button, StyleSheet, Text, View, type GestureResponderEvent } from "react-native";
-import { useRef } from "react";
+import {
+  Button,
+  Pressable,
+  StyleSheet,
+  Switch as NativeSwitch,
+  Text,
+  TextInput,
+  View,
+  type GestureResponderEvent,
+} from "react-native";
+import { useEffect, useRef } from "react";
 
 import { Select } from "./Select";
 
@@ -58,7 +68,80 @@ export function TreeView({
       return <Bars node={node} slots={slots} />;
     case "audio":
       return <AudioButton act={act} node={node} play={play} />;
+    case "switch":
+      return <Switch node={node} slots={slots} />;
+    case "toggle-group":
+      return <ToggleGroup node={node} slots={slots} />;
+    case "text-field":
+      return <TextField key={node.slot} node={node} slots={slots} />;
   }
+}
+
+function Switch({ node, slots }: Props<"switch">) {
+  const slot = useSlot(slots, node.slot);
+  return (
+    <View style={[styles.stack, styles.row]}>
+      <NativeSwitch
+        accessibilityLabel={node.label}
+        onValueChange={(value) => {
+          slots.input(node.slot, value);
+          void slots.commit(node.slot);
+        }}
+        value={slotValue<boolean>(slot, node.value)}
+      />
+      <Text>{node.label}</Text>
+      <Rejection slots={slots} slotKey={node.slot} />
+    </View>
+  );
+}
+
+function ToggleGroup({ node, slots }: Props<"toggle-group">) {
+  const slot = useSlot(slots, node.slot);
+  const values = slotValue<readonly string[]>(slot, node.values, []);
+  return (
+    <View style={[styles.stack, styles.row]}>
+      <Text>{node.label}</Text>
+      {node.options.map(({ value, label }) => (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ selected: values.includes(value) }}
+          key={value}
+          onPress={() => {
+            slots.input(node.slot, toggled(node, values, value));
+            void slots.commit(node.slot);
+          }}
+          style={[styles.toggle, values.includes(value) && styles.on]}
+        >
+          <Text>{label}</Text>
+        </Pressable>
+      ))}
+      <Rejection slots={slots} slotKey={node.slot} />
+    </View>
+  );
+}
+
+function TextField({ node, slots }: Props<"text-field">) {
+  const { slot: key, label, placeholder, isMultiline } = node;
+  const slot = useSlot(slots, key);
+  // A field that goes away while it has the focus may not tell of its end.
+  useEffect(() => () => void slots.commit(key), [slots, key]);
+  return (
+    <View>
+      <Text style={styles.caption}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        autoCapitalize="none"
+        autoCorrect={false}
+        multiline={isMultiline}
+        onChangeText={(text) => slots.input(key, text)}
+        onEndEditing={() => void slots.commit(key)}
+        placeholder={placeholder}
+        style={[styles.field, isMultiline && styles.multiline]}
+        value={slotValue<string>(slot, node.value)}
+      />
+      <Rejection slots={slots} slotKey={key} />
+    </View>
+  );
 }
 
 function AudioButton({
@@ -167,6 +250,16 @@ export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string })
 const styles = StyleSheet.create({
   stack: { gap: 8 },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center" },
+  toggle: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    backgroundColor: "#eee",
+  },
+  on: { backgroundColor: "#dde8f4" },
+  caption: { fontSize: 12, color: "#666" },
+  field: { minWidth: 96, minHeight: 44, borderWidth: 1, borderColor: "#ccc", padding: 8 },
+  multiline: { maxHeight: 120 },
   slider: { flex: 1 },
   track: { height: 44, backgroundColor: "#eee" },
   fill: { height: "100%", backgroundColor: "steelblue" },

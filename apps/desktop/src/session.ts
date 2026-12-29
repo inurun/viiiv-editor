@@ -4,10 +4,14 @@ import {
   createRows,
   createSelection,
   createValue,
+  isEmptyView,
+  isSameView,
   slotTarget,
   type Panel,
   type Row,
   type ScriptKey,
+  type Surface,
+  type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
 
@@ -20,6 +24,7 @@ export function createSession(at: ScriptKey) {
   const host = scriptIpc(at.scriptId);
   const rows = createRows<Row>();
   const selection = createSelection();
+  const surface = createValue<Surface>("inspector");
   const panel = createValue<Panel | null>(null);
   const people = createPeople();
   const waiting = createValue(0);
@@ -35,12 +40,18 @@ export function createSession(at: ScriptKey) {
     rows.load(window);
   });
 
+  const viewed = (): SurfaceView => ({ surface: surface.get(), row: selection.get() });
+
   const loadPanel = coalesce(async () => {
-    const id = selection.get();
-    const next = id === null ? null : await host.panel(id);
-    if (selection.get() !== id) return;
-    if (next === null) selection.select(null);
-    panel.set(next);
+    let view = viewed();
+    let next = isEmptyView(view) ? null : await host.panel(view);
+    if (next === null && view.row !== null && isSameView(view, viewed())) {
+      // The row is gone.
+      selection.select(null);
+      view = viewed();
+      next = isEmptyView(view) ? null : await host.panel(view);
+    }
+    if (isSameView(view, viewed())) panel.set(next);
   });
 
   const loadPeople = coalesce(async () => people.load(await host.people()));
@@ -68,14 +79,19 @@ export function createSession(at: ScriptKey) {
     }
   }
 
-  const seen = (row: number) => {
+  const seen = (view: SurfaceView) => {
     const shown = panel.get();
-    return shown?.row.id === row ? shown.ver : ver;
+    return shown && isSameView(shown.view, view) ? shown.ver : ver;
+  };
+
+  const seenRow = (row: number) => {
+    const shown = panel.get();
+    return shown?.row?.id === row ? shown.ver : ver;
   };
 
   const seenIn = (key: string) => {
     const target = slotTarget(key);
-    return target.type === "text" ? ver : seen(target.row);
+    return target.type === "text" ? ver : seen(target.view);
   };
 
   const ownSlots = createEdits(seenIn, async (key, value, base) => {
@@ -83,7 +99,7 @@ export function createSession(at: ScriptKey) {
     await wait(() =>
       target.type === "text"
         ? host.setText(target.row, value as string, base)
-        : host.setSlot(target.row, target.plugin, target.slot, value, base),
+        : host.setSlot(target.view, target.plugin, target.slot, value, base),
     );
     // The write is committed, so a failed reload must not mark the slot as rejected.
     await reload().catch(report);
@@ -93,6 +109,7 @@ export function createSession(at: ScriptKey) {
     at,
     rows,
     selection,
+    surface,
     panel,
     people,
     slots: tracer?.slots(ownSlots) ?? ownSlots,
@@ -111,9 +128,14 @@ export function createSession(at: ScriptKey) {
       host.selectRow(id).catch(report);
       loadPanel().catch(report);
     },
-    act: (row, plugin, action) => void run(() => host.act(row, plugin, action, seen(row))),
+    look(next) {
+      if (surface.get() === next) return;
+      surface.set(next);
+      loadPanel().catch(report);
+    },
+    act: (view, plugin, action) => void run(() => host.act(view, plugin, action, seen(view))),
     insert: (after, kind) => void run(() => host.insertRow(after, kind, "")),
-    remove: (row) => void run(() => host.deleteRow(row, Math.max(ver, seen(row)))),
+    remove: (row) => void run(() => host.deleteRow(row, Math.max(ver, seenRow(row)))),
     undo: () => void run(host.undo),
     redo: () => void run(host.redo),
     artifact: async (plugin, path) => new Uint8Array(await host.artifact(plugin, path)),

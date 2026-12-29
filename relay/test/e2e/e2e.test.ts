@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 
+import { pluginSlot, type SurfaceView } from "@viiiv/client";
+
 import { startRelay } from "../relay.ts";
 import { startCatalog, startEngine, startHost, until, type Grant, type Host } from "./host.ts";
 import { createWire, startPhone, type Wire } from "./phone.ts";
 
 const ROUND_TRIP_MS = 200;
 const VOICEVOX = "viiiv.voicevox";
+const inspector = (row: number): SurfaceView => ({ surface: "inspector", row });
 
 let relay: Awaited<ReturnType<typeof startRelay>>;
 before(async () => {
@@ -98,7 +101,7 @@ describe("one Host", { concurrency: false }, () => {
       await host.run("text 3 PC で変えた secret");
       await until(() => phone.text(3) === "PC で変えた secret");
       select(2);
-      await until(() => phone.workspace().panel.get()?.row.id === 2);
+      await until(() => phone.workspace().panel.get()?.row?.id === 2);
       remove(2);
       await until(() => selection.get() === null);
 
@@ -122,13 +125,13 @@ describe("one Host", { concurrency: false }, () => {
         const node = (kind: string) => phone.node(VOICEVOX, kind);
         select(1);
         await until(() => node("button") !== undefined);
-        act(1, VOICEVOX, "speakers");
+        act(inspector(1), VOICEVOX, "speakers");
         await until(() => node("select") !== undefined);
         const choice = node("select");
         assert.equal(choice?.kind === "select" && choice.options.length, 60);
 
         const set = async (slot: string, value: string | number[]) => {
-          const key = `plugin:1:${VOICEVOX}:${slot}`;
+          const key = pluginSlot(inspector(1), VOICEVOX, slot);
           slots.input(key, value);
           await slots.commit(key);
           assert.equal(slots.get(key), undefined);
@@ -139,7 +142,7 @@ describe("one Host", { concurrency: false }, () => {
         const canvas = node("canvas");
         assert.deepEqual(canvas?.kind === "canvas" && canvas.values, [6, 5.5]);
 
-        act(1, VOICEVOX, "synthesize");
+        act(inspector(1), VOICEVOX, "synthesize");
         const audio = () => {
           const found = node("audio");
           return found?.kind === "audio" ? found : undefined;
@@ -192,8 +195,8 @@ describe("one Host", { concurrency: false }, () => {
       const { select, slots } = phone.workspace();
       select(1);
       await until(() => phone.node(id, "slider") !== undefined);
-      slots.input(`plugin:1:${id}:slider`, 0.25);
-      await slots.commit(`plugin:1:${id}:slider`);
+      slots.input(pluginSlot(inspector(1), id, "slider"), 0.25);
+      await slots.commit(pluginSlot(inspector(1), id, "slider"));
       const isKept = async () => (await host.persisted()).includes("[1,2]");
       await until(isKept);
 
@@ -262,9 +265,10 @@ describe("one Host", { concurrency: false }, () => {
       );
       const { offers } = other.host.store.get()!;
       await other.host.manager.install(offers.find(({ tier }) => tier === "official")!);
-      await until(() => other.host.store.get()!.plugins.length > 1);
-      const ids = other.host.store.get()!.plugins.map(({ id }) => id);
-      assert.deepEqual(ids, ["viiiv.plain-speaker", VOICEVOX]);
+      await until(() => other.host.store.get()!.plugins.some(({ tier }) => tier === "official"));
+      const { plugins } = other.host.store.get()!;
+      const added = plugins.filter(({ tier }) => tier !== "built-in").map(({ id }) => id);
+      assert.deepEqual(added, [VOICEVOX]);
     };
     try {
       await withHost(1, manage, catalog.url);
@@ -315,14 +319,14 @@ describe("one Host", { concurrency: false }, () => {
         await until(() => owner.text(2) === "together");
 
         await until(() => owner.node(VOICEVOX, "button") !== undefined);
-        owner.workspace().act(1, VOICEVOX, "speakers");
+        owner.workspace().act(inspector(1), VOICEVOX, "speakers");
         // What the plugin found out for one of them is there for the other.
         await until(() => guest.node(VOICEVOX, "select") !== undefined);
-        const key = `plugin:1:${VOICEVOX}:style`;
+        const key = pluginSlot(inspector(1), VOICEVOX, "style");
         guest.workspace().slots.input(key, "7");
         await guest.workspace().slots.commit(key);
         await until(() => owner.node(VOICEVOX, "audio") !== undefined);
-        guest.workspace().act(1, VOICEVOX, "synthesize");
+        guest.workspace().act(inspector(1), VOICEVOX, "synthesize");
         const sound = (phone: Phone) => {
           const audio = phone.node(VOICEVOX, "audio");
           return audio?.kind === "audio" && audio.isReady ? audio.artifact : undefined;
@@ -450,12 +454,12 @@ describe("one Host", { concurrency: false }, () => {
       const states: string[] = [];
       phone.host.state.subscribe(() => states.push(phone.host.state.get()));
       select(10);
-      await until(() => panel.get()?.row.id === 10);
+      await until(() => panel.get()?.row?.id === 10);
       // The Host still counts row 10 as shown when it answers the first of these.
       show(500, 100);
       show(0, 100);
       select(20);
-      await until(() => rows.view().start === 0 && panel.get()?.row.id === 20);
+      await until(() => rows.view().start === 0 && panel.get()?.row?.id === 20);
       assert.deepEqual(
         rows.view().ids.slice(0, 20),
         Array.from({ length: 20 }, (_, at) => at + 1),

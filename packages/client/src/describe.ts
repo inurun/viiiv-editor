@@ -9,9 +9,15 @@ export const COMMAND_WARNING =
   "外部プログラムは viiiv の制限を受けず、この PC のファイルの読み書きや通信など、あなたと同じことができます。Plugin の作者とプログラムの両方を信頼できるときだけ許可してください。";
 
 export const runsCommand = (capabilities: readonly Capability[]) =>
-  capabilities.some((capability) => "run-command" in capability);
+  capabilities.some((capability) => typeof capability === "object" && "run-command" in capability);
+
+const PLAIN = {
+  "manage-settings": "すべての Plugin の、この Script の設定を読み書きする",
+  "read-voices": "ほかの Plugin が作った音声を読む",
+};
 
 export function describe(capability: Capability, endpoints: readonly Endpoint[]) {
+  if (typeof capability === "string") return PLAIN[capability];
   if ("read-ext" in capability) return `${capability["read-ext"]} のデータを読む`;
   if ("run-command" in capability) {
     const { program, args, folder } = capability["run-command"];

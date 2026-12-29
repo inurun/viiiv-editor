@@ -8,12 +8,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use viiiv_core::{ExtValue, RowId, Script};
 
 use crate::bindings::PluginPre;
+use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Failure, Result};
+use crate::export::{Voice, VoiceFile};
 use crate::folder::{replace, scoped};
 use crate::manifest::{Capability, Folder, Manifest};
-use crate::message::{Access, Event, MAX_DATA_BYTES, Reply, Seen};
+use crate::message::{Access, Budget, Event, MAX_DATA_BYTES, Reply, Seen};
 use crate::sandbox::{Machine, Sandbox, Usage};
-use crate::ui::{UiNode, UiTree};
+use crate::surface::{Surface, View};
+use crate::ui::{UiKind, UiNode, UiTree};
 
 const MAX_WAITING_CALLS: usize = 64;
 const DATA_NAME: &str = "data";
@@ -65,28 +68,67 @@ impl Plugin {
         &self.access.grant.approved
     }
 
-    pub fn render(&self, script: &Script, row: RowId) -> Result<Answer<UiTree>> {
+    pub fn render(&self, script: &Script, view: impl Into<View>) -> Result<Answer<UiTree>> {
         let waiting = self.wait()?;
-        let row = self.access.row(script, row)?;
-        let data = self.data().clone();
+        let mut budget = Budget::default();
+        let view = self.access.view(&mut budget, script, view.into())?;
+        let context = self.context(&mut budget, script)?;
         let access = self.access.clone();
         self.call(waiting, move |sandbox| {
-            let nodes = sandbox.render(&row, data.as_ref())?;
-            let nodes: Vec<_> = nodes.into_iter().map(UiNode::from).collect();
-            let artifacts = access.place(Folder::Artifacts);
-            let has = |path: &str| matches!(artifacts.find(path), Ok(Some(_)));
-            UiTree::try_from(nodes)?.mark_ready(has)
+            render(sandbox, &access, &view, &context)
+        })
+    }
+
+    /// The voices of lines, which are what the plugin plays in their `LineRow`.
+    pub fn voices(&self, script: &Script, lines: &[RowId]) -> Result<Answer<Vec<Voice>>> {
+        let waiting = self.wait()?;
+        let view = |line: &RowId| {
+            let view = View {
+                surface: Surface::LineRow,
+                row: Some(*line),
+            };
+            self.access.view(&mut Budget::default(), script, view)
+        };
+        let views = lines.iter().map(view).collect::<Result<Vec<_>>>()?;
+        let context = self.context(&mut Budget::default(), script)?;
+        let access = self.access.clone();
+        self.call(waiting, move |sandbox| {
+            let voice = |view| {
+                let tree = render(sandbox, &access, view, &context)?;
+                let mut kinds = tree.nodes().iter().map(|node| &node.kind);
+                let audio = kinds.find_map(|kind| match kind {
+                    UiKind::Audio(audio) => Some(audio),
+                    _ => None,
+                });
+                let Some(audio) = audio else {
+                    return Ok(Voice::None);
+                };
+                let file = access.place(Folder::Artifacts).find(&audio.artifact)?;
+                Ok(file.map_or(Ok(Voice::Missing), |file| {
+                    VoiceFile::open(file).map(Voice::Ready)
+                })?)
+            };
+            views.iter().map(voice).collect()
         })
     }
 
     pub fn update(&self, script: &Script, event: Event) -> Result<Answer<Reply>> {
         let waiting = self.wait()?;
-        let event = self.access.event(script, event)?;
-        let data = self.data().clone();
+        let mut budget = Budget::default();
+        let voices = event.voices();
+        let event = self.access.event(&mut budget, script, event)?;
+        let context = self.context(&mut budget, script)?;
         let access = self.access.clone();
         self.call(waiting, move |sandbox| {
-            let requests = sandbox.update(&event, data.as_ref())?;
-            access.reply(event, requests)
+            let requests = sandbox.update(&event, &context)?;
+            access.reply(event, context, &voices, requests)
+        })
+    }
+
+    fn context(&self, budget: &mut Budget, script: &Script) -> Result<api::Context> {
+        Ok(api::Context {
+            data: self.data().clone(),
+            settings: self.access.settings(budget, script)?,
         })
     }
 
@@ -163,6 +205,19 @@ impl Plugin {
         self.calls.send(Box::new(call)).map_err(stopped)?;
         Ok(answer)
     }
+}
+
+fn render(
+    sandbox: &mut Sandbox,
+    access: &Access,
+    view: &api::View,
+    context: &api::Context,
+) -> Result<UiTree> {
+    let nodes = sandbox.render(view, context)?;
+    let nodes: Vec<_> = nodes.into_iter().map(UiNode::from).collect();
+    let artifacts = access.place(Folder::Artifacts);
+    let has = |path: &str| matches!(artifacts.find(path), Ok(Some(_)));
+    UiTree::try_from(nodes)?.mark_ready(has)
 }
 
 /// What one server returned does not fit another.

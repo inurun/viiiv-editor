@@ -1,6 +1,8 @@
 import { createListeners } from "./listeners.ts";
+import type { UiNode } from "./tree.ts";
 
-export type SlotValue = string | number | readonly number[] | null;
+/** An empty list is `null`, because the Host cannot tell of what it is. */
+export type SlotValue = string | number | boolean | readonly number[] | readonly string[] | null;
 
 export type Slot =
   | { state: "editing"; value: SlotValue }
@@ -11,6 +13,20 @@ export type Slots = ReturnType<typeof createSlots>;
 export function slotValue<V extends SlotValue>(slot: Slot | undefined, value: V, fallback = value) {
   if (!slot) return value;
   return (slot.value as V | null) ?? fallback;
+}
+
+/** The values of a toggle group after a press on one of its options, in the order of the options. */
+export function toggled(
+  { options, isMultiple }: Extract<UiNode, { kind: "toggle-group" }>,
+  values: readonly string[],
+  pressed: string,
+): SlotValue {
+  const isOn = !values.includes(pressed);
+  const chosen = options.flatMap(({ value }) => {
+    const isKept = isMultiple && values.includes(value);
+    return (value === pressed ? isOn : isKept) ? [value] : [];
+  });
+  return chosen.length > 0 ? chosen : null;
 }
 
 export function createSlots(send: (key: string, value: SlotValue) => Promise<void>) {

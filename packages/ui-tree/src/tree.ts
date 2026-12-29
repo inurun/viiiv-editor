@@ -20,6 +20,23 @@ export type UiNode = { id: string; parent: string | null } & (
     } & Range)
   | { kind: "select"; slot: string; value: string | null; options: Choice[] }
   | { kind: "audio"; label: string; artifact: string; action: string; isReady: boolean }
+  | { kind: "switch"; slot: string; label: string; value: boolean }
+  | {
+      kind: "toggle-group";
+      slot: string;
+      label: string;
+      values: string[];
+      options: Choice[];
+      isMultiple: boolean;
+    }
+  | {
+      kind: "text-field";
+      slot: string;
+      label: string;
+      value: string;
+      placeholder: string;
+      isMultiline: boolean;
+    }
 );
 
 export type UiTree = {
@@ -51,9 +68,11 @@ export class UiTreeError extends Error {
   }
 }
 
-function hasValidChoices(value: string | null, options: readonly Choice[]) {
-  const known = new Set(options.map((option) => option.value));
-  return known.size === options.length && !known.has("") && (value === null || known.has(value));
+/** Every option may be chosen once. */
+function areValidChoices(options: readonly Choice[], chosen: readonly string[]) {
+  const left = new Set(options.map((option) => option.value));
+  if (left.size !== options.length || left.has("")) return false;
+  return chosen.every((value) => left.delete(value));
 }
 
 export function buildTree(nodes: readonly UiNode[]): UiTree {
@@ -66,16 +85,25 @@ export function buildTree(nodes: readonly UiNode[]): UiTree {
   for (const node of nodes) {
     if (byId.has(node.id)) throw new UiTreeError("duplicate", node.id);
     byId.set(node.id, node);
-    if (node.kind !== "slider" && node.kind !== "canvas" && node.kind !== "select") continue;
-    if (node.kind === "select") items += node.options.length;
+    if (!("slot" in node)) continue;
+    if (node.kind === "select" || node.kind === "toggle-group") items += node.options.length;
     if (node.kind === "canvas") items += Math.max(node.labels.length, node.values.length);
     if (items > MAX_ITEMS) throw new UiTreeError("items", node.id);
     if (slots.has(node.slot)) throw new UiTreeError("slot", node.id);
     slots.add(node.slot);
     if (node.kind === "select") {
-      if (!hasValidChoices(node.value, node.options)) throw new UiTreeError("choice", node.id);
+      const chosen = node.value === null ? [] : [node.value];
+      if (!areValidChoices(node.options, chosen)) throw new UiTreeError("choice", node.id);
       continue;
     }
+    if (node.kind === "toggle-group") {
+      const isTooMany = !node.isMultiple && node.values.length > 1;
+      if (isTooMany || !areValidChoices(node.options, node.values)) {
+        throw new UiTreeError("choice", node.id);
+      }
+      continue;
+    }
+    if (node.kind === "switch" || node.kind === "text-field") continue;
     if (!(node.min < node.max)) throw new UiTreeError("range", node.id);
     if (node.kind !== "canvas") continue;
     const { values, fallback, labels } = node;

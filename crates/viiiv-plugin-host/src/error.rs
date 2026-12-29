@@ -33,6 +33,8 @@ pub enum Error {
         node: String,
     },
     InvalidRequest(String),
+    /// The plugin does not show anything there, or not about such a row.
+    NoView,
     /// The manifest declares the capability, but the user has not approved it.
     Unapproved(String),
     /// The error that the plugin itself returned.
@@ -70,6 +72,7 @@ impl fmt::Display for Error {
             Self::Changed => f.write_str("the file does not match its SHA-256"),
             Self::InvalidUi { flaw, node } => write!(f, "invalid UI tree: {flaw:?} at {node:?}"),
             Self::InvalidRequest(reason) => write!(f, "invalid request: {reason}"),
+            Self::NoView => f.write_str("plugin shows nothing here"),
             Self::Unapproved(name) => write!(f, "capability not approved: {name}"),
             Self::Refused(reason) => f.write_str(reason),
             Self::Failed(failure) => write!(f, "plugin {failure}"),
@@ -94,6 +97,7 @@ impl Error {
             Self::Changed => "changed",
             Self::InvalidUi { .. } => "invalid-ui",
             Self::InvalidRequest(_) => "invalid-request",
+            Self::NoView => "no-view",
             Self::Unapproved(_) => "unapproved",
             Self::Refused(_) => "refused",
             Self::Failed(Failure::Timeout) => "timeout",

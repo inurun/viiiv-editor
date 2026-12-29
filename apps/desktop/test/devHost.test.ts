@@ -1,4 +1,4 @@
-import type { Panel } from "@viiiv/client";
+import type { Panel, SurfaceView } from "@viiiv/client";
 import { afterEach, expect, test, vi } from "vitest";
 import { build } from "vite";
 
@@ -12,6 +12,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+const inspector = (row: number): SurfaceView => ({ surface: "inspector", row });
+
 async function newScript(name: string) {
   await ipc.createScript(name);
   return scriptIpc(name);
@@ -21,16 +23,16 @@ test("the development Host edits, searches, undoes and redoes outside Tauri", as
   const script = await newScript("test");
   const texts = async () => (await script.window(0, 10)).rows.map((row) => row.text);
   const speaker = async (row: number) => {
-    const node = nodeOf(await script.panel(row), "viiiv.plain-speaker", "text");
+    const node = nodeOf(await script.panel(inspector(row)), "viiiv.plain-speaker", "text");
     return node?.kind === "text" ? node.text : undefined;
   };
   const first = await script.insertRow(null, "line", "a");
   const last = await script.insertRow(null, "line", "c");
   await script.insertRow(first, "line", "b");
   await script.setText(last, "d", 0);
-  await script.act(last, "viiiv.plain-speaker", "話者 A", 0);
+  await script.act(inspector(last), "viiiv.plain-speaker", "話者 A", 0);
   expect(await speaker(last)).toBe("話者 A");
-  await script.act(last, "viiiv.plain-speaker", "clear", 0);
+  await script.act(inspector(last), "viiiv.plain-speaker", "clear", 0);
   await script.deleteRow(first, 0);
   await script.flush();
   expect(await texts()).toEqual(["b", "d"]);
@@ -61,23 +63,47 @@ test("the development Host runs a voice plugin only while it is approved", async
   const { act, setSlot } = script;
   const { offers } = await ipc.store();
   await manager.install(offers.find((offer) => offer.id === id)!);
-  await expect(act(row, id, "speakers", 0)).rejects.toBe("capability not approved");
+  await expect(act(inspector(row), id, "speakers", 0)).rejects.toBe("capability not approved");
   const pending = (await ipc.store()).plugins.find((plugin) => plugin.id === id)!.pending;
   await manager.approve(id, pending);
   await expect(manager.setOrigin(id, "engine", "https://a")).rejects.toContain("http://");
 
-  await settle(script, () => act(row, id, "speakers", 0));
-  await settle(script, () => setSlot(row, id, "style", "1", 0));
-  await setSlot(row, id, "pitch", [3, 6], 0);
-  expect(nodeOf(await script.panel(row), id, "canvas")).toMatchObject({ values: [3, 6] });
-  expect(nodeOf(await script.panel(row), id, "audio")).toMatchObject({ isReady: false });
-  await settle(script, () => act(row, id, "synthesize", 0));
-  const audio = nodeOf(await script.panel(row), id, "audio");
+  await settle(script, () => act(inspector(row), id, "speakers", 0));
+  await settle(script, () => setSlot(inspector(row), id, "style", "1", 0));
+  await setSlot(inspector(row), id, "pitch", [3, 6], 0);
+  expect(nodeOf(await script.panel(inspector(row)), id, "canvas")).toMatchObject({
+    values: [3, 6],
+  });
+  expect(nodeOf(await script.panel(inspector(row)), id, "audio")).toMatchObject({ isReady: false });
+  await settle(script, () => act(inspector(row), id, "synthesize", 0));
+  const audio = nodeOf(await script.panel(inspector(row)), id, "audio");
   if (audio?.kind !== "audio") throw new Error("no audio");
   expect(audio.isReady).toBe(true);
   expect((await script.artifact(id, audio.artifact)).byteLength).toBeGreaterThan(44);
   await manager.revoke(id);
-  await expect(act(row, id, "speakers", 0)).rejects.toBe("capability not approved");
+  await expect(act(inspector(row), id, "speakers", 0)).rejects.toBe("capability not approved");
+});
+
+test("the development Host sets times and keeps settings of the Script", async () => {
+  const script = await newScript("time");
+  const row = await script.insertRow(null, "line", "あ");
+  const timeline: SurfaceView = { surface: "bottom-panel", row };
+  const set = (slot: string, value: string) =>
+    script.setSlot(timeline, "viiiv.timeline", slot, value, 0);
+  const time = async () => (await script.window(0, 1)).rows[0]?.time;
+  await set(`startMs:${row}`, "1.5");
+  await expect(set(`endMs:${row}`, "1")).rejects.toContain("終わり");
+  await set(`endMs:${row}`, "2");
+  expect(await time()).toEqual({ startMs: 1_500, endMs: 2_000 });
+  await script.undo();
+  expect(await time()).toEqual({ startMs: 1_500 });
+
+  const target: SurfaceView = { surface: "export-target", row: null };
+  await script.setSlot(target, "viiiv.subtitle", "skip", true, 0);
+  const skip = async () => nodeOf(await script.panel(target), "viiiv.subtitle", "switch");
+  expect(await skip()).toMatchObject({ value: true });
+  await script.undo();
+  expect(await skip()).toMatchObject({ value: false });
 });
 
 test("Scripts of the development Host are apart and stay", async () => {

@@ -10,3 +10,34 @@ mod bindings {
 pub use bindings::export;
 pub use bindings::exports;
 pub use bindings::exports::viiiv::plugin::api::*;
+
+impl Time {
+    pub const UNSET: Self = Self {
+        start_ms: None,
+        end_ms: None,
+    };
+}
+
+pub fn node(id: &str, parent: Option<&str>, kind: UiKind) -> UiNode {
+    UiNode {
+        id: id.into(),
+        parent: parent.map(Into::into),
+        kind,
+    }
+}
+
+/// A button whose action is also the id of the node.
+pub fn button(action: &str, parent: &str, label: &str) -> UiNode {
+    let kind = UiKind::Button(Button {
+        label: label.into(),
+        action: action.into(),
+    });
+    node(action, Some(parent), kind)
+}
+
+/// The JSON that a namespace holds in `ext` or `settings`.
+pub fn ext_of<'a>(ext: &'a [Ext], namespace: &str) -> Option<&'a str> {
+    let mut ext = ext.iter();
+    let found = ext.find(|ext| ext.namespace == namespace)?;
+    Some(&found.value)
+}

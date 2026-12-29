@@ -18,23 +18,48 @@ main {
   overflow-y: auto;
 }
 
-.row {
+.rows .row {
   display: flex;
   height: 32px;
   align-items: center;
   gap: 8px;
 }
 
-.row input {
+.rows .row input {
   flex: 1;
 }
 
-.row.section input {
+.rows .row.section input {
   font-weight: bold;
 }
 
-.row.selected {
+.rows .row.selected {
   background: color-mix(in srgb, steelblue 25%, transparent);
+}
+
+.time {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.surfaces {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+[aria-pressed="true"] {
+  background: color-mix(in srgb, steelblue 40%, transparent);
+}
+
+.field input {
+  width: 6rem;
+}
+
+.field textarea {
+  box-sizing: border-box;
+  width: 100%;
 }
 
 .matches {
@@ -46,6 +71,14 @@ main {
 .stack {
   display: flex;
   gap: 8px;
+}
+
+.stack.row {
+  align-items: center;
+}
+
+.stack p {
+  margin: 0;
 }
 
 .stack.column {

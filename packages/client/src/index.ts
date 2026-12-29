@@ -19,13 +19,20 @@ export {
   useView,
 } from "./hooks.ts";
 export {
+  isEmptyView,
+  isSameView,
+  pluginSlot,
   scoped,
   slotTarget,
+  SURFACES,
+  surfacesFor,
   textSlot,
   type Kind,
   type Panel,
   type PluginPanel,
   type Row,
+  type Surface,
+  type SurfaceView,
 } from "./panel.ts";
 export { createPeople, ROLES, type People, type Person, type Role } from "./people.ts";
 export { createPlayer } from "./player.ts";
@@ -50,5 +57,6 @@ export {
   type Store,
   type Tier,
 } from "./store.ts";
+export { describeTime, type Time } from "./time.ts";
 export { createValue, type Value } from "./value.ts";
 export type { ScriptKey, Workspace } from "./workspace.ts";

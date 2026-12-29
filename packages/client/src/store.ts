@@ -1,4 +1,6 @@
 export type Capability =
+  | "manage-settings"
+  | "read-voices"
   | { "read-ext": string }
   | {
       "run-command": {

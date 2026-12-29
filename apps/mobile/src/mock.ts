@@ -7,6 +7,7 @@ import {
   type Kind,
   type Panel,
   type Row,
+  type Surface,
   type Workspace,
 } from "@viiiv/client";
 import { accentTree, createSlots, type AccentLine } from "@viiiv/ui-tree";
@@ -27,6 +28,7 @@ export function createMock() {
   const lines = new Map<number, Line>();
   const rows = createRows<Row>();
   const selection = createSelection(1);
+  const surface = createValue<Surface>("inspector");
   const people = createPeople();
   const panel = createValue<Panel | null>(null);
   const waiting = createValue(0);
@@ -51,7 +53,10 @@ export function createMock() {
     rows.load({ start, total: ids.length, rows: shown, pinned: pinned ? [pinned] : [] });
     const tree = selected === null ? [] : accentTree(line(selected));
     const plugin = { plugin: "mock", tree, error: null, isStopped: false, isBusy: false };
-    panel.set(pinned ? { ver: 0, row: pinned, plugins: [plugin] } : null);
+    const view = { surface: surface.get(), row: selected };
+    const isAboutRow = view.surface === "inspector";
+    if (!isAboutRow) panel.set({ ver: 0, view, row: null, plugins: [] });
+    else panel.set(pinned ? { ver: 0, view, row: pinned, plugins: [plugin] } : null);
   }
 
   function request(run: () => void) {
@@ -104,7 +109,8 @@ export function createMock() {
       const target = slotTarget(key);
       if (target.type === "text" && value === "") throw new Error("台詞が空です");
       const field = target.type === "text" ? "text" : target.slot.split(":")[0]!;
-      edit(replace({ ...line(target.row), [field]: value ?? undefined }));
+      const id = target.type === "text" ? target.row : target.view.row!;
+      edit(replace({ ...line(id), [field]: value ?? undefined }));
     }),
   );
 
@@ -114,6 +120,7 @@ export function createMock() {
     at: { projectId: "mock", scriptId: "mock" },
     rows,
     selection,
+    surface,
     panel,
     people,
     slots: tracer?.slots(slots) ?? slots,
@@ -128,8 +135,12 @@ export function createMock() {
       selection.select(id);
       void arrive().then(refresh);
     },
-    act: (id) =>
-      void request(() => edit(replace({ ...line(id), pitch: undefined, speed: undefined }))),
+    look(next) {
+      surface.set(next);
+      void arrive().then(refresh);
+    },
+    act: ({ row: id }) =>
+      void request(() => edit(replace({ ...line(id!), pitch: undefined, speed: undefined }))),
     insert: (after, kind) =>
       void request(() => {
         const id = ROW_COUNT + lines.size + 1;

@@ -33,6 +33,37 @@
         "labels": ["あ"],
         "min": 0.0,
         "max": 1.0
+      },
+      {
+        "id": "switch",
+        "parent": "root",
+        "kind": "switch",
+        "slot": "loop",
+        "label": "Loop",
+        "value": true
+      },
+      {
+        "id": "group",
+        "parent": "root",
+        "kind": "toggle-group",
+        "slot": "days",
+        "label": "Days",
+        "values": ["a", "b"],
+        "options": [
+          { "value": "a", "label": "A" },
+          { "value": "b", "label": "B" }
+        ],
+        "isMultiple": true
+      },
+      {
+        "id": "field",
+        "parent": "root",
+        "kind": "text-field",
+        "slot": "name",
+        "label": "Name",
+        "value": "",
+        "placeholder": "Someone",
+        "isMultiline": false
       }
     ]
   },
@@ -348,6 +379,107 @@
         "fallback": 0.0,
         "min": 0.0,
         "max": 1.0
+      }
+    ]
+  },
+  {
+    "name": "two of one choice",
+    "flaw": "choice",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "kind": "toggle-group",
+        "slot": "s",
+        "label": "",
+        "values": ["a", "b"],
+        "options": [
+          { "value": "a", "label": "A" },
+          { "value": "b", "label": "B" }
+        ],
+        "isMultiple": false
+      }
+    ]
+  },
+  {
+    "name": "choice made twice",
+    "flaw": "choice",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "kind": "toggle-group",
+        "slot": "s",
+        "label": "",
+        "values": ["a", "a"],
+        "options": [
+          { "value": "a", "label": "A" },
+          { "value": "b", "label": "B" }
+        ],
+        "isMultiple": true
+      }
+    ]
+  },
+  {
+    "name": "unknown choice",
+    "flaw": "choice",
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "kind": "toggle-group",
+        "slot": "s",
+        "label": "",
+        "values": ["c"],
+        "options": [
+          { "value": "a", "label": "A" },
+          { "value": "b", "label": "B" }
+        ],
+        "isMultiple": true
+      }
+    ]
+  },
+  {
+    "name": "no choice",
+    "flaw": null,
+    "nodes": [
+      {
+        "id": "a",
+        "parent": null,
+        "kind": "toggle-group",
+        "slot": "s",
+        "label": "",
+        "values": [],
+        "options": [
+          { "value": "a", "label": "A" },
+          { "value": "b", "label": "B" }
+        ],
+        "isMultiple": false
+      }
+    ]
+  },
+  {
+    "name": "switch and field with one slot",
+    "flaw": "slot",
+    "nodes": [
+      { "id": "root", "parent": null, "kind": "stack", "direction": "row" },
+      {
+        "id": "a",
+        "parent": "root",
+        "kind": "switch",
+        "slot": "s",
+        "label": "",
+        "value": false
+      },
+      {
+        "id": "b",
+        "parent": "root",
+        "kind": "text-field",
+        "slot": "s",
+        "label": "",
+        "value": "",
+        "placeholder": "",
+        "isMultiline": true
       }
     ]
   }

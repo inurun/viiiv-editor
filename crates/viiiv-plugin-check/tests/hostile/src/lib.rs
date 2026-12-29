@@ -1,9 +1,10 @@
 use std::hint::black_box;
 
 use viiiv_plugin::{
-    Argument, Audio, Button, Canvas, Capability, Command, CommandCall, Direction, Endpoint, Event,
-    ExtWrite, Folder, Guest, HttpCall, Job, Manifest, Method, Request, Route, Row, RowRange,
-    Slider, Task, Tier, UiKind, UiNode,
+    Argument, Audio, Button, Canvas, Capability, Command, CommandCall, Context, Direction,
+    Endpoint, Event, ExportCall, ExportPart, ExportRows, ExtWrite, Folder, Guest, HttpCall, Job,
+    Manifest, Method, NewRow, Piece, Request, Route, Row, RowInsert, RowKind, RowRange, Setting,
+    Slider, Subject, Surface, Task, Tier, Time, TimeWrite, UiKind, UiNode, View, VoiceSlice,
 };
 
 /// Tests replace these bytes in the built module, so one build covers every flaw.
@@ -23,6 +24,7 @@ impl Guest for Hostile {
             version: "0.1.0".into(),
             tier: Tier::ThirdParty,
             namespace: "hostile".into(),
+            surfaces: vec![Surface::Inspector, Surface::ExportTarget],
             capabilities: vec![
                 Capability::ReadExt("pitch".into()),
                 Capability::RunCommand(Command {
@@ -83,16 +85,21 @@ impl Guest for Hostile {
         manifest
     }
 
-    fn render(row: Row, data: Option<String>) -> Vec<UiNode> {
+    fn render(view: View, context: Context) -> Vec<UiNode> {
+        let (label, ext) = match view.subject {
+            Subject::Row(row) => (row.text, row.ext),
+            Subject::Script(script) => (script.name, context.settings),
+            Subject::None => Default::default(),
+        };
         let mut nodes = vec![
             node("root", None, UiKind::Stack(Direction::Column)),
-            text("text", "root", row.text),
+            text("text", "root", label),
         ];
-        nodes.extend(row.ext.into_iter().map(|ext| {
+        nodes.extend(ext.into_iter().map(|ext| {
             let id = format!("ext:{}", ext.namespace);
             text(&id, "root", ext.value)
         }));
-        nodes.extend(data.map(|data| text("data", "root", data)));
+        nodes.extend(context.data.map(|data| text("data", "root", data)));
         match flaw() {
             "loop" => spin(),
             "trap" => panic!(),
@@ -146,12 +153,17 @@ impl Guest for Hostile {
         nodes
     }
 
-    fn update(event: Event, _data: Option<String>) -> Result<Vec<Request>, String> {
+    fn update(event: Event, _context: Context) -> Result<Vec<Request>, String> {
+        let id_of = |view: View| match view.subject {
+            Subject::Row(row) => Some(row.id),
+            Subject::Script(script) => script.rows.first().map(|row| row.id),
+            Subject::None => None,
+        };
         let row = match event {
-            Event::Action(event) => event.row.id,
+            Event::Action(event) => id_of(event.view).unwrap_or(u64::MAX),
             Event::SlotChanged(event) => {
                 return Ok(vec![Request::ReadRows(RowRange {
-                    around: event.row.id,
+                    around: id_of(event.view).unwrap_or(u64::MAX),
                     before: 1,
                     after: if flaw() == "all-rows" { u32::MAX } else { 1 },
                 })]);
@@ -162,6 +174,7 @@ impl Guest for Hostile {
                 return Ok(rows.get(1).map(write).into_iter().collect());
             }
             Event::JobFinished(job) => return job.output.map(|_| Vec::new()),
+            Event::Export(step) => return Ok(export(step)),
         };
         let job = |command: &str, values: &[&str]| {
             Request::StartJob(Job {
@@ -218,12 +231,85 @@ impl Guest for Hostile {
             "persisted" => job("crate-name", &["crate-name", "../../script/script.jsonl"]),
             "escape" => job("crate-name", &["crate-name", "../secret.rs"]),
             "bad-choice" => job("crate-name", &["sysroot", "voice.rs"]),
+            "export-row" => Request::StartJob(Job {
+                id: "job".into(),
+                row: Some(row),
+                task: Task::Export(ExportCall {
+                    file: "a.txt".into(),
+                    options: "{}".into(),
+                }),
+            }),
+            "export-escape" => Request::StartJob(Job {
+                id: "job".into(),
+                row: None,
+                task: Task::Export(ExportCall {
+                    file: "../script/script.jsonl".into(),
+                    options: "{}".into(),
+                }),
+            }),
+            "settings" => Request::WriteSettings(vec![Setting {
+                namespace: "speaker".into(),
+                value: None,
+            }]),
+            "backwards" => Request::WriteTime(TimeWrite {
+                row,
+                time: Time {
+                    start_ms: Some(2),
+                    end_ms: Some(1),
+                },
+            }),
+            "foreign-place" => Request::InsertRows(RowInsert {
+                after: Some(u64::MAX),
+                rows: Vec::new(),
+            }),
+            "many-rows" => {
+                let row = || NewRow {
+                    kind: RowKind::Line,
+                    text: String::new(),
+                    time: Time::UNSET,
+                };
+                return Ok(vec![Request::InsertRows(RowInsert {
+                    after: None,
+                    rows: (0..10_001).map(|_| row()).collect(),
+                })]);
+            }
+            "stray-part" => Request::ExportPart(part(Vec::new())),
             "missing-row" => write(u64::MAX, None),
             "bad-json" => write(row, Some("{".into())),
             _ => job("crate-name", &["crate-name", "voice.rs"]),
         };
         Ok(vec![write(row, Some("1".into())), bad])
     }
+}
+
+fn part(pieces: Vec<Piece>) -> ExportPart {
+    ExportPart {
+        pieces,
+        state: None,
+        head: Vec::new(),
+    }
+}
+
+fn export(step: ExportRows) -> Vec<Request> {
+    let row = step.rows.first().map_or(u64::MAX, |row| row.row.id);
+    let mut answer = part(vec![Piece::Text("text".into())]);
+    match flaw() {
+        "foreign-voice" => answer.pieces.push(Piece::Voice(VoiceSlice {
+            row,
+            offset: 0,
+            length: u64::MAX,
+        })),
+        "early-head" => answer.head = vec![0],
+        "two-parts" => {
+            return vec![
+                Request::ExportPart(answer.clone()),
+                Request::ExportPart(answer),
+            ];
+        }
+        "no-part" => return Vec::new(),
+        _ => {}
+    }
+    vec![Request::ExportPart(answer)]
 }
 
 /// Names such as `verified-v2` are releases of a plugin that follows the contract.
@@ -259,7 +345,10 @@ fn spin() -> ! {
 }
 
 fn write(row: u64, value: Option<String>) -> Request {
-    Request::WriteExt(ExtWrite { row, value })
+    Request::WriteExt(ExtWrite {
+        row: Some(row),
+        value,
+    })
 }
 
 fn node(id: &str, parent: Option<&str>, kind: UiKind) -> UiNode {

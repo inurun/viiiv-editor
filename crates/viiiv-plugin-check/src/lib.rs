@@ -5,11 +5,19 @@ use viiiv_core::{
     ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, NewRow, RowId, Script, Time,
 };
 use viiiv_plugin_host::{
-    Answer, Audio, Error, Event, Failure, Folders, Grant, Installed, Limits, Manifest, Plugin,
-    Reply, Result, Runtime, SlotValue, Tier, UiKind, UiTree,
+    Answer, Audio, Error, Event, ExportStep, Failure, Folders, Grant, Installed, Limits, Manifest,
+    Plugin, Reply, Result, Runtime, Scope, SlotValue, Surface, Switch, TextField, Tier,
+    ToggleGroup, UiKind, UiTree, View, Voice,
 };
 use wit_component::ComponentEncoder;
 
+const TEXT_SAMPLES: [&str; 5] = [
+    "",
+    "0:01.5",
+    "\0\u{202e}👩‍👩‍👧",
+    "1\n00:00:01,000 --> 00:00:02,000\n台詞\n",
+    "WEBVTT\n\n99:99:99.999 --> x\n",
+];
 const JSON_SAMPLES: [&str; 6] = ["null", "0", "\"\"", "[]", "{}", r#"{"unknown":[{}]}"#];
 
 /// Turns the module that cargo builds for `wasm32-unknown-unknown` into a component.
@@ -101,29 +109,37 @@ impl Check<'_> {
         self.script
             .edit(&author(), vec![Edit::Insert { after: None, rows }])?;
         let ids: Vec<_> = self.script.rows().iter().map(|row| row.id).collect();
-        for data in JSON_SAMPLES {
-            let data = ExtValue::parse(data.to_owned()).map_err(std::io::Error::from)?;
-            self.plugin.write_data(Some(data))?;
-            self.render(ids[0])?;
+        let timed = FieldEdit::SetTime {
+            id: ids[1],
+            time: Time::new(Some(1_000), Some(2_500))?,
+        };
+        self.script.edit(&author(), vec![Edit::Field(timed)])?;
+
+        let surfaces: Vec<_> = self.installed.manifest().surfaces.iter().copied().collect();
+        for json in JSON_SAMPLES {
+            let value = ExtValue::parse(json.to_owned()).map_err(std::io::Error::from)?;
+            self.plugin.write_data(Some(value.clone()))?;
+            let setting = FieldEdit::SetExt {
+                id: RowId::SCRIPT,
+                ns: self.installed.manifest().namespace.clone(),
+                value,
+            };
+            self.script.edit(&author(), vec![Edit::Field(setting)])?;
+            for surface in &surfaces {
+                let row = Some(ids[0]);
+                self.render(View {
+                    surface: *surface,
+                    row,
+                })?;
+            }
         }
 
-        for id in ids {
-            if let Some(tree) = self.render(id)? {
-                for event in events(id, &tree) {
-                    self.update(event)?;
-                    self.render(id)?;
-                }
+        for surface in surfaces {
+            for view in views(surface, &ids, &self.script) {
+                self.try_view(view)?;
             }
-            let action = "\0unknown".to_owned();
-            self.update(Event::Action { row: id, action })?;
-            let slot = "\0unknown".to_owned();
-            let value = SlotValue::Number(f64::NAN);
-            self.update(Event::SlotChanged {
-                row: id,
-                slot,
-                value,
-            })?;
         }
+        self.export(&ids)?;
         for output in [Ok(String::new()), Err("failed".to_owned())] {
             for row in [None, self.script.rows().last()] {
                 let (id, output) = ("\0unknown".to_owned(), output.clone());
@@ -133,9 +149,54 @@ impl Check<'_> {
         Ok(())
     }
 
-    fn render(&mut self, id: RowId) -> Result<Option<UiTree>> {
-        let answer = self.plugin.render(&self.script, id)?;
-        self.settle(|| format!("render row {id}"), answer)
+    fn try_view(&mut self, view: View) -> Result<()> {
+        if let Some(tree) = self.render(view)? {
+            for event in events(view, &tree) {
+                self.update(event)?;
+                self.render(view)?;
+            }
+        }
+        let action = "\0unknown".to_owned();
+        self.update(Event::Action { view, action })?;
+        let slot = "\0unknown".to_owned();
+        let value = SlotValue::Number(f64::NAN);
+        self.update(Event::SlotChanged { view, slot, value })
+    }
+
+    /// Goes through the script in two steps, with options that the plugin may never have written.
+    fn export(&mut self, ids: &[RowId]) -> Result<()> {
+        if !self
+            .installed
+            .manifest()
+            .surfaces
+            .contains(&Surface::ExportTarget)
+        {
+            return Ok(());
+        }
+        let (first, last) = ids.split_at(ids.len() / 2);
+        for options in JSON_SAMPLES {
+            let mut state = None;
+            for (ids, is_last) in [(first, false), (last, true)] {
+                let rows = ids.iter().map(|id| (*id, Voice::None)).collect();
+                let event = Event::Export(ExportStep {
+                    options: options.to_owned(),
+                    state,
+                    rows,
+                    is_last,
+                });
+                let answer = self.plugin.update(&self.script, event)?;
+                let Some(reply) = self.settle(|| format!("export with {options}"), answer)? else {
+                    break;
+                };
+                state = reply.part.and_then(|part| part.state);
+            }
+        }
+        Ok(())
+    }
+
+    fn render(&mut self, view: View) -> Result<Option<UiTree>> {
+        let answer = self.plugin.render(&self.script, view)?;
+        self.settle(|| format!("render {view:?}"), answer)
     }
 
     fn update(&mut self, event: Event) -> Result<()> {
@@ -145,17 +206,13 @@ impl Check<'_> {
             let call = format!("update {event:?}");
             let answer = self.plugin.update(&self.script, event)?;
             let Some(Reply {
-                writes,
-                data,
-                reads,
-                ..
+                edits, data, reads, ..
             }) = self.settle(|| call.clone(), answer)?
             else {
                 continue;
             };
-            if !writes.is_empty() {
-                let edits = writes.into_iter().map(|w| Edit::Field(FieldEdit::from(w)));
-                self.script.edit(&author(), edits.collect())?;
+            if !edits.is_empty() {
+                self.script.edit(&author(), edits)?;
             }
             if let Some(data) = data {
                 self.plugin.write_data(data)?;
@@ -191,12 +248,28 @@ fn author() -> ClientId {
     "check".to_owned().into()
 }
 
-fn events(row: RowId, tree: &UiTree) -> Vec<Event> {
+fn views(surface: Surface, ids: &[RowId], script: &Script) -> Vec<View> {
+    let is_taken = |id: &&RowId| {
+        let row = script.rows().get(**id);
+        row.is_some_and(|row| surface.takes(row.kind))
+    };
+    let view = |row| View { surface, row };
+    match surface.scope() {
+        Scope::Line | Scope::Row => {
+            let ids = ids.iter().filter(is_taken);
+            ids.map(|id| view(Some(*id))).collect()
+        }
+        Scope::Script | Scope::Any => vec![view(None), view(ids.last().copied())],
+        Scope::Pc => vec![view(None)],
+    }
+}
+
+fn events(view: View, tree: &UiTree) -> Vec<Event> {
     let mut events = Vec::new();
     for node in tree.nodes() {
         let mut change = |slot: &str, value| {
             events.push(Event::SlotChanged {
-                row,
+                view,
                 slot: slot.to_owned(),
                 value,
             });
@@ -214,7 +287,27 @@ fn events(row: RowId, tree: &UiTree) -> Vec<Event> {
             }
             UiKind::Button { action, .. } | UiKind::Audio(Audio { action, .. }) => {
                 let action = action.clone();
-                events.push(Event::Action { row, action });
+                events.push(Event::Action { view, action });
+                continue;
+            }
+            UiKind::Switch(Switch { slot, value, .. }) => {
+                for value in [!value, *value] {
+                    change(slot, SlotValue::Boolean(value));
+                }
+                continue;
+            }
+            UiKind::ToggleGroup(ToggleGroup { slot, options, .. }) => {
+                for option in options {
+                    change(slot, SlotValue::Texts(vec![option.value.clone()]));
+                }
+                change(slot, SlotValue::Texts(vec!["\0unknown".to_owned()]));
+                change(slot, SlotValue::Unset);
+                continue;
+            }
+            UiKind::TextField(TextField { slot, .. }) => {
+                for text in TEXT_SAMPLES {
+                    change(slot, SlotValue::Text(text.to_owned()));
+                }
                 continue;
             }
             UiKind::Slider(slider) => {

@@ -1,6 +1,6 @@
-package viiiv:plugin@0.1.0;
+package viiiv:plugin@0.2.0;
 
-/// Plugins import nothing: they receive rows as data and return requests that the Host checks and performs.
+/// Plugins import nothing: they receive the script as data and return requests that the Host checks and performs.
 /// The Host may replace the instance between any two calls, so state belongs in ext, or in `data` if it can be made again.
 /// Every chain of calls starts with a person, so what it writes counts as chosen by that person.
 world plugin {
@@ -26,13 +26,60 @@ interface api {
     tier: tier,
     /// The only namespace this plugin writes to. It can always read it. No two installed plugins share one.
     namespace: string,
+    /// Where the plugin shows something. It is asked for nothing else.
+    surfaces: list<surface>,
     capabilities: list<capability>,
+  }
+
+  /// A place in the app. It decides the `subject` of the view.
+  enum surface {
+    // About the script.
+    /// The speakers to choose from.
+    speaker-picker,
+
+    // About a line.
+    /// What is at hand while writing.
+    line-form,
+    /// Marks what a line has. An `audio` node here is the voice of the line, which others can play and export.
+    line-row,
+    /// Suggestions and remarks to accept or change.
+    line-popover,
+
+    // About a line or a section.
+    /// Values to adjust.
+    inspector,
+    /// Fine adjustments that need room.
+    drawer,
+
+    // About the script.
+    /// An overview or a time axis.
+    bottom-panel,
+    /// Material along the time.
+    timeline-track,
+    /// Another way to see the script, on the whole screen.
+    mode-view,
+    /// A way out of the app and its options. Only a plugin with this surface can run `export`.
+    export-target,
+    /// Defaults of the script.
+    settings-page,
+
+    // About this PC, without a script.
+    /// Servers and the plugin's own upkeep.
+    plugin-page,
+
+    // About a row if one is given, or else about the script.
+    /// A short question or choice.
+    modal,
   }
 
   /// Everything beyond the plugin's own namespace. The user approves each one exactly as declared.
   variant capability {
     /// Read the ext of another namespace.
     read-ext(string),
+    /// Read and replace the ext that the script itself has in any namespace.
+    manage-settings,
+    /// Read the voices that other plugins have made. A plugin that declares it cannot export without the approval.
+    read-voices,
     run-command(command),
     /// Ask a server through the Host.
     connect-http(endpoint),
@@ -84,6 +131,34 @@ interface api {
     plugin-data,
   }
 
+  record view {
+    surface: surface,
+    subject: subject,
+  }
+
+  variant subject {
+    row(row),
+    script(script),
+    none,
+  }
+
+  record script {
+    /// The name of its folder. No two scripts of a project share one.
+    name: string,
+    /// How many rows there are.
+    total: u32,
+    /// Up to 50 rows around the one where the person is, in script order.
+    rows: list<row>,
+  }
+
+  /// Comes with every call.
+  record context {
+    /// One value per plugin, PC and choice of servers, for what can be made again, such as a list that a server returned.
+    data: option<json>,
+    /// The ext of the script itself, such as its speakers, in the same namespaces as in `row`.
+    settings: list<ext>,
+  }
+
   enum row-kind {
     line,
     section,
@@ -93,8 +168,15 @@ interface api {
     id: row-id,
     kind: row-kind,
     text: string,
+    time: time,
     /// The plugin's own namespace and the approved `read-ext` ones, where set.
     ext: list<ext>,
+  }
+
+  /// When a line is heard, in milliseconds from the start of the script. It never ends before it starts. A section has none.
+  record time {
+    start-ms: option<u32>,
+    end-ms: option<u32>,
   }
 
   record ext {
@@ -105,7 +187,7 @@ interface api {
   }
 
   /// The parent is a `stack` in the same list; exactly one node has none. Siblings keep the order of the list.
-  /// A tree has at most 1,000 nodes, 16 levels, and 2,000 bars and options in total.
+  /// A tree has at most 1,000 nodes, 16 levels, and 2,000 bars and options in total. No two inputs share a `slot`.
   record ui-node {
     id: string,
     parent: option<string>,
@@ -120,6 +202,9 @@ interface api {
     select(select),
     canvas(canvas),
     audio(audio),
+    %switch(%switch),
+    toggle-group(toggle-group),
+    text-field(text-field),
   }
 
   enum direction {
@@ -153,6 +238,31 @@ interface api {
     label: string,
   }
 
+  record %switch {
+    slot: string,
+    label: string,
+    value: bool,
+  }
+
+  /// Choices that are all in sight.
+  record toggle-group {
+    slot: string,
+    label: string,
+    /// Each is the `value` of an option. At most one unless `is-multiple`.
+    values: list<string>,
+    options: list<choice>,
+    is-multiple: bool,
+  }
+
+  record text-field {
+    slot: string,
+    label: string,
+    value: string,
+    /// Shown while the field is empty.
+    placeholder: string,
+    is-multiline: bool,
+  }
+
   /// Plays a file in the `artifacts` folder. While it is missing, pressing sends `action`, which should make it.
   record audio {
     label: string,
@@ -173,52 +283,139 @@ interface api {
   variant event {
     /// A button was pressed.
     action(action),
-    /// A person settled the value of a slider, select or canvas.
+    /// A person settled the value of an input.
     slot-changed(slot-change),
     /// The answer to `read-rows`, in script order.
     rows(list<row>),
     job-finished(job-result),
+    /// Asks for the next part of the file of an `export` task. The answer is one `export-part` and nothing else.
+    %export(export-rows),
   }
 
   record action {
-    row: row,
+    view: view,
     action: string,
   }
 
   record slot-change {
-    row: row,
+    view: view,
     slot: string,
     value: slot-value,
   }
 
   variant slot-value {
-    /// Back to the fallback.
+    /// Back to the fallback, or nothing chosen.
     unset,
+    boolean(bool),
     number(f64),
     numbers(list<f64>),
     text(string),
+    /// Of a `toggle-group`, never empty.
+    texts(list<string>),
   }
 
   record job-result {
     id: string,
     /// The row of the job, unchanged since the job started. The Host drops the result if the row changed.
     row: option<row>,
-    /// Standard output or the response body, or why the job failed.
+    /// Standard output, the response body or the last `state` of an export, or why the job failed.
     output: result<string, string>,
+  }
+
+  record export-rows {
+    /// The one of the `export-call`.
+    options: json,
+    /// The one of the last answer, or none for the first part.
+    state: option<json>,
+    /// The next rows in script order. All parts together have every row as it was at one moment.
+    rows: list<export-row>,
+    is-last: bool,
+  }
+
+  record export-row {
+    row: row,
+    voice: voice,
+  }
+
+  variant voice {
+    /// No plugin gives this row a voice, or `read-voices` is not declared.
+    none,
+    /// The row should have a voice, but the file is not made for it as it is now.
+    missing,
+    ready(voice-file),
+  }
+
+  record voice-file {
+    name: string,
+    size: u64,
+    /// The first 512 bytes.
+    head: list<u8>,
   }
 
   variant request {
     write-ext(ext-write),
+    write-time(time-write),
+    insert-rows(row-insert),
+    /// Needs `manage-settings`.
+    write-settings(list<setting>),
     /// Replaces `data`. At most 1 MiB.
     write-data(option<json>),
     read-rows(row-range),
     start-job(job),
+    export-part(export-part),
   }
 
-  /// Writes to the plugin's own namespace, in a row that came with the event. No value removes the ext.
+  /// Writes to the plugin's own namespace, in a row that came with the event or, without one, in the script itself. No value removes the ext.
   record ext-write {
-    row: row-id,
+    row: option<row-id>,
     value: option<json>,
+  }
+
+  /// The row is a line that came with the event.
+  record time-write {
+    row: row-id,
+    time: time,
+  }
+
+  record row-insert {
+    /// A row that came with the event, or none for the end of the script.
+    after: option<row-id>,
+    rows: list<new-row>,
+  }
+
+  record new-row {
+    kind: row-kind,
+    text: string,
+    time: time,
+  }
+
+  /// No value removes the ext.
+  record setting {
+    namespace: string,
+    value: option<json>,
+  }
+
+  record export-part {
+    /// Follow the pieces of the earlier parts.
+    pieces: list<piece>,
+    /// Comes back with the next rows.
+    state: option<json>,
+    /// Goes before all pieces, for a header that depends on them. Only the last part may have it.
+    head: list<u8>,
+  }
+
+  variant piece {
+    text(string),
+    /// This many zero bytes.
+    zeros(u64),
+    voice(voice-slice),
+  }
+
+  /// Bytes from the voice of a row that came with the event.
+  record voice-slice {
+    row: row-id,
+    offset: u64,
+    length: u64,
   }
 
   record row-range {
@@ -238,6 +435,14 @@ interface api {
   variant task {
     run-command(command-call),
     send-http(http-call),
+    /// Makes a file for the person from the whole script. Has no `row`.
+    %export(export-call),
+  }
+
+  record export-call {
+    /// A file name without folders. The Host puts the file in the `exports` folder of the project and replaces an earlier one.
+    file: string,
+    options: json,
   }
 
   record command-call {
@@ -262,10 +467,9 @@ interface api {
   /// Called once, when the plugin is installed.
   describe: func() -> manifest;
 
-  /// `data` is one value per plugin, PC and choice of servers, for what can be made again, such as a list that a server returned.
-  render: func(row: row, data: option<json>) -> list<ui-node>;
+  render: func(view: view, context: context) -> list<ui-node>;
 
   /// The Host performs either all requests or none. An error is shown to the user.
-  /// One answer has at most 1,000 writes, 1,000 rows to read over all ranges, and 16 jobs.
-  update: func(event: event, data: option<json>) -> result<list<request>, string>;
+  /// One answer has at most 1,000 writes, 10,000 rows to insert, 1,000 rows to read over all ranges, and 16 jobs.
+  update: func(event: event, context: context) -> result<list<request>, string>;
 }

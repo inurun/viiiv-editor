@@ -1,5 +1,6 @@
 use viiiv_plugin::{
-    Button, Direction, Event, ExtWrite, Guest, Manifest, Request, Row, Tier, UiKind, UiNode,
+    Button, Context, Direction, Event, ExtWrite, Guest, Manifest, Request, Row, Subject, Surface,
+    Tier, UiKind, UiNode, View,
 };
 
 const NAMESPACE: &str = "my-plugin";
@@ -14,12 +15,14 @@ impl Guest for MyPlugin {
             version: env!("CARGO_PKG_VERSION").into(),
             tier: Tier::ThirdParty,
             namespace: NAMESPACE.into(),
+            surfaces: vec![Surface::Inspector],
             capabilities: Vec::new(),
         }
     }
 
-    fn render(row: Row, _data: Option<String>) -> Vec<UiNode> {
-        let label = if is_marked(&row) { "★" } else { "☆" };
+    fn render(view: View, _context: Context) -> Vec<UiNode> {
+        let is_marked = matches!(&view.subject, Subject::Row(row) if is_marked(row));
+        let label = if is_marked { "★" } else { "☆" };
         vec![
             UiNode {
                 id: "root".into(),
@@ -37,13 +40,18 @@ impl Guest for MyPlugin {
         ]
     }
 
-    fn update(event: Event, _data: Option<String>) -> Result<Vec<Request>, String> {
-        let row = match event {
-            Event::Action(event) if event.action == TOGGLE => event.row,
-            _ => return Ok(Vec::new()),
+    fn update(event: Event, _context: Context) -> Result<Vec<Request>, String> {
+        let Event::Action(event) = event else {
+            return Ok(Vec::new());
         };
+        let Subject::Row(row) = event.view.subject else {
+            return Ok(Vec::new());
+        };
+        if event.action != TOGGLE {
+            return Ok(Vec::new());
+        }
         Ok(vec![Request::WriteExt(ExtWrite {
-            row: row.id,
+            row: Some(row.id),
             value: (!is_marked(&row)).then(|| "true".into()),
         })])
     }
@@ -59,37 +67,46 @@ viiiv_plugin::export!(MyPlugin);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viiiv_plugin::{Action, Ext, RowKind};
+    use viiiv_plugin::{Action, Ext, RowKind, Time};
 
-    fn row(ext: Vec<Ext>) -> Row {
-        Row {
+    fn view(ext: Vec<Ext>) -> View {
+        let row = Row {
             id: 1,
             kind: RowKind::Line,
             text: "こんにちは".into(),
+            time: Time::UNSET,
             ext,
+        };
+        View {
+            surface: Surface::Inspector,
+            subject: Subject::Row(row),
         }
     }
 
     #[test]
     fn a_marked_row_is_shown_and_unmarked() {
-        let marked = row(vec![Ext {
+        let context = || Context {
+            data: None,
+            settings: Vec::new(),
+        };
+        let marked = view(vec![Ext {
             namespace: NAMESPACE.into(),
             auto: false,
             value: "true".into(),
         }]);
 
-        let nodes = MyPlugin::render(marked.clone(), None);
+        let nodes = MyPlugin::render(marked.clone(), context());
         assert!(matches!(&nodes[1].kind, UiKind::Button(button) if button.label == "★"));
 
         let event = Event::Action(Action {
-            row: marked,
+            view: marked,
             action: TOGGLE.into(),
         });
-        let requests = MyPlugin::update(event, None).unwrap();
+        let requests = MyPlugin::update(event, context()).unwrap();
         assert!(matches!(
             requests.as_slice(),
             [Request::WriteExt(ExtWrite {
-                row: 1,
+                row: Some(1),
                 value: None
             })]
         ));

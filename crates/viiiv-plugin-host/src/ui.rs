@@ -50,6 +50,33 @@ pub struct Choice {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Switch {
+    pub slot: String,
+    pub label: String,
+    pub value: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleGroup {
+    pub slot: String,
+    pub label: String,
+    pub values: Vec<String>,
+    pub options: Vec<Choice>,
+    pub is_multiple: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextField {
+    pub slot: String,
+    pub label: String,
+    pub value: String,
+    pub placeholder: String,
+    pub is_multiline: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Audio {
     pub label: String,
@@ -60,7 +87,7 @@ pub struct Audio {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum UiKind {
     Stack { direction: Direction },
     Text { text: String },
@@ -69,6 +96,9 @@ pub enum UiKind {
     Select(Select),
     Canvas(Canvas),
     Audio(Audio),
+    Switch(Switch),
+    ToggleGroup(ToggleGroup),
+    TextField(TextField),
 }
 
 /// Serializes to the `UiNode` of `packages/ui-tree`.
@@ -166,8 +196,28 @@ fn find_flaw(nodes: &[UiNode]) -> Option<(Flaw, &str)> {
                 if !slots.insert(&select.slot) {
                     return Some((Flaw::Slot, id));
                 }
-                if !has_valid_choices(select) {
+                if !are_valid_choices(&select.options, select.value.iter()) {
                     return Some((Flaw::Choice, id));
+                }
+                continue;
+            }
+            UiKind::ToggleGroup(group) => {
+                items += group.options.len();
+                if items > MAX_ITEMS {
+                    return Some((Flaw::Items, id));
+                }
+                if !slots.insert(&group.slot) {
+                    return Some((Flaw::Slot, id));
+                }
+                let is_too_many = !group.is_multiple && group.values.len() > 1;
+                if is_too_many || !are_valid_choices(&group.options, group.values.iter()) {
+                    return Some((Flaw::Choice, id));
+                }
+                continue;
+            }
+            UiKind::Switch(Switch { slot, .. }) | UiKind::TextField(TextField { slot, .. }) => {
+                if !slots.insert(slot) {
+                    return Some((Flaw::Slot, id));
                 }
                 continue;
             }
@@ -237,11 +287,19 @@ fn find_flaw(nodes: &[UiNode]) -> Option<(Flaw, &str)> {
         .or_else(|| find(Flaw::Depth, &|depth| depth.is_some_and(|d| *d > MAX_DEPTH)))
 }
 
-fn has_valid_choices(Select { value, options, .. }: &Select) -> bool {
-    let mut known = HashSet::from([""]);
-    let is_unique = options.iter().all(|option| known.insert(&option.value));
-    let is_known = |value: &str| !value.is_empty() && known.contains(value);
-    is_unique && value.as_deref().is_none_or(is_known)
+/// Every option may be chosen once.
+fn are_valid_choices<'a>(options: &[Choice], chosen: impl Iterator<Item = &'a String>) -> bool {
+    let mut left = HashSet::new();
+    let mut options = options.iter().map(|option| option.value.as_str());
+    options.all(|value| !value.is_empty() && left.insert(value)) && { chosen }
+        .all(|value| left.remove(value.as_str()))
+}
+
+fn choices(options: Vec<api::Choice>) -> Vec<Choice> {
+    let options = options.into_iter();
+    options
+        .map(|api::Choice { value, label }| Choice { value, label })
+        .collect()
 }
 
 impl From<api::UiNode> for UiNode {
@@ -265,11 +323,26 @@ impl From<api::UiNode> for UiNode {
             api::UiKind::Select(select) => UiKind::Select(Select {
                 slot: select.slot,
                 value: select.value,
-                options: select
-                    .options
-                    .into_iter()
-                    .map(|api::Choice { value, label }| Choice { value, label })
-                    .collect(),
+                options: choices(select.options),
+            }),
+            api::UiKind::Switch(switch) => UiKind::Switch(Switch {
+                slot: switch.slot,
+                label: switch.label,
+                value: switch.value,
+            }),
+            api::UiKind::ToggleGroup(group) => UiKind::ToggleGroup(ToggleGroup {
+                slot: group.slot,
+                label: group.label,
+                values: group.values,
+                options: choices(group.options),
+                is_multiple: group.is_multiple,
+            }),
+            api::UiKind::TextField(field) => UiKind::TextField(TextField {
+                slot: field.slot,
+                label: field.label,
+                value: field.value,
+                placeholder: field.placeholder,
+                is_multiline: field.is_multiline,
             }),
             api::UiKind::Audio(audio) => UiKind::Audio(Audio {
                 label: audio.label,

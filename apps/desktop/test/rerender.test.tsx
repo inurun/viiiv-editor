@@ -41,6 +41,7 @@ const host = vi.hoisted(() => ({
 
 const panel = (id: number) => ({
   ver: 2,
+  view: { surface: "inspector", row: id },
   row: hostRow(id),
   plugins: [
     {
@@ -80,7 +81,7 @@ vi.mock("@tauri-apps/api/core", () => {
         count: number;
         id: number;
         text: string;
-        row: number;
+        view: { row: number };
         value: number;
         changed: { listener: (message: unknown) => void };
       },
@@ -106,7 +107,7 @@ vi.mock("@tauri-apps/api/core", () => {
       }
       if (command === "panel") {
         await host.panelGate;
-        return panel(args.row);
+        return panel(args.view.row);
       }
       if (command === "plugin_slot") {
         host.sent.push(args);
@@ -215,7 +216,7 @@ test("moving a slider of a plugin re-renders no row and reaches the Host once", 
   await settle(() => slider.dispatchEvent(new Event("pointerup", { bubbles: true })));
   const change = {
     script: "default",
-    row: 9,
+    view: { surface: "inspector", row: 9 },
     plugin: "test.plugin",
     slot: "speed",
     value: 0.7,
