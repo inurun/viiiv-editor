@@ -63,6 +63,11 @@ pub enum CatalogState {
 #[serde(rename_all = "camelCase")]
 pub struct PluginView {
     id: PluginId,
+    /// The id if the store does not know the plugin.
+    name: String,
+    description: String,
+    /// Where it shows something while it is enabled.
+    surfaces: Vec<Surface>,
     version: String,
     tier: Tier,
     is_sideloaded: bool,
@@ -507,6 +512,9 @@ impl State {
         });
         PluginView {
             id: manifest.id.clone(),
+            name: offer.map_or_else(|| manifest.id.as_str().to_owned(), |o| o.name.clone()),
+            description: offer.map_or_else(String::new, |offer| offer.description.clone()),
+            surfaces: manifest.surfaces.iter().copied().collect(),
             version: manifest.version.to_string(),
             tier: manifest.tier,
             is_sideloaded: self.is_sideloaded(&manifest.id),

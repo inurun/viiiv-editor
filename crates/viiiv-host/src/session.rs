@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use viiiv_core::{
     Body, ClientId, Commit, Durability, Edit, Error, FieldEdit, Handled, Kind, Namespace, NewRow,
-    Op, Request, Result, RowId, Script, Time, Ver,
+    Op, Request, Result, Row, RowId, Script, Time, Ver,
 };
 
 use crate::desk::Reported;
@@ -25,6 +25,8 @@ pub fn describe(error: &Error) -> String {
 
 const MAX_WINDOW: usize = 1_000;
 const MAX_MATCHES: usize = 100;
+/// Of the outline, which a person looks through at once.
+const MAX_SECTIONS: usize = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RowView {
@@ -107,16 +109,51 @@ impl Session {
     }
 
     pub fn search(&self, query: &str) -> Vec<Match> {
+        self.find(MAX_MATCHES, |row| row.text.contains(query))
+    }
+
+    /// The sections, which divide the script.
+    pub fn outline(&self) -> Vec<Match> {
+        self.find(MAX_SECTIONS, |row| row.kind == Kind::Section)
+    }
+
+    fn find(&self, max: usize, is_wanted: impl Fn(&Row) -> bool) -> Vec<Match> {
         let rows = self.order.iter().enumerate();
         rows.filter_map(|(index, id)| Some((index, self.script.rows().get(*id)?)))
-            .filter(|(_, row)| row.text.contains(query))
-            .take(MAX_MATCHES)
+            .filter(|(_, row)| is_wanted(row))
+            .take(max)
             .map(|(index, row)| Match {
                 index,
                 id: row.id,
                 text: row.text.clone(),
             })
             .collect()
+    }
+
+    /// Changes every row that has `query`. Undo takes all of it back at once. Returns how many there were.
+    pub fn replace(
+        &mut self,
+        author: &ClientId,
+        query: &str,
+        replacement: &str,
+        base: Ver,
+    ) -> Reported<usize> {
+        if query.is_empty() {
+            return Err("nothing to search for".to_owned());
+        }
+        let rows = self.script.rows().iter();
+        let found = rows.filter(|row| row.text.contains(query));
+        let edits: Vec<_> = found
+            .map(|row| FieldEdit::SetText {
+                id: row.id,
+                text: row.text.replace(query, replacement).into(),
+            })
+            .collect();
+        let count = edits.len();
+        if count > 0 {
+            self.set_fields(author, edits, base)?;
+        }
+        Ok(count)
     }
 
     pub fn insert(
@@ -126,13 +163,27 @@ impl Session {
         kind: Kind,
         text: &str,
     ) -> Reported<RowId> {
-        let row = NewRow {
+        self.insert_all(author, after, kind, vec![text.into()])
+    }
+
+    /// Undo takes all of the rows back at once. Returns the first of them.
+    pub fn insert_all(
+        &mut self,
+        author: &ClientId,
+        after: Option<RowId>,
+        kind: Kind,
+        texts: Vec<Box<str>>,
+    ) -> Reported<RowId> {
+        if texts.is_empty() {
+            return Err("nothing to insert".to_owned());
+        }
+        let rows = texts.into_iter().map(|text| NewRow {
             kind,
-            text: text.into(),
+            text,
             time: Time::default(),
             ext: Vec::new(),
-        };
-        let rows = vec![row];
+        });
+        let rows = rows.collect();
         // An insertion never conflicts, so what the author has seen does not matter.
         let commit = self.edit(author, vec![Edit::Insert { after, rows }], 0)?;
         Ok(commit.first_id)
@@ -291,7 +342,28 @@ mod tests {
 
         session.flush().unwrap();
         drop(session);
-        let session = Session::open(&dir).unwrap();
+        let mut session = Session::open(&dir).unwrap();
+        assert_eq!(texts(&session), ["b", "d"].map(Box::from));
+
+        let heading = session.insert(&author, None, Kind::Section, "e").unwrap();
+        let more = ["bb", "f"].map(Box::from).to_vec();
+        let added = session.insert_all(&author, Some(heading), Kind::Line, more);
+        let added = added.unwrap();
+        assert_indexed(&session);
+        let outline: Vec<_> = session.outline().iter().map(|m| (m.index, m.id)).collect();
+        assert_eq!(outline, [(2, heading)]);
+        assert_eq!(session.replace(&author, "b", "x", Ver::MAX), Ok(2));
+        assert_eq!(texts(&session), ["x", "d", "e", "xx", "f"].map(Box::from));
+        assert_eq!(session.replace(&author, "b", "x", Ver::MAX), Ok(0));
+        assert!(session.replace(&author, "", "x", Ver::MAX).is_err());
+        session.undo(&author).unwrap();
+        let rows = [added, heading].map(|id| Edit::Delete { id }).to_vec();
+        session.commit(&author, rows, Ver::MAX).unwrap();
+        assert_indexed(&session);
+        session.undo(&author).unwrap();
+        assert_eq!(texts(&session), ["b", "d", "e", "bb", "f"].map(Box::from));
+        session.undo(&author).unwrap();
+        session.undo(&author).unwrap();
         assert_eq!(texts(&session), ["b", "d"].map(Box::from));
         drop(session);
         fs::remove_dir_all(dir).unwrap();

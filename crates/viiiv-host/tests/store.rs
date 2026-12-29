@@ -359,7 +359,12 @@ fn a_changed_or_mislabelled_file_is_refused_and_leaves_the_old_version() {
             assert!(host.install(offer).is_err(), "{id} {tier}");
         }
     }
-    assert_eq!(host.plugin(), before);
+    // The catalog lists the plugin no more, and only it knows these two.
+    let mut after = host.plugin();
+    for key in ["name", "description"] {
+        after[key] = before[key].clone();
+    }
+    assert_eq!(after, before);
     assert_eq!(host.packages().len(), 1);
     assert_eq!(host.restart().plugin()["version"], "0.1.0");
 }
