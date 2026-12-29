@@ -3,14 +3,7 @@ import { once } from "node:events";
 import { request } from "node:http";
 import { after, before, test } from "node:test";
 
-import {
-  Close,
-  FRAMES_PER_SECOND,
-  MAX_CLIENTS,
-  MAX_CONNECTIONS,
-  MAX_FRAME_BURST,
-  MAX_ROOMS,
-} from "../src/limits.ts";
+import { Close, MAX_CLIENTS, MAX_CONNECTIONS, MAX_ROOMS } from "../src/limits.ts";
 import { AUDIENCE, createKey, issue, ISSUER, listenLocally } from "./issuer.ts";
 import { createRoom, listen, startRelay } from "./relay.ts";
 
@@ -169,28 +162,19 @@ test("the devices of all rooms of a user count together", async () => {
   await until(async () => (await statusOf(issue(key, { sub: "connections" }))) === 101);
 });
 
-// A slow machine may take so long for the first frames that the Relay allows them all, so more follow.
-function flood(socket: WebSocket, frame: Uint8Array<ArrayBuffer>) {
-  const send = (count: number) => {
-    for (let at = 0; at < count; at++) socket.send(frame);
-  };
-  send(2 * MAX_FRAME_BURST);
-  const more = setInterval(() => send(2 * FRAMES_PER_SECOND), 1_000);
-  const stop = () => clearInterval(more);
-  socket.addEventListener("close", stop);
-  return stop;
-}
-
 test("whoever sends too many frames is closed", async () => {
-  // Pings wait behind the flood, so the short silence limit of the others could come first.
-  const { url, close } = await startRelay(auth);
+  // The real limits are in meter.test.ts. A slow machine passes frames on no faster than they allow.
+  const limits = { MAX_FRAME_BURST: 20, FRAMES_PER_SECOND: 0.1 };
+  const { url, close } = await startRelay(auth, undefined, limits);
+  const flood = (socket: WebSocket, frame: Uint8Array<ArrayBuffer>) => {
+    for (let at = 0; at <= 2 * limits.MAX_FRAME_BURST; at++) socket.send(frame);
+  };
   try {
     const room = createRoom();
     const server = await host("frames", room, url);
     const device = await client(room, url);
-    const stop = flood(device.socket, Uint8Array.of(9));
+    flood(device.socket, Uint8Array.of(9));
     assert.equal(await device.next(), `close ${Close.tooMany}`);
-    stop();
     assert.equal(server.socket.readyState, WebSocket.OPEN);
     const closed = once(server.socket, "close");
     flood(server.socket, Uint8Array.of(9, 0, 0, 0, 0));

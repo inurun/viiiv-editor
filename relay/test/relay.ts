@@ -1,22 +1,41 @@
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { createTestHarness } from "wrangler";
 
 // What `cf build` makes of cloudflare.config.ts, which the harness cannot read itself.
 const BUILT = `${import.meta.dirname}/../.cloudflare/output/v1/workers/default`;
 
+// A copy with other constants, for limits that a slow machine cannot reach.
+async function copyWith(constants: Record<string, number>, main: string) {
+  const root = await mkdtemp(join(tmpdir(), "viiiv-relay-"));
+  await cp(BUILT, root, { recursive: true });
+  let code = await readFile(join(root, main), "utf8");
+  for (const [name, value] of Object.entries(constants)) {
+    const parts = code.split(new RegExp(`^var ${name} = .*;$`, "m"));
+    if (parts.length !== 2) throw new Error(`${name} is not in the Worker once`);
+    code = parts.join(`var ${name} = ${value};`);
+  }
+  await writeFile(join(root, main), code);
+  return root;
+}
+
 export async function startRelay(
   vars: Record<string, number | string> = {},
   // How many connections a visitor may open in a minute.
   limit?: number,
+  constants?: Record<string, number>,
 ) {
   const built = JSON.parse(await readFile(`${BUILT}/worker.config.json`, "utf8"));
+  const main = `bundle/${built.manifest.mainModule}`;
+  const root = constants ? await copyWith(constants, main) : BUILT;
   const config = {
     name: built.name,
-    main: `bundle/${built.manifest.mainModule}`,
+    main,
     no_bundle: true,
     compatibility_date: built.compatibilityDate,
     compatibility_flags: built.compatibilityFlags,
@@ -28,7 +47,7 @@ export async function startRelay(
       ],
     }),
   };
-  const server = createTestHarness({ root: BUILT, workers: [{ config }] });
+  const server = createTestHarness({ root, workers: [{ config }] });
   const { url } = await server.listen();
   return {
     url: url.origin.replace(/^http/, "ws"),
@@ -38,7 +57,10 @@ export async function startRelay(
       const tables = await storage.exec("SELECT name FROM sqlite_master");
       return tables.some((table) => table["name"] === "_cf_METADATA");
     },
-    close: () => server.close(),
+    async close() {
+      await server.close();
+      if (constants) await rm(root, { recursive: true });
+    },
   };
 }
 
