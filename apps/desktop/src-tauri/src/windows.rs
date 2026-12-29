@@ -109,6 +109,13 @@ pub(crate) fn close<R: Runtime>(app: &AppHandle<R>, label: &str) -> Reported<()>
     closed.map_err(|error| error.to_string())
 }
 
+pub(crate) fn rename<R: Runtime>(app: &AppHandle<R>, label: &str, title: &str) -> Reported<()> {
+    // The main window has the name of the app.
+    let window = app.get_webview_window(label).filter(|_| label != MAIN);
+    let renamed = window.map_or(Ok(()), |window| window.set_title(title));
+    renamed.map_err(|error| error.to_string())
+}
+
 pub(crate) fn reload<R: Runtime>(app: &AppHandle<R>, label: &str) -> Reported<()> {
     let window = app.get_webview_window(label);
     let reloaded = window.map_or(Ok(()), |window| window.eval("location.reload()"));
@@ -204,6 +211,9 @@ mod tests {
         let joined = joined_label("abc").unwrap();
         for command in [
             "remote",
+            "rename_project",
+            "rename_script",
+            "delete_script",
             "offer_pairing",
             "sideload_plugin",
             "join_host",

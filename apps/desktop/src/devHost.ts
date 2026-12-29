@@ -13,8 +13,8 @@ import type { SlotValue } from "@viiiv/ui-tree";
 import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
 import { panel, run as runPlugin, send } from "./devPanel";
-import type { DevRow } from "./devPlugins";
-import { projectOf, runProjects } from "./devProjects";
+import { SPEAKER, type DevRow } from "./devPlugins";
+import { projectOf, renameScript, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
 import { enabled } from "./devStore";
 import type { News, ScriptView } from "./ipc";
@@ -44,6 +44,7 @@ type Script = {
 
 type Args = {
   script: string;
+  to: string;
   changed: (news: News) => void;
   start: number;
   count: number;
@@ -209,7 +210,7 @@ function scriptOf(name: string) {
 }
 
 function viewOf(name: string, query: string): ScriptView {
-  const { rows, editedMs } = scriptOf(name).script;
+  const { rows, editedMs, settings } = scriptOf(name).script;
   const lines = rows.filter(({ kind }) => kind === "line");
   const wanted = query.trim().toLowerCase();
   const found = rows.find(({ text }) => text.toLowerCase().includes(wanted));
@@ -219,12 +220,22 @@ function viewOf(name: string, query: string): ScriptView {
     lines: lines.length,
     lengthMs: Math.max(0, ...lines.slice(0, MAX_WINDOW).map(({ time }) => time?.endMs ?? 0)),
     editedMs,
+    speakers: (settings.ext[SPEAKER] as string[] | undefined) ?? [],
     found: wanted === "" ? null : (found?.text ?? null),
   };
 }
 
+function replaceName({ script: name, to = null }: { script: string; to?: string | null }) {
+  const { id } = projectOf();
+  const { script } = scriptOf(name);
+  renameScript(name, to);
+  scripts.delete(`${id}/${name}`);
+  if (to !== null) scripts.set(`${id}/${to}`, script);
+}
+
 function run(command: string, args: Args): unknown {
   if (command === "script_views") return projectOf().scripts.map((it) => viewOf(it, args.query));
+  if (command === "rename_script" || command === "delete_script") return replaceName(args);
   if (args?.script === undefined) return runPlugin(command, args as never);
   const { script, isSample } = scriptOf(args.script);
   const { rows } = script;

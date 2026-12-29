@@ -913,6 +913,23 @@ main {
   padding: 4px 0;
 }
 
+.table td.more {
+  width: 44px;
+  text-align: right;
+}
+
+.cast {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.cast .avatar {
+  font-size: 12px;
+  line-height: 28px;
+  text-align: center;
+}
+
 .table .button.grow {
   display: grid;
   gap: 0;

@@ -53,6 +53,8 @@ export type ScriptView = {
   lines: number;
   lengthMs: number;
   editedMs: number | null;
+  // The names of those that were set up for it.
+  speakers: string[];
   found: string | null;
 };
 
@@ -182,9 +184,14 @@ export const ipc = {
     write<string>("register_project", { path, canMake }),
   relocateProject: (project: string, path: string) =>
     write<void>("relocate_project", { project, path }),
+  // Its folder keeps its name.
+  renameProject: (project: string, name: string) =>
+    write<void>("rename_project", { project, name }),
   unregisterProject: (project: string) => write<void>("unregister_project", { project }),
   openProject: (project: string) => write<void>("open_project", { project }),
   createScript: (script: string) => write<void>("create_script", { script }),
+  renameScript: (script: string, to: string) => write<void>("rename_script", { script, to }),
+  deleteScript: (script: string) => write<void>("delete_script", { script }),
   scriptViews: (query: string) => read<ScriptView[]>("script_views", { query }),
   store: () => read<Store>("store"),
   watchStore: watch("watch_store"),

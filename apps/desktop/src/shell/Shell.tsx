@@ -157,6 +157,7 @@ export function Shell({ model }: { model: Model }) {
                 <ScriptsScreen
                   create={model.create && setCreating}
                   describe={model.describeScripts}
+                  manage={model.manageScripts}
                   open={open}
                   project={project?.id ?? ""}
                   query={query}

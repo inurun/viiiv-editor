@@ -48,34 +48,59 @@ export function Dialog({
   );
 }
 
-// Tells what is about to happen before it does.
+type ConfirmProps = {
+  label: string;
+  note: string;
+  run: () => void;
+};
+
 export const Confirm = ({
   label,
   note,
   isIcon = false,
   isBusy = false,
   run,
-}: {
-  label: string;
-  note: string;
+}: ConfirmProps & {
   // Shows a cross in place of the label.
   isIcon?: boolean;
   isBusy?: boolean;
-  run: () => void;
 }) => (
-  <AlertDialog.Root>
-    {isIcon ? (
-      <AlertDialog.Trigger render={<CloseButton disabled={isBusy} label={label} />} />
-    ) : (
-      <AlertDialog.Trigger render={<Button disabled={isBusy} />}>
-        {isBusy ? "Working…" : label}
-      </AlertDialog.Trigger>
-    )}
+  <ConfirmDialog
+    label={label}
+    note={note}
+    run={run}
+    trigger={
+      isIcon ? (
+        <CloseButton disabled={isBusy} label={label} />
+      ) : (
+        <Button disabled={isBusy}>{isBusy ? "Working…" : label}</Button>
+      )
+    }
+  />
+);
+
+// Tells what is about to happen before it does.
+export const ConfirmDialog = ({
+  title,
+  label,
+  note,
+  run,
+  trigger,
+  isOpen,
+  onOpenChange,
+}: ConfirmProps & {
+  title?: string;
+  trigger?: ReactElement;
+  isOpen?: boolean;
+  onOpenChange?: (isOpen: boolean) => void;
+}) => (
+  <AlertDialog.Root onOpenChange={onOpenChange} open={isOpen}>
+    {trigger && <AlertDialog.Trigger render={trigger} />}
     <AlertDialog.Portal>
       <AlertDialog.Backdrop className="backdrop" />
       <AlertDialog.Popup className="dialog small">
         <header>
-          <AlertDialog.Title>{label}</AlertDialog.Title>
+          <AlertDialog.Title>{title ?? label}</AlertDialog.Title>
         </header>
         <div className="body">
           <AlertDialog.Description>{note}</AlertDialog.Description>

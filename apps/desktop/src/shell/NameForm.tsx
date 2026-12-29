@@ -10,14 +10,16 @@ export function NameForm({
   label,
   placeholder,
   submit = "Create",
+  initial = "",
   create,
 }: {
   label: string;
   placeholder?: string;
   submit?: string;
+  initial?: string;
   create: (name: string) => Promise<void>;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initial);
   const action = useAction();
   return (
     <form

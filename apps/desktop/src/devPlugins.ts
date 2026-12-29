@@ -79,7 +79,7 @@ const caption = (id: string, parent: string, shown: string): UiNode => ({
   text: shown,
 });
 
-const SPEAKER = "viiiv.plain-speaker";
+export const SPEAKER = "viiiv.plain-speaker";
 const castOf = (settings: Ext) => (settings[SPEAKER] as string[] | undefined) ?? SPEAKERS;
 
 export const speaker: DevPlugin = {

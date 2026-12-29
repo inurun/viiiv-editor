@@ -34,7 +34,7 @@ interface api {
   /// A place in the app. It decides the `subject` of the view.
   enum surface {
     // About the script.
-    /// The speakers to choose from.
+    /// The speakers to choose from. If the plugin keeps them in the ext of the script as `{"speakers": [{"name": …}]}`, the list of scripts shows their names.
     speaker-picker,
 
     // About a line.

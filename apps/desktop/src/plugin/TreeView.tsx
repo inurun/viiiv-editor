@@ -15,6 +15,7 @@ import { createContext, use, useEffect, useRef, type PointerEvent } from "react"
 import { isComposing } from "../keys";
 import { Button } from "../ui/Button";
 import { TextField } from "../ui/Field";
+import { initialOf } from "../ui/Initial";
 import { Select, type Option } from "../ui/Select";
 import { Switch } from "../ui/Switch";
 import { Toggles } from "../ui/ToggleGroup";
@@ -32,9 +33,6 @@ export const MixedSlots = createContext<ReadonlyMap<string, readonly string[]>>(
 
 const Mixed = ({ slot }: { slot: string }) =>
   use(MixedSlots).has(slot) ? <span className="note">Mixed</span> : null;
-
-// `Speaker A` and `Speaker B` differ in the last letter.
-const initialOf = (name: string) => /\s(\S)$/.exec(name)?.[1] ?? Array.from(name)[0];
 
 function Text({ text }: { text: string }) {
   const isShort = use(ShortNames);
@@ -130,7 +128,7 @@ function SwitchSlot({ node, slots }: Props<"switch">) {
 
 export const shorten = ({ value, label }: Option) => ({
   value,
-  label: initialOf(label) ?? "",
+  label: initialOf(label),
   title: label,
 });
 

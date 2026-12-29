@@ -75,12 +75,22 @@ impl Opened {
 
     /// The edits are in the journal already, so nothing is lost if writing them back fails.
     pub(crate) fn close(&self) {
-        let mut current = self.lock();
+        self.shut(&mut self.lock());
+    }
+
+    fn shut(&self, current: &mut Option<Open>) {
         if let Some(mut open) = current.take() {
             let is_flushed = open.session.flush().is_ok();
             info!(opening = open.number, is_flushed, "script closed");
         }
         self.is_loaded.store(false, Ordering::Release);
+    }
+
+    /// Closes the script, and lets nobody load it again before `run` is done.
+    pub(crate) fn away<T>(&self, run: impl FnOnce() -> T) -> T {
+        let mut current = self.lock();
+        self.shut(&mut current);
+        run()
     }
 
     pub(crate) fn flush(&self) {
@@ -90,9 +100,9 @@ impl Opened {
     }
 
     /// Leaves `view` as it is if the script is not loaded.
-    pub(crate) fn review(&self, view: &mut ScriptView, query: &str) {
+    pub(crate) fn review(&self, view: &mut ScriptView, speakers: &[Namespace], query: &str) {
         if let Some(open) = self.lock().as_ref() {
-            view.review(open.session.script().rows().iter(), query);
+            view.review(open.session.script(), speakers, query);
         }
     }
 
@@ -363,8 +373,7 @@ impl Seat {
 
     /// The namespaces of the plugins that say who speaks. A new line can take these over from another one.
     pub fn speaker_namespaces(&self) -> Reported<Vec<Namespace>> {
-        let plugins = self.0.desk.shelf()?.enabled(Surface::SpeakerPicker);
-        Ok(plugins.into_iter().map(|(_, ns)| ns).collect())
+        self.0.desk.speaker_namespaces()
     }
 
     /// Hands over what a person did in `view` and performs what the plugin asks for.

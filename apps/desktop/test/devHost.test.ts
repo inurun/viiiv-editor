@@ -233,6 +233,21 @@ test("a Project of the development Host can be made, registered and taken off", 
   expect(moved).toMatchObject({ path: "/elsewhere/moved", isMissing: false });
   await ipc.unregisterProject(id);
   expect(await names()).toEqual([...before, "New one"]);
+  await expect(ipc.renameProject("new-one", " ")).rejects.toContain("name");
+  await ipc.renameProject("new-one", "Newer");
+  expect(await names()).toEqual([...before, "Newer"]);
+});
+
+test("a Script of the development Host keeps its lines under a new name until it is deleted", async () => {
+  const script = await newScript("draft");
+  await script.insertRows(null, "line", ["kept"]);
+  await expect(ipc.renameScript("draft", "default")).rejects.toContain("already");
+  await ipc.renameScript("draft", "final");
+  await expect(script.window(0, 1, [])).rejects.toContain("not exist");
+  expect((await scriptIpc("final").window(0, 1, [])).total).toBe(1);
+  await ipc.deleteScript("final");
+  await ipc.createScript("final");
+  expect((await scriptIpc("final").window(0, 1, [])).total).toBe(0);
 });
 
 test("inside Tauri every command goes to the Host", async () => {

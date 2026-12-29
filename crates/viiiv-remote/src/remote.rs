@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
-use viiiv_host::{Account, Desk, ProjectId, Reported};
+use viiiv_host::{Account, Desk, ProjectId, Reported, ScriptId, ScriptKey};
 use viiiv_plugin_host::is_shown;
 
 use crate::channel::Refused;
@@ -280,6 +280,61 @@ impl Remote {
         })
     }
 
+    /// The devices that the script was shared with by its name keep it.
+    pub fn rename_script(&self, key: &ScriptKey, to: ScriptId) -> Reported<ScriptKey> {
+        let devices = self.withdraw(key)?;
+        let renamed = self.desk.rename_script(key, to);
+        let kept = renamed.as_ref().unwrap_or(key);
+        let shared = self.share(&devices, kept);
+        renamed.and_then(|renamed| shared.map(|()| renamed))
+    }
+
+    /// Nobody gets a later script of the same name.
+    pub fn delete_script(&self, key: &ScriptKey) -> Reported<()> {
+        let devices = self.withdraw(key)?;
+        let deleted = self.desk.delete_script(key);
+        if deleted.is_err() {
+            self.share(&devices, key)?;
+        }
+        deleted
+    }
+
+    /// Takes the script out of all grants that name it. This comes before the script changes, so that a crash
+    /// leaves a device with too little rather than with another script.
+    fn withdraw(&self, key: &ScriptKey) -> Reported<Vec<DeviceKey>> {
+        self.change(|state| {
+            state.offer.take_if(|offer| offer.grant.names(key));
+            let devices = state.store.settings().devices.iter();
+            let named = devices.filter(|device| device.grant.names(key));
+            let named: Vec<_> = named.map(|device| device.key).collect();
+            for device in &named {
+                state.regrant(*device, |grant| {
+                    if let Scope::Scripts(scripts) = &mut grant.scope {
+                        scripts.remove(key);
+                    }
+                })?;
+            }
+            Ok(named)
+        })
+    }
+
+    fn share(&self, devices: &[DeviceKey], key: &ScriptKey) -> Reported<()> {
+        self.change(|state| {
+            for device in devices {
+                // It may have been revoked meanwhile.
+                if state.store.device(device).is_none() {
+                    continue;
+                }
+                state.regrant(*device, |grant| {
+                    if let Scope::Scripts(scripts) = &mut grant.scope {
+                        scripts.insert(key.clone());
+                    }
+                })?;
+            }
+            Ok(())
+        })
+    }
+
     /// Ends the pairing and the connection of the device.
     pub fn revoke(&self, id: &str) -> Reported<()> {
         self.change(|state| {
@@ -440,10 +495,10 @@ impl Remote {
         }
     }
 
-    fn change(&self, change: impl FnOnce(&mut State) -> io::Result<()>) -> Reported<()> {
-        change(&mut self.state()).map_err(|error| error.to_string())?;
+    fn change<T>(&self, change: impl FnOnce(&mut State) -> io::Result<T>) -> Reported<T> {
+        let done = change(&mut self.state()).map_err(|error| error.to_string())?;
         self.changed();
-        Ok(())
+        Ok(done)
     }
 
     fn changed(&self) {

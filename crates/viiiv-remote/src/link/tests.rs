@@ -1008,6 +1008,41 @@ fn a_device_reaches_only_the_projects_or_scripts_that_are_shared_with_it() {
 }
 
 #[test]
+fn a_shared_script_stays_shared_under_a_new_name_but_not_a_later_one_of_the_same_name() {
+    let mut host = Host::start(1);
+    let Shelves { project, other, .. } = Shelves::fill(&host);
+    let phone = host.pair(&guest(Scope::Scripts([other.clone()].into())));
+    host.tell(&phone, &show(&other, None));
+    host.hear_a(&phone, "rows");
+    let offered = guest(Scope::Scripts([other.clone()].into()));
+    host.remote.offer(offered).unwrap();
+
+    let renamed = "renamed".to_owned().try_into().unwrap();
+    let renamed = host.remote.rename_script(&other, renamed).unwrap();
+    assert!(
+        host.remote.view().offer.is_none(),
+        "it named the old script"
+    );
+    assert_eq!(host.hear_a(&phone, "closed")["at"], json!(other));
+    let is_shared = |access: &Value| access["projects"][0]["scripts"] == json!(["renamed"]);
+    while !is_shared(&host.hear_a(&phone, "access")) {}
+    host.tell(&phone, &show(&renamed, None));
+    assert_eq!(host.hear_a(&phone, "rows")["total"], 1);
+    let create = |key: &ScriptKey| host.desk.create_script(project.clone(), key.script.clone());
+    create(&other).unwrap();
+    let taken = host.remote.rename_script(&renamed, other.script.clone());
+    assert!(taken.is_err());
+    let scope = |host: &Host| host.remote.view().devices[0].grant.scope.clone();
+    assert_eq!(scope(&host), Scope::Scripts([renamed.clone()].into()));
+
+    host.remote.delete_script(&renamed).unwrap();
+    create(&renamed).unwrap();
+    assert_eq!(scope(&host), Scope::Scripts([].into()));
+    host.refusals(&phone, &renamed);
+    host.refusals(&phone, &other);
+}
+
+#[test]
 fn a_path_instead_of_an_id_ends_the_connection() {
     let mut host = Host::start(1);
     let outside = host.dir.path().join("outside");

@@ -50,6 +50,25 @@ function add(id: string, name: string, path: string | null) {
   return id;
 }
 
+function checked(script: string) {
+  if (script === "" || /^[. ]|[/\\]/.test(script))
+    throw "a Script needs a name that can be a folder";
+  if (projectOf().scripts.includes(script)) throw "there is a Script of this name already";
+  return script;
+}
+
+function setScripts(scripts: string[]) {
+  const { id } = projectOf();
+  projects = projects.map((project) => (project.id === id ? { ...project, scripts } : project));
+  changed();
+}
+
+// Null takes the Script away.
+export function renameScript(script: string, to: string | null) {
+  const others = projectOf().scripts.filter((it) => it !== script);
+  setScripts(to === null ? others : [...others, checked(to)]);
+}
+
 type Args = {
   name: string;
   path: string;
@@ -82,6 +101,11 @@ const commands: Record<string, (args: Args) => unknown> = {
     );
     changed();
   },
+  rename_project({ project, name }) {
+    if (name.trim() === "") throw "a Project needs a name of up to 60 characters";
+    projects = projects.map((it) => (it.id === project ? { ...it, name: name.trim() } : it));
+    changed();
+  },
   unregister_project({ project }) {
     projects = projects.filter(({ id }) => id !== project);
     changed();
@@ -90,14 +114,7 @@ const commands: Record<string, (args: Args) => unknown> = {
     globalThis.open(`?project=${encodeURIComponent(project)}`);
   },
   create_script({ script }) {
-    const { id, scripts } = projectOf();
-    if (script === "" || /^[. ]|[/\\]/.test(script))
-      throw "a Script needs a name that can be a folder";
-    if (scripts.includes(script)) throw "this Script is already there";
-    projects = projects.map((project) =>
-      project.id === id ? { ...project, scripts: [...scripts, script] } : project,
-    );
-    changed();
+    setScripts([...projectOf().scripts, checked(script)]);
   },
 };
 

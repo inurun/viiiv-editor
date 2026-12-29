@@ -69,6 +69,12 @@ fn relocate_project(desk: Managed, project: ProjectId, path: String) -> Reported
     desk.relocate_project(&project, &path)
 }
 
+#[tauri::command(async)]
+fn rename_project(app: AppHandle, desk: Managed, project: ProjectId, name: String) -> Reported<()> {
+    desk.rename_project(&project, &name)?;
+    windows::rename(&app, &windows::project_label(&project), name.trim())
+}
+
 /// What the scripts of the project of this window are about.
 #[tauri::command(async)]
 fn script_views(window: WebviewWindow, desk: Managed, query: String) -> Reported<Vec<ScriptView>> {
@@ -93,6 +99,26 @@ fn open_project(app: AppHandle, desk: Managed, project: ProjectId) -> Reported<(
 fn create_script(window: WebviewWindow, desk: Managed, script: ScriptId) -> Reported<()> {
     let project = windows::project_of(window.label())?;
     desk.create_script(project, script).map(|_| ())
+}
+
+/// Goes through what decides about devices, since they are allowed scripts by name.
+#[tauri::command(async)]
+fn rename_script(
+    window: WebviewWindow,
+    remote: Connected,
+    script: ScriptId,
+    to: ScriptId,
+) -> Reported<()> {
+    let project = windows::project_of(window.label())?;
+    remote
+        .rename_script(&ScriptKey { project, script }, to)
+        .map(|_| ())
+}
+
+#[tauri::command(async)]
+fn delete_script(window: WebviewWindow, remote: Connected, script: ScriptId) -> Reported<()> {
+    let project = windows::project_of(window.label())?;
+    remote.delete_script(&ScriptKey { project, script })
 }
 
 /// `changed` hears what others do there. The window already knows what it did itself.
@@ -687,6 +713,9 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         register_project,
         relocate_project,
         script_views,
+        rename_project,
+        rename_script,
+        delete_script,
         unregister_project,
         open_project,
         create_script,

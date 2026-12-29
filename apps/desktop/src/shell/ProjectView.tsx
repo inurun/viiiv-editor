@@ -12,7 +12,7 @@ import { Shell } from "./Shell";
 export function ProjectView({ id }: { id: string }) {
   const all = useValue(projects);
   const project = all?.find((found) => found.id === id);
-  const { session, error, open } = useSession(id, project?.scripts);
+  const { session, error, open, close } = useSession(id, project?.scripts);
 
   return (
     <Shell
@@ -27,6 +27,10 @@ export function ProjectView({ id }: { id: string }) {
           await ipc.createScript(name);
           await projects.refresh();
           open(name);
+        },
+        manageScripts: {
+          rename: (script, to) => close(script, () => ipc.renameScript(script, to), to),
+          remove: (script) => close(script, () => ipc.deleteScript(script), null),
         },
         describeScripts: ipc.scriptViews,
         banner: error && (
@@ -45,7 +49,9 @@ function useSession(projectId: string, scripts: readonly string[] | undefined) {
   const [chosen, setChosen] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [error, setError] = useState("");
-  const wanted = chosen ?? (scripts?.includes("default") ? "default" : scripts?.[0]) ?? null;
+  const [isAway, setIsAway] = useState(false);
+  const first = (scripts?.includes("default") ? "default" : scripts?.[0]) ?? null;
+  const wanted = isAway ? null : (chosen ?? first);
 
   useEffect(() => {
     if (wanted === null) return undefined;
@@ -66,5 +72,21 @@ function useSession(projectId: string, scripts: readonly string[] | undefined) {
     };
   }, [projectId, wanted]);
 
-  return { session, error, open: setChosen };
+  // Lets go of the Script while `change` takes its name away, and shows `next` or the first one after it.
+  async function close(script: string, change: () => Promise<void>, next: string | null) {
+    const isShown = script === wanted;
+    if (isShown) {
+      setIsAway(true);
+      setSession(null);
+    }
+    try {
+      await change();
+      if (isShown) setChosen(next);
+      await projects.refresh();
+    } finally {
+      if (isShown) setIsAway(false);
+    }
+  }
+
+  return { session, error, open: setChosen, close };
 }

@@ -1,3 +1,4 @@
+import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useValue } from "@viiiv/client";
 import { use, useState } from "react";
@@ -9,7 +10,7 @@ import { ipc, type Project } from "../ipc";
 import { StayContext } from "../shell/model";
 import { NameForm } from "../shell/NameForm";
 import { Button, IconButton } from "../ui/Button";
-import { Confirm, Dialog } from "../ui/Dialog";
+import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
 import { ErrorText } from "../ui/Notice";
 import { JoinedHosts, JoinForm } from "./JoinSettings";
@@ -33,6 +34,8 @@ export function ProjectsScreen({ shown }: { shown: string }) {
   const change = useAction();
   const [dialog, setDialog] = useState<DialogName | null>(null);
   const [locating, setLocating] = useState<Project | null>(null);
+  const [renaming, setRenaming] = useState<Project | null>(null);
+  const [removing, setRemoving] = useState<Project | null>(null);
   // A folder that becomes a Project only if the person says so.
   const [plain, setPlain] = useState<string | null>(null);
   const close = () => setDialog(null);
@@ -75,19 +78,47 @@ export function ProjectsScreen({ shown }: { shown: string }) {
                 </span>
               </Button>
               {isMissing && <Button onClick={() => setLocating(project)}>Locate</Button>}
-              {path !== null && (
-                <Confirm
-                  isIcon
-                  label="Remove"
-                  note="Removes it from this list. Its files stay."
-                  run={() => change.mutate(() => ipc.unregisterProject(id))}
-                />
-              )}
+              <Menu
+                items={[
+                  { label: "Rename…", run: () => setRenaming(project) },
+                  ...(path === null ? [] : [{ label: "Remove…", run: () => setRemoving(project) }]),
+                ]}
+                trigger={
+                  <IconButton label={`More about ${name}`}>
+                    <DotsThreeIcon />
+                  </IconButton>
+                }
+              />
             </li>
           );
         })}
       </ul>
       <JoinedHosts />
+      <Dialog
+        isOpen={renaming !== null}
+        onOpenChange={(isOpen) => !isOpen && setRenaming(null)}
+        title="Rename Project"
+      >
+        {renaming && (
+          <NameForm
+            create={async (name) => {
+              await ipc.renameProject(renaming.id, name);
+              setRenaming(null);
+            }}
+            initial={renaming.name}
+            label="Project name"
+            submit="Rename"
+          />
+        )}
+      </Dialog>
+      <ConfirmDialog
+        isOpen={removing !== null}
+        label="Remove"
+        note="Removes it from this list. Its files stay."
+        onOpenChange={(isOpen) => !isOpen && setRemoving(null)}
+        run={() => removing && change.mutate(() => ipc.unregisterProject(removing.id))}
+        title={`Remove “${removing?.name ?? ""}”?`}
+      />
       <Dialog
         isOpen={dialog !== null}
         onOpenChange={(isOpen) => !isOpen && close()}

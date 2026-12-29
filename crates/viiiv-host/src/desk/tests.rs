@@ -918,6 +918,64 @@ fn a_change_of_too_many_rows_or_of_too_much_is_refused() {
     assert!(check(&rows(1_000), names).is_err());
 }
 
+#[test]
+fn the_list_of_scripts_tells_who_speaks_in_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client {
+        plugin: "viiiv.plain-speaker".to_owned().try_into().unwrap(),
+        ..Client::start(dir.path())
+    };
+    let speakers = |desk: &Arc<Desk>| {
+        let views = desk.script_views(&ProjectId::default(), "").unwrap();
+        serde_json::to_value(views).unwrap()[0]["speakers"].clone()
+    };
+    assert_eq!(speakers(&client.desk), json!([]));
+    let picker = View {
+        surface: Surface::SpeakerPicker,
+        row: None,
+    };
+    let name = SlotValue::Text("ずんだ".to_owned());
+    client.set(picker, "name:a", name).unwrap();
+    let cast = json!(["Narration", "ずんだ", "Speaker B", "Speaker C"]);
+    assert_eq!(speakers(&client.desk), cast);
+    client
+        .seat
+        .with(|session| session.flush())
+        .unwrap()
+        .unwrap();
+    client.quit();
+    assert_eq!(speakers(&Arc::new(Desk::new(dir.path().to_owned()))), cast);
+}
+
+#[test]
+fn whoever_works_on_a_script_that_is_renamed_or_deleted_sees_it_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = Arc::new(Desk::new(dir.path().to_owned()));
+    let old = desk
+        .create_script(ProjectId::default(), key("old").script)
+        .unwrap();
+    let seat = desk.seat(&old).unwrap();
+    let (tell, told) = mpsc::channel();
+    let _place = seat.join("me", 0, "me", Role::Owner, move |_| tell.send(()).unwrap());
+    insert(&seat, "kept");
+    told.try_iter().for_each(drop);
+
+    let new = desk.rename_script(&old, key("new").script).unwrap();
+    assert!(told.try_recv().is_ok());
+    assert!(seat.with(|_| ()).is_err());
+    assert!(desk.seat(&old).is_err());
+    let moved = desk.seat(&new).unwrap();
+    assert_eq!(total(&moved), 1);
+
+    desk.delete_script(&new).unwrap();
+    assert!(moved.with(|_| ()).is_err());
+    assert!(desk.delete_script(&new).is_err());
+    // A new script of the same name starts with nothing.
+    desk.create_script(ProjectId::default(), key("new").script)
+        .unwrap();
+    assert_eq!(total(&desk.seat(&new).unwrap()), 0);
+}
+
 fn second_id(place: &Place) -> Value {
     serde_json::to_value(place.others()).unwrap()[0]["id"].clone()
 }

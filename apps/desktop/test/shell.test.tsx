@@ -362,6 +362,56 @@ test("the Scripts tell what is in them, and are found by their lines", async () 
   await type(search, "");
 });
 
+const listed = () => [...container.querySelectorAll("tbody strong")].map((it) => it.textContent);
+const alert = () => document.querySelector<HTMLElement>("[role=alertdialog]")!;
+
+test("a Script is renamed and deleted from the list, also while it is open", async () => {
+  const choose = async (script: string, label: string) => {
+    await press(`More about ${script}`);
+    await press(label, document, "[role=menuitem]");
+  };
+  const open = async () => {
+    await press("default");
+    await hasRows(4);
+  };
+  await open();
+  await press("Default Project");
+  await shows("Edited");
+  await choose("default", "Rename…");
+  const input = dialog().querySelector("input")!;
+  expect(input.value).toBe("default");
+  await type(input, "demo-50000");
+  await press("Rename", dialog());
+  await shows("there is a Script of this name already");
+  await type(input, "Pilot");
+  await press("Rename", dialog());
+  await vi.waitFor(() => expect(listed()).toContain("Pilot"));
+  expect(listed()).not.toContain("default");
+  await press("Pilot");
+  await hasRows(4);
+
+  await press("Default Project");
+  await shows("Edited");
+  await choose("Pilot", "Delete…");
+  expect(alert().textContent).toContain("Delete “Pilot”?");
+  await press("Cancel", alert());
+  expect(listed()).toContain("Pilot");
+  await choose("Pilot", "Delete…");
+  await press("Delete", alert());
+  await act(() => vi.waitFor(() => expect(listed()).not.toContain("Pilot")));
+  expect(document.body.textContent).not.toContain("went wrong");
+});
+
+test("a Project is renamed", async () => {
+  await press("Projects");
+  await press("More about Test Project");
+  await press("Rename…", document, "[role=menuitem]");
+  await type(dialog().querySelector("input")!, "Second season");
+  await press("Rename", dialog());
+  await shows("Second season");
+  await press("Default ProjectThis window");
+});
+
 test("a moved Project is located, and a plain folder becomes one only when asked", async () => {
   const open = vi.fn<typeof globalThis.open>(() => null);
   vi.stubGlobal("open", open);

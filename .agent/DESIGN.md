@@ -28,10 +28,10 @@
 
 | 項目            | 方針                                                                                     |
 | ------------- | -------------------------------------------------------------------------------------- |
-| Project       | 設定・Plugin・Script をまとめた 1 フォルダ。一覧はアプリのデータに `projects.json` として持ち、Project の中には置かない。viiiv が作る Project は `projects/<ID>/` に置き、PC の画面でだけ、ほかのフォルダも登録できる。秘密情報と Plugin の承認は含めず PC ごとに持つ                            |
-| Script        | フラットな Line と Section の並び。行 ID は再利用しない。1 つの Script は Host の中に 1 つだけ開き、Plugin の状態と Job も含めて全 Client で共有する。同時に開くのは 8 本までで、誰も使わない Script は 5 分後か、枠が要るときに古い順で閉じる。全部使用中ならエラーを返す |
+| Project       | 設定・Plugin・Script をまとめた 1 フォルダ。一覧はアプリのデータに `projects.json` として持ち、Project の中には置かない。名前は一覧にだけあり、改名してもフォルダは変わらない。viiiv が作る Project は `projects/<ID>/` に置き、PC の画面でだけ、ほかのフォルダも登録できる。秘密情報と Plugin の承認は含めず PC ごとに持つ                            |
+| Script        | フラットな Line と Section の並び。行 ID は再利用しない。1 つの Script は Host の中に 1 つだけ開き、Plugin の状態と Job も含めて全 Client で共有する。同時に開くのは 8 本までで、誰も使わない Script は 5 分後か、枠が要るときに古い順で閉じる。全部使用中ならエラーを返す。名前がそのままフォルダ名と ID になる。改名と削除は PC の画面だけが行い、開いている Script を全員の画面で閉じる。名前で許可した端末には、改名なら新しい名前を引き継ぎ、削除なら許可も消すので、後から同じ名前で作った Script は見えない |
 | Line の時刻        | 始まりと終わりを、Script の先頭からのミリ秒で Line に持つ。どちらも省略でき、終わりは始まりより前にならない。複数の Plugin が使うので Ext にしない。Section は持たない |
-| 話者              | Core に入れない。「プレーン話者」は Built-in Plugin にする。話者構成は Script ごとに持つ                                                          |
+| 話者              | Core に入れない。「プレーン話者」は Built-in Plugin にする。話者構成は Script ごとに持つ。Script の一覧は、話者の Plugin が Script の Ext に置いた `speakers` の `name` だけを読み、Plugin は動かさない                                                          |
 | Script の設定      | 話者構成や Plugin の既定値は、Project ではなく Script に付く Ext に置く。テンプレートはその写しで、Plugin Data に置き、適用した後は Script とつながらない |
 | Built-in Plugin | プレーン話者、タイムライン、テンプレート、音声の書き出し、字幕の 5 つ |
 | 保存形式          | 正本は JSONL。台本と名前空間ごとの Ext をファイルで分け、重い Ext は Pack に置く                                    |

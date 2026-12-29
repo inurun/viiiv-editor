@@ -27,6 +27,11 @@ export type Model = {
   open: (script: string) => void;
   // Missing if this person may not. The new Script opens by itself.
   create?: (script: string) => Promise<void>;
+  // Only on the PC of the Host, since who may see a Script depends on its name.
+  manageScripts?: {
+    rename: (script: string, to: string) => Promise<void>;
+    remove: (script: string) => Promise<void>;
+  };
   // What is in the Scripts, where `query` is looked for too. Missing if the Host is on another PC.
   describeScripts?: (query: string) => Promise<ScriptView[]>;
   // Only while something is wrong.

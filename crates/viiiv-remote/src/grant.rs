@@ -46,6 +46,11 @@ impl Grant {
         }
     }
 
+    /// Whether it names the script itself, rather than a project around it.
+    pub(crate) fn names(&self, key: &ScriptKey) -> bool {
+        matches!(&self.scope, Scope::Scripts(scripts) if scripts.contains(key))
+    }
+
     /// Whether the device may know that the project exists.
     pub(crate) fn sees(&self, project: &ProjectId) -> bool {
         match &self.scope {

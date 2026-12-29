@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
@@ -11,7 +11,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
-use viiiv_core::{Kind, Row};
+use viiiv_core::{Kind, Namespace, Row, RowId, Script};
 use viiiv_plugin_host::{is_portable_name, is_shown};
 
 use crate::desk::Reported;
@@ -29,6 +29,12 @@ const MAX_NAME_CHARS: usize = 60;
 const MAX_PROJECTS: usize = 1_000;
 const MAX_SCRIPTS: usize = 1_000;
 const MAX_PREVIEW_CHARS: usize = 200;
+const MAX_SPEAKERS: usize = 100;
+/// A cast that takes more is not worth the time to read it for a list.
+const MAX_CAST_BYTES: u64 = 1 << 20;
+/// No script can have such a name, so what is left of one is never shown.
+const DELETED: &str = ".deleted-";
+const NAME_TAKEN: &str = "there is a Script of this name already";
 
 /// The app knows it by this, and asks whether to make one there.
 const NOT_A_PROJECT: &str = "this folder is not a Project yet";
@@ -160,8 +166,48 @@ pub struct ScriptView {
     /// When the last line ends. Nothing if no line has a time.
     length_ms: Option<u32>,
     edited_ms: Option<u64>,
+    /// The names of those that the script itself has.
+    speakers: Vec<Box<str>>,
     /// The first row that has the text that a person looks for.
     found: Option<Box<str>>,
+}
+
+/// What a plugin at `speaker-picker` keeps in the ext of the script, as far as the app knows it.
+#[derive(Deserialize)]
+struct Cast {
+    speakers: Vec<Speaker>,
+}
+
+#[derive(Deserialize)]
+struct Speaker {
+    name: String,
+}
+
+impl Cast {
+    fn names(self) -> impl Iterator<Item = Box<str>> {
+        let names = self.speakers.into_iter().map(|speaker| speaker.name);
+        names
+            .take(MAX_SPEAKERS)
+            .map(|name| name.chars().take(MAX_NAME_CHARS).collect())
+    }
+
+    /// The ext of the script is the first one in its file, since no row has a lower ID.
+    fn in_folder(folder: &Path, namespace: &Namespace) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Line {
+            id: RowId,
+            value: Cast,
+        }
+        let path = folder.join(format!("{}.jsonl", namespace.as_str()));
+        let mut lines = BufReader::new(fs::File::open(path).ok()?.take(MAX_CAST_BYTES)).lines();
+        let line: Line = serde_json::from_str(&lines.nth(1)?.ok()?).ok()?;
+        (line.id == RowId::SCRIPT).then_some(line.value)
+    }
+
+    fn in_script(script: &Script, namespace: &Namespace) -> Option<Self> {
+        let ext = script.ext(RowId::SCRIPT, namespace).ok()??;
+        serde_json::from_str(ext.value.as_json()).ok()
+    }
 }
 
 impl ScriptView {
@@ -169,12 +215,14 @@ impl ScriptView {
         self.id == *id
     }
 
-    /// Takes `rows` instead of what the file has.
-    pub(crate) fn review<'a>(&mut self, rows: impl Iterator<Item = &'a Row>, query: &str) {
+    /// Takes what `script` has instead of its files.
+    pub(crate) fn review(&mut self, script: &Script, speakers: &[Namespace], query: &str) {
+        let casts = speakers.iter().filter_map(|ns| Cast::in_script(script, ns));
         *self = Self::of(
             self.id.clone(),
             self.edited_ms,
-            rows.map(Cow::Borrowed),
+            casts.flat_map(Cast::names).collect(),
+            script.rows().iter().map(Cow::Borrowed),
             query,
         );
     }
@@ -182,6 +230,7 @@ impl ScriptView {
     fn of<'a>(
         id: ScriptId,
         edited_ms: Option<u64>,
+        speakers: Vec<Box<str>>,
         rows: impl Iterator<Item = Cow<'a, Row>>,
         query: &str,
     ) -> Self {
@@ -192,6 +241,7 @@ impl ScriptView {
             lines: 0,
             length_ms: None,
             edited_ms,
+            speakers,
             found: None,
         };
         for row in rows {
@@ -310,13 +360,7 @@ impl Projects {
 
     /// Makes a project in the folder of the app, with one script.
     pub(crate) fn create(&self, name: &str) -> Reported<ProjectId> {
-        let name = name.trim();
-        if name.is_empty() || !is_shown(name, MAX_NAME_CHARS) {
-            return Err(format!(
-                "a Project needs a name of up to {MAX_NAME_CHARS} characters"
-            ));
-        }
-        self.add(name.to_owned(), None, |root| {
+        self.add(project_name(name)?, None, |root| {
             fs::create_dir(root)?;
             make_script(root, &ScriptId::default())
         })
@@ -361,6 +405,15 @@ impl Projects {
         })
     }
 
+    /// The folder of the project keeps its name.
+    pub(crate) fn rename(&self, id: &ProjectId, name: &str) -> Reported<()> {
+        let name = project_name(name)?;
+        self.update(id, |entry| {
+            entry.name = name;
+            Ok(())
+        })
+    }
+
     /// Remembers that a window shows the project now.
     pub(crate) fn opened(&self, id: &ProjectId) -> Reported<()> {
         self.update(id, |entry| {
@@ -384,16 +437,22 @@ impl Projects {
     }
 
     /// The scripts of a project as their files are. An edit that is only in the journal of one is missing.
-    pub(crate) fn scripts(&self, id: &ProjectId, query: &str) -> Reported<Vec<ScriptView>> {
+    /// `speakers` are the namespaces that hold who speaks.
+    pub(crate) fn scripts(
+        &self,
+        id: &ProjectId,
+        speakers: &[Namespace],
+        query: &str,
+    ) -> Reported<Vec<ScriptView>> {
         let entries = self.entries();
         let entry = entries.iter().find(|entry| entry.id == *id);
         let root = self.root_of(entry.ok_or(NO_PROJECT)?);
         drop(entries);
         let folder = root.join(SCRIPTS);
         let view = |id: ScriptId| {
-            let path = folder.join(id.as_str()).join(SCRIPT_FILE);
+            let folder = folder.join(id.as_str());
             // A damaged file tells what is wrong once a person opens it.
-            let file = fs::File::open(&path).ok();
+            let file = fs::File::open(folder.join(SCRIPT_FILE)).ok();
             let edited = file.as_ref().and_then(|file| file.metadata().ok());
             let edited = edited.and_then(|file| file.modified().ok());
             let lines = file
@@ -402,7 +461,12 @@ impl Projects {
             // The first line is about the file itself.
             let rows = lines.skip(1).map_while(Result::ok);
             let rows = rows.filter_map(|line| serde_json::from_str(&line).ok());
-            ScriptView::of(id, edited.and_then(millis), rows.map(Cow::Owned), query)
+            let casts = speakers
+                .iter()
+                .filter_map(|ns| Cast::in_folder(&folder, ns));
+            let speakers = casts.flat_map(Cast::names).collect();
+            let edited = edited.and_then(millis);
+            ScriptView::of(id, edited, speakers, rows.map(Cow::Owned), query)
         };
         Ok(scripts_in(&root).into_iter().map(view).collect())
     }
@@ -481,11 +545,53 @@ impl Projects {
             return Err("there are too many Scripts in this Project".to_owned());
         }
         make_script(&root, &key.script).map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => "there is a Script of this name already".to_owned(),
+            io::ErrorKind::AlreadyExists => NAME_TAKEN.to_owned(),
             _ => error.to_string(),
         })?;
         info!("script created");
         Ok(())
+    }
+
+    /// Nobody may have the script open.
+    pub(crate) fn rename_script(&self, key: &ScriptKey, to: &ScriptId) -> Reported<()> {
+        let folder = self.find_unused(key)?;
+        // Held so that nobody makes a script of the new name meanwhile.
+        let _entries = self.entries();
+        let target = folder.with_file_name(to.as_str());
+        // A file system that ignores case finds the script itself under its new name.
+        let full = |path: &Path| path.canonicalize().ok();
+        let is_same = || full(&target) == full(&folder);
+        if key.script == *to || (target.symlink_metadata().is_ok() && !is_same()) {
+            return Err(NAME_TAKEN.to_owned());
+        }
+        fs::rename(&folder, &target).map_err(|error| error.to_string())?;
+        info!("script renamed");
+        Ok(())
+    }
+
+    /// Nobody may have the script open. All of its files are lost.
+    pub(crate) fn delete_script(&self, key: &ScriptKey) -> Reported<()> {
+        let folder = self.find_unused(key)?;
+        let _entries = self.entries();
+        // It goes as a whole, even if something ends the app before all files are gone.
+        let id = ProjectId::random().map_err(|error| error.to_string())?;
+        let doomed = folder.with_file_name(format!("{DELETED}{}", id.as_str()));
+        fs::rename(&folder, &doomed).map_err(|error| error.to_string())?;
+        if let Err(error) = fs::remove_dir_all(&doomed) {
+            let _ = fs::rename(&doomed, &folder);
+            return Err(error.to_string());
+        }
+        info!("script deleted");
+        Ok(())
+    }
+
+    /// The folder of a script that no other process works on. A damaged one counts as unused.
+    fn find_unused(&self, key: &ScriptKey) -> Reported<PathBuf> {
+        let folder = self.find(key)?;
+        match Session::open(&folder) {
+            Err(error @ viiiv_core::Error::InUse(_)) => Err(describe(&error)),
+            _ => Ok(folder),
+        }
     }
 
     /// The folder of a script that is there.
@@ -522,6 +628,16 @@ impl Projects {
     fn entries(&self) -> MutexGuard<'_, Vec<Entry>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+fn project_name(name: &str) -> Reported<String> {
+    let name = name.trim();
+    if name.is_empty() || !is_shown(name, MAX_NAME_CHARS) {
+        return Err(format!(
+            "a Project needs a name of up to {MAX_NAME_CHARS} characters"
+        ));
+    }
+    Ok(name.to_owned())
 }
 
 /// The names of the folders in `dir`. A link is none, since it can lead out of the project.
@@ -671,6 +787,37 @@ mod tests {
     }
 
     #[test]
+    fn a_script_changes_its_name_or_goes_but_never_takes_the_place_of_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = Projects::open(dir.path()).unwrap();
+        let named = |id: &str| ScriptKey {
+            script: script(id),
+            ..ScriptKey::default()
+        };
+        let names = || projects.view()[0].scripts.clone();
+        projects.create_script(&named("a")).unwrap();
+        for taken in ["a", "default"] {
+            let refused = projects.rename_script(&named("a"), &script(taken));
+            assert_eq!(refused, Err(NAME_TAKEN.to_owned()), "{taken}");
+        }
+        projects.rename_script(&named("a"), &script("A")).unwrap();
+        assert_eq!(names(), [script("A"), script("default")]);
+        let gone = projects.rename_script(&named("a"), &script("b"));
+        assert_eq!(gone, Err(NO_SCRIPT.to_owned()));
+
+        let folder = projects.find(&named("A")).unwrap();
+        let used = Session::open(&folder).unwrap();
+        assert!(projects.rename_script(&named("A"), &script("b")).is_err());
+        assert!(projects.delete_script(&named("A")).is_err());
+        drop(used);
+        fs::write(folder.join(SCRIPT_FILE), "damaged").unwrap();
+        projects.delete_script(&named("A")).unwrap();
+        assert_eq!(names(), [ScriptId::default()]);
+        let scripts = folder.parent().unwrap();
+        assert_eq!(fs::read_dir(scripts).unwrap().count(), 1);
+    }
+
+    #[test]
     fn the_folder_of_the_app_and_a_script_are_no_project() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("app");
@@ -735,6 +882,10 @@ mod tests {
         assert_eq!((find(&id).is_missing, find(&id).opened_ms), (false, None));
         projects.opened(&id).unwrap();
         assert!(find(&id).opened_ms.is_some());
+        assert!(projects.rename(&id, " ").is_err());
+        projects.rename(&id, " 第2期 ").unwrap();
+        assert_eq!(find(&id).name, "第2期");
+        assert!(old.is_dir());
 
         fs::rename(&old, &new).unwrap();
         assert!(find(&id).is_missing);

@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use viiiv_plugin_host::{Address, Manifest, PluginId, Settings, WasmHash};
+use viiiv_core::Namespace;
+use viiiv_plugin_host::{Address, Manifest, PluginId, Settings, Surface, WasmHash};
 
 use crate::app::{App, AppView};
 use crate::people::Change;
@@ -142,6 +143,12 @@ impl Desk {
         Ok(())
     }
 
+    pub fn rename_project(&self, id: &ProjectId, name: &str) -> Reported<()> {
+        self.list()?.rename(id, name)?;
+        self.project_watchers.tell();
+        Ok(())
+    }
+
     /// Remembers that a window of this PC shows the project.
     pub fn project_opened(&self, id: &ProjectId) -> Reported<()> {
         self.list()?.opened(id)?;
@@ -151,13 +158,14 @@ impl Desk {
 
     /// What the scripts of a project are about, and where `query` is in them.
     pub fn script_views(&self, id: &ProjectId, query: &str) -> Reported<Vec<ScriptView>> {
-        let mut views = self.list()?.scripts(id, query)?;
+        let speakers = self.speaker_namespaces()?;
+        let mut views = self.list()?.scripts(id, &speakers, query)?;
         // An open script knows more than its file does.
         for script in self.all_open() {
             let key = script.key();
             let is_it = |view: &&mut ScriptView| key.project == *id && view.is(&key.script);
             if let Some(view) = views.iter_mut().find(is_it) {
-                script.review(view, query);
+                script.review(view, &speakers, query);
             }
         }
         Ok(views)
@@ -185,6 +193,35 @@ impl Desk {
         self.list()?.create_script(&key)?;
         self.project_watchers.tell();
         Ok(key)
+    }
+
+    /// Whoever has the script open sees it closed. What names it elsewhere, such as a grant, is not changed.
+    pub fn rename_script(self: &Arc<Self>, key: &ScriptKey, to: ScriptId) -> Reported<ScriptKey> {
+        self.away(key, |list| list.rename_script(key, &to))?;
+        Ok(ScriptKey {
+            project: key.project.clone(),
+            script: to,
+        })
+    }
+
+    /// The same for good.
+    pub fn delete_script(self: &Arc<Self>, key: &ScriptKey) -> Reported<()> {
+        self.away(key, |list| list.delete_script(key))
+    }
+
+    fn away(
+        self: &Arc<Self>,
+        key: &ScriptKey,
+        change: impl FnOnce(&Projects) -> Reported<()>,
+    ) -> Reported<()> {
+        let list = self.list()?;
+        list.find(key)?;
+        let script = self.reserve(key)?;
+        let changed = script.away(|| change(list));
+        self.leave(key);
+        script.changed(&Change::Content { by: None });
+        self.project_watchers.tell();
+        changed
     }
 
     /// `changed` runs whenever the projects or their scripts may have changed. It must not wait for the desk.
@@ -394,6 +431,12 @@ impl Desk {
             script.changed(&Change::Content { by: None });
         }
         changed.map_err(|error| error.to_string())
+    }
+
+    /// The namespaces of the plugins that keep who speaks.
+    pub(crate) fn speaker_namespaces(&self) -> Reported<Vec<Namespace>> {
+        let plugins = self.shelf()?.enabled(Surface::SpeakerPicker);
+        Ok(plugins.into_iter().map(|(_, ns)| ns).collect())
     }
 
     pub(crate) fn list(&self) -> Reported<&Projects> {
