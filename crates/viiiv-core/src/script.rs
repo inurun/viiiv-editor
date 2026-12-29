@@ -157,6 +157,7 @@ impl Script {
                     Op::UnsetExt { id, ns } => (id, ns, None),
                     Op::Insert { .. }
                     | Op::Delete { .. }
+                    | Op::Move { .. }
                     | Op::SetText { .. }
                     | Op::SetTime { .. } => {
                         if commit.ver > header.ver {
@@ -308,13 +309,27 @@ impl Script {
         self.replay(author, Direction::Redo, None)
     }
 
+    pub fn can_undo(&self, author: &ClientId) -> bool {
+        self.can_replay(author, Direction::Undo)
+    }
+
+    pub fn can_redo(&self, author: &ClientId) -> bool {
+        self.can_replay(author, Direction::Redo)
+    }
+
+    fn can_replay(&self, author: &ClientId, direction: Direction) -> bool {
+        self.histories
+            .get(author)
+            .is_some_and(|history| history.can(direction))
+    }
+
     pub(crate) fn replay(
         &mut self,
         author: &ClientId,
         direction: Direction,
         ticket: Option<Ticket>,
     ) -> Result<Option<Commit>> {
-        let Some(entry) = self
+        let Some(mut entry) = self
             .histories
             .get_mut(author)
             .and_then(|history| history.pop(direction))
@@ -324,11 +339,14 @@ impl Script {
         if !self.touches.precede(&entry) {
             return self.skip(author, direction, entry, ticket);
         }
-        let applied = entry
-            .changes
-            .iter()
-            .take_while(|change| self.apply(change))
-            .count();
+        let mut applied = 0;
+        for change in &mut entry.changes {
+            self.locate(change);
+            if !self.apply(change) {
+                break;
+            }
+            applied += 1;
+        }
         if applied < entry.changes.len() {
             self.revert(&entry.changes[..applied]);
             return self.skip(author, direction, entry, ticket);
@@ -350,6 +368,17 @@ impl Script {
             Err(error) => {
                 history.restore(direction, entry);
                 Err(error)
+            }
+        }
+    }
+
+    /// Others may have changed what surrounds a row since it was moved.
+    /// It stays where it is if the row it goes back behind is gone.
+    fn locate(&self, change: &mut Change) {
+        if let Change::Move { id, before, after } = change {
+            *before = self.rows.previous(*id);
+            if after.is_some_and(|after| !self.rows.contains(after)) {
+                *after = *before;
             }
         }
     }
@@ -394,7 +423,9 @@ impl Script {
         let ver = match (self.touches.ver_by_others(key, client), &key.1) {
             (Some(ver), _) => ver,
             (None, Field::Ext(ns)) => self.touches.untouched_ver(self.cell(key.0, ns)?.as_ref()),
-            (None, Field::Row | Field::Text | Field::Time) => self.touches.untouched_ver(None),
+            (None, Field::Row | Field::Place | Field::Text | Field::Time) => {
+                self.touches.untouched_ver(None)
+            }
         };
         Ok(ver <= since)
     }
@@ -411,7 +442,7 @@ impl Script {
     pub(crate) fn has(&self, (id, field): &Key) -> bool {
         match field {
             Field::Ext(_) => self.rows.can_hold_ext(*id),
-            Field::Row | Field::Text | Field::Time => self.rows.contains(*id),
+            Field::Row | Field::Place | Field::Text | Field::Time => self.rows.contains(*id),
         }
     }
 
@@ -618,6 +649,20 @@ impl Script {
                     changes,
                 )
             }
+            Edit::Move { ids, mut after } => {
+                if let Some(missing) = after.filter(|id| !self.rows.contains(*id)) {
+                    return Err(Error::MissingRow(missing));
+                }
+                for id in ids {
+                    self.row(id)?;
+                    let before = self.rows.previous(id);
+                    if after != Some(id) && after != before {
+                        self.apply_new(Change::Move { id, before, after }, changes)?;
+                    }
+                    after = Some(id);
+                }
+                Ok(())
+            }
             Edit::Field(FieldEdit::SetText { id, text }) => {
                 let before = self.row(id)?.text.clone();
                 self.apply_new(
@@ -693,6 +738,7 @@ impl Script {
         match change {
             Change::Insert { after, row } => self.rows.insert(*after, row.clone()),
             Change::Delete { row, .. } => self.rows.remove(row.id),
+            Change::Move { id, after, .. } => self.rows.place(*id, *after),
             Change::Text { id, after, .. } => self.rows.set_text(*id, after.clone()),
             Change::Time { id, after, .. } => self.rows.set_time(*id, *after),
             Change::Ext { id, ns, after, .. } => {
@@ -748,6 +794,10 @@ impl Script {
                 row: row.clone(),
             },
             Change::Delete { row, .. } => Op::Delete { id: row.id },
+            Change::Move { id, after, .. } => Op::Move {
+                id: *id,
+                after: *after,
+            },
             Change::Text { id, after, .. } => Op::SetText {
                 id: *id,
                 text: after.clone(),

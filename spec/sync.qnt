@@ -2,10 +2,10 @@ module sync {
   pure val CLIENTS = Set("pc", "mobile")
   pure val MAX_DROPS = 2
 
-  // 1 行だけの Script を扱う。"expression" は自動処理が "text" から計算して書く Ext、"time" は行の時刻、"row" は行の存在（1 か 0）
-  pure val FIELDS = Set("text", "time", "expression", "row")
+  // 1 行だけの Script を扱う。"expression" は自動処理が "text" から計算して書く Ext、"time" は行の時刻、"row" は行の存在（1 か 0）、"place" は行の位置
+  pure val FIELDS = Set("text", "time", "expression", "row", "place")
   pure val EDITABLE = Set("text", "time", "expression")
-  pure val SENT_FIRST = Set("text", "time", "row")
+  pure val SENT_FIRST = Set("text", "time", "row", "place")
   pure val SENT_LATER = Set("expression")
   // 人が消した Ext の値
   pure val ABSENT = -1
@@ -16,8 +16,8 @@ module sync {
   // humanVer は Client ごとに、最後に人の値を書いた版
   type Field = { value: int, ver: int, humanVer: str -> int, auto: bool }
 
-  // SetField は値の編集、Undo は自分の SetField の取り消し、DeleteRow は行の削除、RunEffect は元に戻せない操作、Fetch は取り直し
-  type Kind = SetField | Undo | DeleteRow | RunEffect | Fetch
+  // SetField は値の編集、Undo は自分の SetField と MoveRow の取り消し、DeleteRow は行の削除、MoveRow は行の移動、RunEffect は元に戻せない操作、Fetch は取り直し
+  type Kind = SetField | Undo | DeleteRow | MoveRow | RunEffect | Fetch
   type Request = {
     kind: Kind, seq: int, field: str, value: int,
     // ここまでの要求は、すべて応答を受け取った
@@ -109,6 +109,7 @@ module sync {
   pure def accepts(h: Host, c: str, r: Request): bool = rowExists(h) and match r.kind {
     | SetField => unchangedByOthers(h, c, r.field, r.baseVer)
     | Undo => h.undo.get(c) != List() and unchangedByOthers(h, c, top(h, c).field, top(h, c).ver)
+    | MoveRow => unchangedByOthers(h, c, r.field, r.baseVer)
     | DeleteRow => FIELDS.forall(f => unchangedByOthers(h, c, f, r.baseVer))
     | RunEffect => h.fields.get(r.field).ver <= r.baseVer
     | Fetch => true
@@ -156,6 +157,7 @@ module sync {
     match r.kind {
       | SetField => report(y, losesUnseen(x, c, r.field, r.shownVer), "overwroteUnseenEdit")
       | Undo => report(y, losesUnseen(x, c, top(x.host, c).field, top(x.host, c).ver), "overwroteUnseenEdit")
+      | MoveRow => report(y, losesUnseen(x, c, r.field, r.shownVer), "overwroteUnseenEdit")
       | DeleteRow => report(y, FIELDS.exists(f => losesUnseen(x, c, f, r.shownVer)), "deletedUnseenEdit")
       | RunEffect => y
       | Fetch => y
@@ -166,6 +168,7 @@ module sync {
     pure val unavoidable = or { not(rowExists(x.host)), r.shownVer < x.host.restartVer }
     match r.kind {
       | SetField => report(x, not(unavoidable) and not(changedByOthers(x, c, r.field, r.shownVer)), "rejectedWithoutConflict")
+      | MoveRow => report(x, not(unavoidable) and not(changedByOthers(x, c, r.field, r.shownVer)), "rejectedWithoutConflict")
       | RunEffect => report(x, not(unavoidable) and x.host.fields.get(r.field).ver <= r.shownVer, "rejectedWithoutConflict")
       | Undo => x
       | DeleteRow => x
@@ -194,7 +197,7 @@ module sync {
     } else {
       pure val old = x.host.fields.get(r.field)
       pure val entry = { field: r.field, value: old.value, auto: old.auto, ver: x.host.ver + 1 }
-      pure val undo = if (r.kind == SetField) x.host.undo.put(c, x.host.undo.get(c).append(entry)) else x.host.undo
+      pure val undo = if (Set(SetField, MoveRow).contains(r.kind)) x.host.undo.put(c, x.host.undo.get(c).append(entry)) else x.host.undo
       commit({ ...x, host: { ...x.host, undo: undo } }, r.field, r.value, false, c, author, r.seq)
     }
   }
@@ -362,7 +365,7 @@ module sync {
   action become(x: State, name: str): bool = all { s' = x, last' = name }
 
   action initWith(mobileView: Set[str]): bool = {
-    val initial = Map("text" -> 0, "time" -> 0, "expression" -> 0, "row" -> 1)
+    val initial = Map("text" -> 0, "time" -> 0, "expression" -> 0, "row" -> 1, "place" -> 0)
     become({
       host: {
         ver: 0, restartVer: 0, results: Map(), settled: CLIENTS.mapBy(_ => 0), undo: CLIENTS.mapBy(_ => List()), sentVer: CLIENTS.mapBy(_ => 0),
@@ -425,6 +428,12 @@ module sync {
   action deleteRow(c: str): bool = all {
     isIdle(c), become(request(s, c, { kind: DeleteRow, seq: 0, field: "row", value: 0, settled: 0,
       baseVer: client(c).ver, shownVer: client(c).ver }), "deleteRow") }
+
+  // 位置は入力欄と衝突しないので、入力の途中でも移せる
+  action moveRow(c: str): bool = all {
+    client(c).connected, not(client(c).fetching), seesRow(c),
+    become({ ...request(s, c, { kind: MoveRow, seq: 0, field: "place", value: s.nextValue, settled: 0,
+      baseVer: client(c).ver, shownVer: client(c).ver }), nextValue: s.nextValue + 1 }, "moveRow") }
 
   action hostReceive(c: str): bool = all {
     s.up.get(c) != List(),
@@ -489,7 +498,7 @@ module sync {
     any {
       all { luck <= 6, typeInto(c, fieldName) }, send(c, fieldName), discard(c, fieldName), all { luck <= 3, runEffect(c) },
       all { luck <= 3, undo(c) }, all { luck <= 2, unset(c) },
-      all { luck == 1, deleteRow(c) },
+      all { luck == 1, deleteRow(c) }, all { luck <= 2, moveRow(c) },
       hostReceive(c), hostReceive(c), clientReceive(c), clientReceive(c), clientReceiveLater(c), hostReceiveLate(c), heartbeat(c),
       startJob, finishJob,
       all { luck <= 2, dropUp(c) }, all { luck <= 2, dropDown(c) },
@@ -529,6 +538,7 @@ module sync {
 
   observation recoveredFromDrop = s.drops > 0 and CLIENTS.forall(c => isQuiet(c)) and s.host.ver > 1
   observation quietAfterFetch = CLIENTS.exists(c => isQuiet(c) and client(c).snapshotVer > 0)
+  observation moved = s.host.fields.get("place").value > 0
   observation rejected = CLIENTS.exists(c => isRejected(c, "text"))
   observation lateRequestArrived = last == "hostReceiveLate"
   observation humanOverwroteAuto = not(s.host.fields.get("expression").auto) and s.commits.exists(k => k.by == "auto")
@@ -614,6 +624,20 @@ module sync {
     start.then(autoWrite).then(runEffect("pc")).then(hostReceive("pc")).expect(safe and s.timesApplied.keys() == Set(("pc", 1)))
   run deleteDoesNotDestroyUnseenEditTest =
     start.then(edit("pc", "text")).then(deleteRow("mobile")).then(hostReceive("mobile")).expect(safe and rowExists(s.host))
+  run moveHidingNewerMoveIsRejectedTest =
+    start.then(moveRow("pc")).then(moveRow("mobile")).then(hostReceive("pc")).then(hostReceive("mobile"))
+      .expect(safe and hostValue("place") == 1)
+  run moveDoesNotConflictWithTextTest =
+    start.then(typeInto("pc", "text")).then(moveRow("mobile")).then(hostReceive("mobile")).then(moveRow("pc"))
+      .then(send("pc", "text")).then(hostReceive("pc")).then(hostReceive("pc"))
+      .expect(safe and hostValue("text") == 1 and hostValue("place") == 2)
+  run undoOfMoveReachesOthersTest =
+    start.then(moveRow("pc")).then(hostReceive("pc")).then(clientReceive("pc")).then(undo("pc")).then(hostReceive("pc"))
+      .then(clientReceive("mobile")).then(clientReceive("mobile"))
+      .expect(safe and hostValue("place") == 0 and confirmedValue("mobile", "place") == 0)
+  run deleteDoesNotDestroyUnseenMoveTest =
+    start.then(moveRow("pc")).then(hostReceive("pc")).then(deleteRow("mobile")).then(hostReceive("mobile"))
+      .expect(safe and rowExists(s.host))
   run timeAndTextDoNotConflictTest =
     start.then(typeInto("pc", "time")).then(edit("mobile", "text")).then(send("pc", "time")).then(hostReceive("pc"))
       .expect(safe and hostValue("time") == 1 and hostValue("text") == 2)

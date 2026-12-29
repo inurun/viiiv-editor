@@ -38,6 +38,10 @@ impl Rows {
         self.nodes.get(&id).map(|node| &node.row)
     }
 
+    pub fn first(&self) -> Option<RowId> {
+        self.first
+    }
+
     pub fn last(&self) -> Option<RowId> {
         self.last
     }
@@ -57,6 +61,10 @@ impl Rows {
 
     pub fn previous(&self, id: RowId) -> Option<RowId> {
         self.nodes.get(&id).and_then(|node| node.prev)
+    }
+
+    pub fn next(&self, id: RowId) -> Option<RowId> {
+        self.nodes.get(&id).and_then(|node| node.next)
     }
 
     pub(crate) fn insert(&mut self, after: Option<RowId>, row: Row) -> bool {
@@ -83,6 +91,23 @@ impl Rows {
         true
     }
 
+    pub(crate) fn place(&mut self, id: RowId, after: Option<RowId>) -> bool {
+        if after == Some(id) || after.is_some_and(|after| !self.contains(after)) {
+            return false;
+        }
+        let Some(&Node { prev, next, .. }) = self.nodes.get(&id) else {
+            return false;
+        };
+        self.link(prev, next);
+        let next = match after {
+            Some(after) => self.nodes[&after].next,
+            None => self.first,
+        };
+        self.link(after, Some(id));
+        self.link(Some(id), next);
+        true
+    }
+
     pub(crate) fn set_text(&mut self, id: RowId, text: Box<str>) -> bool {
         self.nodes
             .get_mut(&id)
@@ -101,6 +126,7 @@ impl Rows {
         match op {
             Op::Insert { after, row } => self.insert(after, row),
             Op::Delete { id } => self.remove(id),
+            Op::Move { id, after } => self.place(id, after),
             Op::SetText { id, text } => self.set_text(id, text),
             Op::SetTime { id, time } => self.set_time(id, time),
             Op::SetExt { .. } | Op::UnsetExt { .. } => false,

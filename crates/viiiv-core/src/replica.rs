@@ -94,7 +94,7 @@ impl Replica {
 
     pub fn is_fresh(&self, key: &Key) -> bool {
         match &key.1 {
-            Field::Row | Field::Text | Field::Time => true,
+            Field::Row | Field::Place | Field::Text | Field::Time => true,
             Field::Ext(ns) => {
                 self.received.contains(ns) || self.changed_since_snapshot.contains_key(key)
             }
@@ -168,6 +168,9 @@ impl Replica {
             Body::Edit(edits) => edits.iter().all(|edit| match edit {
                 Edit::Insert { .. } => true,
                 Edit::Duplicate { id } | Edit::Delete { id } => is_settled_row(*id),
+                Edit::Move { ids, after } => {
+                    ids.iter().chain(after).all(|id| self.rows.contains(*id))
+                }
                 Edit::Field(edit) => {
                     let key = edit.key();
                     is_settled_key(&key) && self.is_fresh(&key) && !self.is_in_flight(&key)
@@ -243,7 +246,7 @@ impl Replica {
     fn has(&self, key: &Key) -> bool {
         match key.1 {
             Field::Ext(_) => self.rows.can_hold_ext(key.0),
-            Field::Row | Field::Text | Field::Time => self.rows.contains(key.0),
+            Field::Row | Field::Place | Field::Text | Field::Time => self.rows.contains(key.0),
         }
     }
 
@@ -300,7 +303,9 @@ impl Replica {
                         .for_each(|cells| drop(cells.remove(&id)));
                     self.rows.apply(op);
                 }
-                Op::Insert { .. } | Op::SetText { .. } | Op::SetTime { .. } => self.rows.apply(op),
+                Op::Insert { .. } | Op::Move { .. } | Op::SetText { .. } | Op::SetTime { .. } => {
+                    self.rows.apply(op)
+                }
             }
         }
     }

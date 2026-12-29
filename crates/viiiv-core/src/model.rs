@@ -212,6 +212,7 @@ pub struct Ext {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Field {
     Row,
+    Place,
     Text,
     Time,
     Ext(Namespace),
@@ -228,6 +229,11 @@ pub enum Op {
     },
     Delete {
         id: RowId,
+    },
+    /// Without `after` the row goes to the front.
+    Move {
+        id: RowId,
+        after: Option<RowId>,
     },
     SetText {
         id: RowId,
@@ -256,6 +262,7 @@ impl Op {
         match self {
             Self::Insert { row, .. } => (row.id, Field::Row),
             Self::Delete { id } => (*id, Field::Row),
+            Self::Move { id, .. } => (*id, Field::Place),
             Self::SetText { id, .. } => (*id, Field::Text),
             Self::SetTime { id, .. } => (*id, Field::Time),
             Self::SetExt { id, ns, .. } | Self::UnsetExt { id, ns } => {
@@ -269,6 +276,7 @@ impl Op {
             Self::SetExt { ns, .. } | Self::UnsetExt { ns, .. } => Some(ns),
             Self::Insert { .. }
             | Self::Delete { .. }
+            | Self::Move { .. }
             | Self::SetText { .. }
             | Self::SetTime { .. } => None,
         }
@@ -344,6 +352,11 @@ pub enum Edit {
     },
     Delete {
         id: RowId,
+    },
+    /// Puts the rows one after another behind `after`, or at the front.
+    Move {
+        ids: Vec<RowId>,
+        after: Option<RowId>,
     },
     Field(FieldEdit),
 }

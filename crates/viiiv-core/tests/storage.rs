@@ -618,6 +618,150 @@ fn journal_grows_with_the_edit_and_not_with_the_script() {
     assert_eq!(growth(10), growth(3000));
 }
 
+fn order(script: &Script) -> Vec<u64> {
+    script.rows().iter().map(|row| row.id.0).collect()
+}
+
+fn move_to(ids: &[u64], after: Option<u64>) -> Vec<Edit> {
+    vec![Edit::Move {
+        ids: ids.iter().copied().map(RowId).collect(),
+        after: after.map(RowId),
+    }]
+}
+
+fn script_of(dir: &TempDir, rows: usize) -> Script {
+    let mut script = Script::create(dir.path(), Durability::ProcessCrash).unwrap();
+    let rows = (0..rows).map(|_| new_row("line", Vec::new())).collect();
+    let insert = Edit::Insert { after: None, rows };
+    script.edit(&client("me"), vec![insert]).unwrap();
+    script
+}
+
+#[test]
+fn moved_rows_keep_their_order_and_survive_undo_redo_and_a_restart() {
+    let dir = TempDir::new();
+    let mut script = script_of(&dir, 5);
+    let me = client("me");
+    script.edit(&me, move_to(&[4], None)).unwrap();
+    assert_eq!(order(&script), [4, 1, 2, 3, 5]);
+    script.edit(&me, move_to(&[4, 2], Some(5))).unwrap();
+    assert_eq!(order(&script), [1, 3, 5, 4, 2]);
+    script.undo(&me).unwrap().unwrap();
+    assert_eq!(order(&script), [4, 1, 2, 3, 5]);
+    script.undo(&me).unwrap().unwrap();
+    assert_eq!(order(&script), [1, 2, 3, 4, 5]);
+    script.redo(&me).unwrap().unwrap();
+    script.redo(&me).unwrap().unwrap();
+    assert_eq!(order(&script), [1, 3, 5, 4, 2]);
+    drop(script);
+    let mut script = Script::open(dir.path(), Durability::ProcessCrash).unwrap();
+    assert_eq!(order(&script), [1, 3, 5, 4, 2]);
+    script.flush().unwrap();
+    drop(script);
+    let script = Script::open(dir.path(), Durability::ProcessCrash).unwrap();
+    assert_eq!(order(&script), [1, 3, 5, 4, 2]);
+}
+
+#[test]
+fn move_that_changes_nothing_or_names_a_missing_row_is_refused() {
+    let dir = TempDir::new();
+    let mut script = script_of(&dir, 3);
+    let me = client("me");
+    for (ids, after) in [(&[1][..], None), (&[2, 3], Some(1)), (&[2], Some(2))] {
+        let error = script.edit(&me, move_to(ids, after)).unwrap_err();
+        assert!(matches!(error, Error::NothingToCommit));
+    }
+    for (ids, after) in [(&[3, 9][..], None), (&[1], Some(9)), (&[0], None)] {
+        let error = script.edit(&me, move_to(ids, after)).unwrap_err();
+        assert!(matches!(error, Error::MissingRow(_)));
+    }
+    assert_eq!(order(&script), [1, 2, 3]);
+}
+
+#[test]
+fn undo_of_a_move_keeps_the_row_where_another_author_moved_it() {
+    let dir = TempDir::new();
+    let mut script = script_of(&dir, 3);
+    let (me, other) = (client("me"), client("other"));
+    script.edit(&me, move_to(&[2], Some(3))).unwrap();
+    script.edit(&other, move_to(&[2], None)).unwrap();
+    assert!(script.undo(&me).unwrap().is_none());
+    assert_eq!(order(&script), [2, 1, 3]);
+}
+
+#[test]
+fn row_stays_in_place_when_its_former_neighbour_is_gone_and_history_goes_on() {
+    let dir = TempDir::new();
+    let mut script = script_of(&dir, 1);
+    let (me, other) = (client("me"), client("other"));
+    script
+        .edit(&me, vec![insert(Some(RowId(1)), "new")])
+        .unwrap();
+    script.edit(&me, move_to(&[2], None)).unwrap();
+    script
+        .edit(&other, vec![Edit::Delete { id: RowId(1) }])
+        .unwrap();
+    script.undo(&me).unwrap().unwrap();
+    assert_eq!(order(&script), [2]);
+    script.undo(&me).unwrap().unwrap();
+    assert!(script.rows().is_empty());
+    script.redo(&me).unwrap().unwrap();
+    script.redo(&me).unwrap().unwrap();
+    assert_eq!(order(&script), [2]);
+}
+
+#[test]
+fn undo_and_redo_are_offered_only_to_the_author_who_can_use_them() {
+    let dir = TempDir::new();
+    let mut script = script_of(&dir, 2);
+    let (me, other) = (client("me"), client("other"));
+    let offered = |script: &Script| (script.can_undo(&me), script.can_redo(&me));
+    assert_eq!(offered(&script), (true, false));
+    assert!(!script.can_undo(&other) && !script.can_redo(&other));
+    script.undo(&me).unwrap().unwrap();
+    assert_eq!(offered(&script), (false, true));
+    script.redo(&me).unwrap().unwrap();
+    assert_eq!(offered(&script), (true, false));
+    script.undo(&me).unwrap().unwrap();
+    script.edit(&me, vec![insert(None, "new")]).unwrap();
+    assert_eq!(offered(&script), (true, false));
+}
+
+#[test]
+fn moving_rows_in_50_000_writes_only_the_moved_rows() {
+    let grown_by = |rows: usize, moved: &[Edit]| {
+        let dir = TempDir::new();
+        let mut script = script_of(&dir, rows);
+        script.flush().unwrap();
+        let journal = dir.path().join("journal.jsonl");
+        let before = fs::metadata(&journal).unwrap().len();
+        let me = client("me");
+        let commit = script.edit(&me, moved.to_vec()).unwrap();
+        let grown = fs::metadata(&journal).unwrap().len() - before;
+        let fastest = (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                script.undo(&me).unwrap().unwrap();
+                script.redo(&me).unwrap().unwrap();
+                start.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(
+            fastest < std::time::Duration::from_millis(50),
+            "took {fastest:?} in {rows} rows"
+        );
+        (commit.ops.len(), grown)
+    };
+    let one = move_to(&[2], Some(999));
+    let range = move_to(&(101..=200).collect::<Vec<_>>(), None);
+    for (moved, ops) in [(one, 1), (range, 100)] {
+        let small = grown_by(1_000, &moved);
+        assert_eq!(small.0, ops);
+        assert_eq!(small, grown_by(50_000, &moved));
+    }
+}
+
 #[test]
 fn scripts_written_before_lines_had_time_can_be_opened() {
     let mut f = Fixture::new();
@@ -713,6 +857,11 @@ enum Expected {
         time: Time,
         is_insert: bool,
     },
+    Place {
+        id: RowId,
+        before: Option<RowId>,
+        after: Option<RowId>,
+    },
     Text {
         id: RowId,
         before: String,
@@ -746,6 +895,11 @@ impl Expected {
                 time,
                 is_insert: !is_insert,
             },
+            Self::Place { id, before, after } => Self::Place {
+                id,
+                before: after,
+                after: before,
+            },
             Self::Text { id, before, after } => Self::Text {
                 id,
                 before: after,
@@ -766,7 +920,10 @@ impl Expected {
 
     fn row_id(&self) -> RowId {
         match self {
-            Self::Row { id, .. } | Self::Text { id, .. } | Self::Time { id, .. } => *id,
+            Self::Row { id, .. }
+            | Self::Place { id, .. }
+            | Self::Text { id, .. }
+            | Self::Time { id, .. } => *id,
             Self::Ext { key, .. } => key.1,
         }
     }
@@ -775,6 +932,7 @@ impl Expected {
         let is_same_field = match (self, other) {
             (Self::Row { .. }, _)
             | (_, Self::Row { .. })
+            | (Self::Place { .. }, Self::Place { .. })
             | (Self::Text { .. }, Self::Text { .. })
             | (Self::Time { .. }, Self::Time { .. }) => true,
             (Self::Ext { key, .. }, Self::Ext { key: other, .. }) => key == other,
@@ -828,6 +986,14 @@ impl Model {
                 );
             }
             Expected::Row { id, .. } => self.rows.retain(|row| row.0 != *id),
+            Expected::Place { id, after, .. } => {
+                let find = |rows: &[(RowId, String, Time)], id| {
+                    rows.iter().position(|row| row.0 == id).unwrap()
+                };
+                let row = self.rows.remove(find(&self.rows, *id));
+                let index = after.map_or(0, |after| find(&self.rows, after) + 1);
+                self.rows.insert(index, row);
+            }
             Expected::Text { id, before, after } => {
                 let row = self.rows.iter_mut().find(|row| row.0 == *id).unwrap();
                 assert_eq!(&row.1, before, "replaced a text nobody has seen");
@@ -876,7 +1042,7 @@ impl Model {
             assert_eq!(ver, None);
             return;
         };
-        let changes: Vec<_> = match direction {
+        let mut changes: Vec<_> = match direction {
             0 => entry
                 .changes
                 .iter()
@@ -887,7 +1053,25 @@ impl Model {
             _ => entry.changes.clone(),
         };
         if let Some(ver) = ver {
-            changes.iter().for_each(|change| self.apply(change));
+            for change in &mut changes {
+                if let Expected::Place { id, before, after } = change {
+                    let index = self.rows.iter().position(|row| row.0 == *id).unwrap();
+                    *before = index.checked_sub(1).map(|index| self.rows[index].0);
+                    if after.is_some_and(|after| self.rows.iter().all(|row| row.0 != after)) {
+                        *after = *before;
+                    }
+                }
+                self.apply(change);
+            }
+            entry.changes = match direction {
+                0 => changes
+                    .iter()
+                    .rev()
+                    .cloned()
+                    .map(Expected::inverted)
+                    .collect(),
+                _ => changes.clone(),
+            };
             entry.ver = ver;
             self.commits
                 .push((author.clone(), ExpectedEntry { changes, ver }));
@@ -985,7 +1169,37 @@ impl Explorer {
             };
             return self.model.commit(author, vec![change], commit.ver);
         };
-        match self.random.below(7) {
+        match self.random.below(8) {
+            7 => {
+                let mut ids = vec![id];
+                if let Some(other) = self.random.pick(&self.model.rows) {
+                    ids.extend(Some(other.0).filter(|other| *other != id));
+                }
+                let mut after = self.random.pick(&self.model.rows).map(|row| row.0);
+                after = after.filter(|after| !ids.contains(after) && !self.random.chance(5));
+                let edit = Edit::Move {
+                    ids: ids.clone(),
+                    after,
+                };
+                let mut order: Vec<_> = self.model.rows.iter().map(|row| row.0).collect();
+                let mut changes = Vec::new();
+                for id in ids {
+                    let index = order.iter().position(|row| *row == id).unwrap();
+                    let before = index.checked_sub(1).map(|index| order[index]);
+                    if before != after {
+                        order.remove(index);
+                        let index = order.iter().position(|row| Some(*row) == after);
+                        order.insert(index.map_or(0, |index| index + 1), id);
+                        changes.push(Expected::Place { id, before, after });
+                    }
+                    after = Some(id);
+                }
+                match script.edit(author, vec![edit]) {
+                    Ok(commit) => self.model.commit(author, changes, commit.ver),
+                    Err(Error::NothingToCommit) => assert!(changes.is_empty()),
+                    Err(error) => panic!("{error}"),
+                }
+            }
             0 => {
                 let commit = script.edit(author, vec![Edit::Duplicate { id }]).unwrap();
                 let copy = next_id(&commit);

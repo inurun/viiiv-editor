@@ -13,6 +13,11 @@ pub(crate) enum Change {
         after: Option<RowId>,
         row: Row,
     },
+    Move {
+        id: RowId,
+        before: Option<RowId>,
+        after: Option<RowId>,
+    },
     Text {
         id: RowId,
         before: Box<str>,
@@ -36,6 +41,11 @@ impl Change {
         match self {
             Self::Insert { after, row } => Self::Delete { after, row },
             Self::Delete { after, row } => Self::Insert { after, row },
+            Self::Move { id, before, after } => Self::Move {
+                id,
+                before: after,
+                after: before,
+            },
             Self::Text { id, before, after } => Self::Text {
                 id,
                 before: after,
@@ -63,7 +73,10 @@ impl Change {
     pub(crate) fn row_id(&self) -> RowId {
         match self {
             Self::Insert { row, .. } | Self::Delete { row, .. } => row.id,
-            Self::Text { id, .. } | Self::Time { id, .. } | Self::Ext { id, .. } => *id,
+            Self::Move { id, .. }
+            | Self::Text { id, .. }
+            | Self::Time { id, .. }
+            | Self::Ext { id, .. } => *id,
         }
     }
 
@@ -84,15 +97,18 @@ impl Change {
     fn cell_before(&self) -> Option<&Cell> {
         match self {
             Self::Ext { before, .. } => before.as_ref(),
-            Self::Insert { .. } | Self::Delete { .. } | Self::Text { .. } | Self::Time { .. } => {
-                None
-            }
+            Self::Insert { .. }
+            | Self::Delete { .. }
+            | Self::Move { .. }
+            | Self::Text { .. }
+            | Self::Time { .. } => None,
         }
     }
 
     fn key(&self) -> Key {
         let field = match self {
             Self::Insert { .. } | Self::Delete { .. } => Field::Row,
+            Self::Move { .. } => Field::Place,
             Self::Text { .. } => Field::Text,
             Self::Time { .. } => Field::Time,
             Self::Ext { ns, .. } => Field::Ext(ns.clone()),
@@ -194,6 +210,13 @@ impl History {
     pub(crate) fn record(&mut self, entry: Entry) {
         self.undo.push(entry.inverted());
         self.redo.clear();
+    }
+
+    pub(crate) fn can(&self, direction: Direction) -> bool {
+        match direction {
+            Direction::Undo => !self.undo.is_empty(),
+            Direction::Redo => !self.redo.is_empty(),
+        }
     }
 
     pub(crate) fn pop(&mut self, direction: Direction) -> Option<Entry> {

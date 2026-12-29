@@ -69,6 +69,10 @@ impl Content {
     fn value(&self, key: &Key) -> Option<String> {
         match &key.1 {
             Field::Row => self.has_row(key.0).then(String::new),
+            Field::Place => self.has_row(key.0).then(|| {
+                let index = self.rows.iter().position(|row| row.0 == key.0);
+                format!("{:?}", index.and_then(|index| index.checked_sub(1)))
+            }),
             Field::Text => self
                 .rows
                 .iter()
@@ -284,6 +288,15 @@ impl World {
                         !self.is_changed_by_others(id, *base, |key| key.0 == *row),
                         "deleted an unseen edit"
                     );
+                }
+                Edit::Move { ids, .. } => {
+                    for row in ids {
+                        assert!(
+                            !self.is_changed_by_others(id, *base, |key| *key
+                                == (*row, Field::Place)),
+                            "overwrote an unseen move"
+                        );
+                    }
                 }
                 Edit::Insert { .. } | Edit::Duplicate { .. } => {}
             }
@@ -631,6 +644,10 @@ impl World {
 fn shown(replica: &Replica, key: &Key) -> Option<String> {
     match &key.1 {
         Field::Row => replica.rows().contains(key.0).then(String::new),
+        Field::Place => replica
+            .rows()
+            .contains(key.0)
+            .then(|| format!("{:?}", replica.rows().previous(key.0))),
         Field::Text => replica.rows().get(key.0).map(|row| row.text.to_string()),
         Field::Time => replica
             .rows()
@@ -922,6 +939,42 @@ fn delete_does_not_destroy_unseen_edit() {
     assert_eq!(w.peers[MOBILE].replica.rejected().len(), 1);
 }
 
+fn move_to(ids: &[RowId], after: Option<RowId>) -> Body {
+    Body::Edit(vec![Edit::Move {
+        ids: ids.to_vec(),
+        after,
+    }])
+}
+
+#[test]
+fn move_reaches_every_client_and_loses_only_to_an_unseen_move() {
+    let mut w = World::start();
+    let first = Some(FIRST);
+    assert!(w.request(PC, Body::Edit(vec![insert(first, "a"), insert(first, "b")])));
+    w.settle(PC);
+    w.settle(MOBILE);
+    let order = |w: &World, c: usize| -> Vec<_> {
+        w.peers[c].replica.rows().iter().map(|row| row.id).collect()
+    };
+    let ids = order(&w, PC);
+    assert!(w.request(PC, move_to(&ids[2..], None)));
+    assert!(w.request(MOBILE, move_to(&ids[2..], Some(ids[0]))));
+    w.host_receive(PC);
+    w.host_receive(MOBILE);
+    w.settle(PC);
+    w.settle(MOBILE);
+    assert_eq!(order(&w, PC), [ids[2], ids[0], ids[1]]);
+    assert_eq!(order(&w, MOBILE), order(&w, PC));
+    assert_eq!(w.peers[MOBILE].replica.rejected().len(), 1);
+
+    w.edit_text(PC);
+    assert!(w.request(MOBILE, move_to(&[FIRST], None)));
+    w.host_receive(MOBILE);
+    w.settle(MOBILE);
+    w.settle(PC);
+    assert_eq!(order(&w, PC), [ids[0], ids[2], ids[1]]);
+}
+
 #[test]
 fn row_restored_by_undo_brings_its_ext_to_a_client_that_never_saw_it() {
     let mut w = World::start();
@@ -965,6 +1018,7 @@ impl World {
                 .map(|row| row.id)
                 .collect::<Vec<_>>(),
         );
+        let other = random.pick(&self.now().rows).map(|row| row.0);
         let key = |id: RowId, random: &mut Random| match random.below(4) {
             0 | 1 => (id, Field::Text),
             2 => (id, Field::Time),
@@ -997,7 +1051,11 @@ impl World {
             12 | 13 => {
                 let id = row.unwrap_or(FIRST);
                 let value = self.take_value();
-                let body = match random.below(9) {
+                let body = match random.below(11) {
+                    9 | 10 => Body::Edit(vec![Edit::Move {
+                        ids: vec![id],
+                        after: other.filter(|other| *other != id),
+                    }]),
                     0 | 1 => Body::Edit(vec![insert(row, &value.to_string())]),
                     2 => Body::Edit(vec![Edit::Duplicate { id }]),
                     3 => Body::Edit(vec![Edit::Delete { id }]),

@@ -91,6 +91,19 @@ pub(crate) fn run(dir: &Path, rows: usize) -> super::Result<()> {
     commits("commit duplicate", &mut script, &author, |i| {
         Ok(Edit::Duplicate { id: unedited(i) })
     })?;
+    commits("commit move", &mut script, &author, |i| {
+        Ok(Edit::Move {
+            ids: vec![id(i)],
+            after: Some(unedited(i)),
+        })
+    })?;
+    commits("commit move of 100 rows", &mut script, &author, |i| {
+        let first = i * 100 % (rows - 100);
+        Ok(Edit::Move {
+            ids: (1..=100).map(|row| RowId((first + row) as u64)).collect(),
+            after: (i % 2 == 0).then_some(RowId(rows as u64)),
+        })
+    })?;
     samples("undo", |_| script.undo(&author).map(drop))?;
     namespaces.iter().for_each(|ns| script.unload(ns));
     commits("commit duplicate (unloaded)", &mut script, &author, |i| {

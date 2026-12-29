@@ -27,6 +27,7 @@ pub fn describe(error: &Error) -> String {
 const TOO_MUCH: &str = "this is too much to add at once";
 
 const MAX_COPIED_ROWS: usize = 10_000;
+const MAX_MOVED_ROWS: usize = 10_000;
 /// Texts and Ext of one commit, which are in the memory all together.
 pub(crate) const MAX_ADDED_BYTES: usize = 16 << 20;
 const MAX_WINDOW: usize = 1_000;
@@ -294,7 +295,7 @@ impl Session {
 
     fn place(&self, edits: &mut [Edit]) {
         for edit in edits {
-            if let Edit::Insert { after, .. } = edit {
+            if let Edit::Insert { after, .. } | Edit::Move { after, .. } = edit {
                 *after = match *after {
                     // What follows the script itself is its first row.
                     Some(RowId::SCRIPT) => None,
@@ -355,6 +356,22 @@ impl Session {
         }
         let after = found.last().map(|row| row.id);
         Ok(vec![Edit::Insert { after, rows }])
+    }
+
+    /// Puts `ids` below `after` in the order of the script.
+    pub fn moving(&self, ids: &[RowId], after: Option<RowId>) -> Reported<Vec<Edit>> {
+        let ids: Vec<_> = self.in_order(ids).iter().map(|row| row.id).collect();
+        if ids.len() > MAX_MOVED_ROWS {
+            let reason = format!("no more than {MAX_MOVED_ROWS} rows can be moved at once");
+            return Err(reason);
+        }
+        let moved: HashSet<_> = ids.iter().copied().collect();
+        let mut after = after.or(self.order.last().copied());
+        while let Some(own) = after.filter(|after| moved.contains(after)) {
+            after = self.script.rows().previous(own);
+        }
+        let after = Some(after.unwrap_or(RowId::SCRIPT));
+        Ok(vec![Edit::Move { ids, after }])
     }
 
     /// Puts the text of all lines into the first one, which then lasts until the end of the last.
@@ -426,6 +443,9 @@ impl Session {
     }
 
     fn reindex(&mut self, commit: &Commit) {
+        if commit.ops.iter().any(|op| matches!(op, Op::Move { .. })) {
+            return self.reindex_moved(commit);
+        }
         let mut last = None;
         for op in &commit.ops {
             match op {
@@ -442,12 +462,47 @@ impl Session {
                         self.order.remove(at);
                     }
                 }
-                Op::SetText { .. }
+                Op::Move { .. }
+                | Op::SetText { .. }
                 | Op::SetTime { .. }
                 | Op::SetExt { .. }
                 | Op::UnsetExt { .. } => {}
             }
         }
+    }
+
+    /// Only what lies between the places that the rows left and reached is written.
+    fn reindex_moved(&mut self, commit: &Commit) {
+        let mut touched = HashSet::new();
+        for op in &commit.ops {
+            match op {
+                Op::Move { id, after } => touched.extend([*id, after.unwrap_or(RowId::SCRIPT)]),
+                Op::Insert { .. } | Op::Delete { .. } => {
+                    let rows = self.script.rows().iter();
+                    self.order = rows.map(|row| row.id).collect();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let is_touched = |id: &RowId| touched.contains(id);
+        let is_from_start = touched.contains(&RowId::SCRIPT);
+        let first = self.order.iter().position(is_touched).unwrap_or(0);
+        let first = if is_from_start { 0 } else { first };
+        let end = self
+            .order
+            .iter()
+            .rposition(is_touched)
+            .map_or(0, |at| at + 1);
+        let rows = self.script.rows();
+        let start = match first.checked_sub(1) {
+            Some(before) => rows.next(self.order[before]),
+            None => rows.first(),
+        };
+        let places = self.order[first..end].iter_mut();
+        places
+            .zip(rows.iter_from(start))
+            .for_each(|(place, row)| *place = row.id);
     }
 
     fn position(&self, id: RowId) -> Option<usize> {
@@ -528,6 +583,56 @@ mod tests {
         assert_eq!(texts(&session), ["b", "d"].map(Box::from));
         drop(session);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn moved_rows_keep_their_order_wherever_they_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::open(dir.path()).unwrap();
+        let author = ClientId::from("desktop".to_owned());
+        let names = ["a", "b", "c", "d", "e"].map(Box::from).to_vec();
+        session
+            .insert_all(&author, None, Kind::Line, names)
+            .unwrap();
+        let all = session.order.clone();
+        let mut put = |ids: &[usize], after: Option<RowId>, expected: &str| {
+            let ids: Vec<_> = ids.iter().map(|index| all[*index]).collect();
+            let edits = session.moving(&ids, after).unwrap();
+            session.commit(&author, edits, Ver::MAX).unwrap();
+            assert_indexed(&session);
+            assert_eq!(texts(&session).concat(), expected);
+            session.undo(&author).unwrap();
+            assert_indexed(&session);
+            session.redo(&author).unwrap();
+            assert_indexed(&session);
+            session.undo(&author).unwrap();
+            assert_eq!(texts(&session).concat(), "abcde");
+        };
+        put(&[2], Some(RowId::SCRIPT), "cabde");
+        put(&[0], Some(all[1]), "bacde");
+        put(&[3, 1], Some(all[4]), "acebd");
+        put(&[0, 4], None, "bcdae");
+        put(&[1, 3], Some(all[3]), "acbde");
+        put(&[0, 2], Some(all[0]), "acbde");
+    }
+
+    #[test]
+    fn moving_in_50_000_rows_is_indexed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::open(dir.path()).unwrap();
+        let author = ClientId::from("desktop".to_owned());
+        let rows = vec![Box::from("line"); 50_000];
+        session.insert_all(&author, None, Kind::Line, rows).unwrap();
+        let moved = session.order[20_000..20_000 + MAX_MOVED_ROWS].to_vec();
+        let edits = session.moving(&moved, Some(RowId::SCRIPT)).unwrap();
+        session.commit(&author, edits, Ver::MAX).unwrap();
+        assert_eq!(session.order[..MAX_MOVED_ROWS], moved);
+        assert_indexed(&session);
+        let edits = session.moving(&moved[..1], None).unwrap();
+        session.commit(&author, edits, Ver::MAX).unwrap();
+        assert_eq!(session.order.last(), moved.first());
+        assert_indexed(&session);
+        assert!(session.moving(&session.order, None).is_err());
     }
 
     #[test]

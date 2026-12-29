@@ -2,7 +2,7 @@ use crate::error::{Error, Result};
 use crate::history::Direction;
 use crate::journal::{Outcome, Seen};
 use crate::message::{Body, Request};
-use crate::model::{ClientId, Edit, Key, Ver};
+use crate::model::{ClientId, Edit, Field, Key, Ver};
 use crate::script::{Commit, Script, Ticket};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +94,14 @@ impl Script {
             let is_unchanged = match edit {
                 Edit::Insert { .. } | Edit::Duplicate { .. } => true,
                 Edit::Delete { id } => self.is_row_unchanged_by_others(*id, base, client),
+                Edit::Move { ids, .. } => {
+                    let mut is_unchanged = true;
+                    for id in ids {
+                        let key = (*id, Field::Place);
+                        is_unchanged &= self.is_unchanged_by_others(&key, base, client)?;
+                    }
+                    is_unchanged
+                }
                 Edit::Field(edit) => self.is_unchanged_by_others(&edit.key(), base, client)?,
             };
             if !is_unchanged {

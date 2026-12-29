@@ -11,11 +11,13 @@ module storage {
   type Cell = Inline(int) | Packed({ gen: int, offset: int, expected: int })
   type Row = { id: int, text: int, time: int }
   type InsertedRow = { id: int, after: int, text: int, time: int }
-  // (欄, 行 ID)。欄は "row"（行の存在）・"text"・"time"・名前空間名のいずれか
+  // (欄, 行 ID)。欄は "row"（行の存在）・"place"（行の位置）・"text"・"time"・名前空間名のいずれか
   type Key = (str, int)
   type Op =
     | Insert(InsertedRow)
     | Delete(int)
+    // after の行の直後へ移す。0 なら先頭
+    | Move({ id: int, after: int })
     | SetText({ id: int, text: int })
     | SetTime({ id: int, time: int })
     | SetExt({ ns: str, id: int, cell: Cell })
@@ -42,6 +44,7 @@ module storage {
   type Change =
     | Inserted(InsertedRow)
     | Deleted(InsertedRow)
+    | Moved({ id: int, before: int, after: int })
     | TextChanged({ id: int, before: int, after: int })
     | TimeChanged({ id: int, before: int, after: int })
     | ExtChanged({ ns: str, id: int, before: Set[Cell], after: Set[Cell] })
@@ -85,6 +88,7 @@ module storage {
     committed: Content,
     foreignTouch: Key -> int,
     wronglySkipped: bool,
+    wronglyMoved: bool,
   }
 
   var s: State
@@ -109,6 +113,8 @@ module storage {
     if (not(idsOf(rows).contains(after))) List(row).concat(rows)
     else rows.foldl(List(), (acc, r) => if (r.id == after) acc.append(r).append(row) else acc.append(r))
   pure def deleteRow(rows: List[Row], id: int): List[Row] = rows.select(r => r.id != id)
+  pure def placeRow(rows: List[Row], id: int, after: int): List[Row] =
+    insertRow(deleteRow(rows, id), after, rowOf(rows, id))
   pure def replaceText(rows: List[Row], id: int, text: int): List[Row] =
     rows.foldl(List(), (acc, r) => acc.append(if (r.id == id) { ...r, text: text } else r))
   pure def replaceTime(rows: List[Row], id: int, time: int): List[Row] =
@@ -136,6 +142,7 @@ module storage {
   pure def applyToRows(rows: List[Row], op: Op): List[Row] = match op {
     | Insert(i) => insertRow(rows, i.after, { id: i.id, text: i.text, time: i.time })
     | Delete(id) => deleteRow(rows, id)
+    | Move(m) => placeRow(rows, m.id, m.after)
     | SetText(t) => replaceText(rows, t.id, t.text)
     | SetTime(t) => replaceTime(rows, t.id, t.time)
     | SetExt(_) => rows
@@ -147,6 +154,7 @@ module storage {
     | UnsetExt(e) => if (e.ns == ns) without(cells, e.id) else cells
     | Insert(_) => cells
     | Delete(_) => cells
+    | Move(_) => cells
     | SetText(_) => cells
     | SetTime(_) => cells
   }
@@ -156,6 +164,7 @@ module storage {
     | UnsetExt(e) => e.ns
     | Insert(_) => ""
     | Delete(_) => ""
+    | Move(_) => ""
     | SetText(_) => ""
     | SetTime(_) => ""
   }
@@ -195,27 +204,44 @@ module storage {
     | UnsetExt(e) => UnsetExt(e)
     | Insert(i) => Insert(i)
     | Delete(id) => Delete(id)
+    | Move(m) => Move(m)
     | SetText(t) => SetText(t)
     | SetTime(t) => SetTime(t)
+  }
+  // 移動は、ほかの行の並びと内容を変えず、移した行を指定した行の直後に置く
+  pure def misplaces(before: List[Row], after: List[Row], op: Op): bool = match op {
+    | Move(m) => or {
+        deleteRow(after, m.id) != deleteRow(before, m.id),
+        rowOf(after, m.id) != rowOf(before, m.id),
+        previousOf(after, m.id) != m.after,
+      }
+    | Insert(_) => false
+    | Delete(_) => false
+    | SetText(_) => false
+    | SetTime(_) => false
+    | SetExt(_) => false
+    | UnsetExt(_) => false
   }
   pure def commit(x: State, ops: List[Op], lastTouch: Key -> int, committed: Content): State = {
     pure val ver = x.mem.ver + 1
     pure val entry = { ver: ver, ops: ops.foldl(List(), (acc, op) => acc.append(selfContained(x.disk, op))) }
+    pure val rows = ops.foldl(x.mem.rows, (rows, op) => applyToRows(rows, op))
     { ...x,
       disk: { ...x.disk, journal: x.disk.journal.append(entry) },
       mem: { ...x.mem,
         ver: ver,
-        rows: ops.foldl(x.mem.rows, (rows, op) => applyToRows(rows, op)),
+        rows: rows,
         ext: NAMESPACES.mapBy(ns =>
           if (x.mem.loaded.contains(ns)) ops.foldl(x.mem.ext.get(ns), (cells, op) => applyToCells(cells, ns, op))
           else Map()),
         lastTouch: lastTouch },
+      wronglyMoved: x.wronglyMoved or ops.select(op => misplaces(x.mem.rows, rows, op)).length() > 0,
       committed: committed }
   }
 
   // ---------- 編集 ----------
 
-  pure def rowKeys(id: int): Set[Key] = tuples(NAMESPACES.union(Set("row", "text", "time")), Set(id))
+  pure def rowKeys(id: int): Set[Key] = tuples(NAMESPACES.union(Set("row", "place", "text", "time")), Set(id))
   pure def stamp(touch: Key -> int, touched: Set[Key], ver: int): Key -> int =
     touched.fold(touch, (acc, k) => acc.put(k, ver))
   pure def pick(touch: Key -> int, touched: Set[Key]): Key -> int = touched.mapBy(k => touch.get(k))
@@ -277,6 +303,11 @@ module storage {
       ExtChanged({ ns: ns, id: id, before: lookup(x.mem.ext.get(ns), id), after: Set(cell) }),
       key, key, Set(), contentSetExt(x.committed, (ns, id), Set(x.nextValue)), mine)
   }
+  pure def moveRow(x: State, id: int, after: int, mine: bool): State = {
+    pure val key = Set(("place", id))
+    edit(x, List(Move({ id: id, after: after })), Moved({ id: id, before: previousOf(x.mem.rows, id), after: after }),
+      key, key, Set(), { ...x.committed, rows: placeRow(x.committed.rows, id, after) }, mine)
+  }
   pure def removeRow(x: State, id: int, mine: bool): State =
     edit(x, List(Delete(id)),
       Deleted({ id: id, after: previousOf(x.mem.rows, id), text: textOf(x.mem.rows, id), time: timeOf(x.mem.rows, id) }),
@@ -287,6 +318,7 @@ module storage {
   pure def inverse(change: Change): Change = match change {
     | Inserted(r) => Deleted(r)
     | Deleted(r) => Inserted(r)
+    | Moved(m) => Moved({ ...m, before: m.after, after: m.before })
     | TextChanged(t) => TextChanged({ ...t, before: t.after, after: t.before })
     | TimeChanged(t) => TimeChanged({ ...t, before: t.after, after: t.before })
     | ExtChanged(e) => ExtChanged({ ...e, before: e.after, after: e.before })
@@ -294,6 +326,7 @@ module storage {
   pure def rowIdOf(change: Change): int = match change {
     | Inserted(r) => r.id
     | Deleted(r) => r.id
+    | Moved(m) => m.id
     | TextChanged(t) => t.id
     | TimeChanged(t) => t.id
     | ExtChanged(e) => e.id
@@ -301,13 +334,27 @@ module storage {
   pure def needsRow(change: Change): bool = match change {
     | Inserted(_) => false
     | Deleted(_) => true
+    | Moved(_) => true
     | TextChanged(_) => true
     | TimeChanged(_) => true
     | ExtChanged(_) => true
   }
+  // ほかの人の編集で前後の行は変わりうる。戻る先の目印の行が消えていれば、今の位置のままにする
+  pure def located(rows: List[Row], change: Change): Change = match change {
+    | Moved(m) => {
+        pure val current = previousOf(rows, m.id)
+        Moved({ ...m, before: current, after: if (holdersOf(rows).contains(m.after)) m.after else current })
+      }
+    | Inserted(r) => Inserted(r)
+    | Deleted(r) => Deleted(r)
+    | TextChanged(t) => TextChanged(t)
+    | TimeChanged(t) => TimeChanged(t)
+    | ExtChanged(e) => ExtChanged(e)
+  }
   pure def opsOf(change: Change): List[Op] = match change {
     | Inserted(r) => List(Insert(r))
     | Deleted(r) => List(Delete(r.id))
+    | Moved(m) => List(Move({ id: m.id, after: m.after }))
     | TextChanged(t) => List(SetText({ id: t.id, text: t.after }))
     | TimeChanged(t) => List(SetTime({ id: t.id, time: t.after }))
     | ExtChanged(e) =>
@@ -317,14 +364,16 @@ module storage {
   pure def contentAfter(c: Content, change: Change, rowExt: Set[(str, int)]): Content = match change {
     | Inserted(r) => contentInsert(c, r.after, { id: r.id, text: r.text, time: r.time }, rowExt)
     | Deleted(r) => contentDelete(c, r.id)
+    | Moved(m) => { ...c, rows: placeRow(c.rows, m.id, m.after) }
     | TextChanged(t) => { ...c, rows: replaceText(c.rows, t.id, t.after) }
     | TimeChanged(t) => { ...c, rows: replaceTime(c.rows, t.id, t.after) }
     | ExtChanged(e) => contentSetExt(c, (e.ns, e.id), e.after.map(cell => expectedValue(cell)))
   }
 
   // 触れた変更の印も値と一緒に戻す。戻さないと連続した Undo が自分の Undo と衝突する
-  pure def replay(x: State, change: Change, entry: HistoryEntry, expected: Key -> int, restore: Key -> int):
-      { state: State, applied: bool } = {
+  pure def replay(x: State, wanted: Change, entry: HistoryEntry, expected: Key -> int, restore: Key -> int):
+      { state: State, applied: bool, change: Change } = {
+    pure val change = located(x.mem.rows, wanted)
     pure val id = rowIdOf(change)
     pure val scope = expected.keys()
     pure val applicable = and {
@@ -334,21 +383,22 @@ module storage {
     pure val foreign = scope.union(Set(("row", id))).exists(k => x.foreignTouch.get(k) > entry.ver)
     if (applicable) {
       pure val lastTouch = restore.keys().fold(x.mem.lastTouch, (acc, k) => acc.put(k, restore.get(k)))
-      { state: commit(x, opsOf(change), lastTouch, contentAfter(x.committed, change, entry.rowExt)), applied: true }
+      { state: commit(x, opsOf(change), lastTouch, contentAfter(x.committed, change, entry.rowExt)),
+        applied: true, change: change }
     }
-    else { state: { ...x, wronglySkipped: x.wronglySkipped or not(foreign) }, applied: false }
+    else { state: { ...x, wronglySkipped: x.wronglySkipped or not(foreign) }, applied: false, change: change }
   }
   pure def top(entries: List[HistoryEntry]): HistoryEntry = entries[entries.length() - 1]
   pure def pop(entries: List[HistoryEntry]): List[HistoryEntry] = entries.slice(0, entries.length() - 1)
   pure def undoLast(x: State): State = {
     pure val e = top(x.undo)
     pure val r = replay({ ...x, undo: pop(x.undo) }, inverse(e.change), e, e.touchAfter, e.touchBefore)
-    if (r.applied) { ...r.state, redo: x.redo.append({ ...e, ver: r.state.mem.ver }) } else r.state
+    if (r.applied) { ...r.state, redo: x.redo.append({ ...e, ver: r.state.mem.ver, change: inverse(r.change) }) } else r.state
   }
   pure def redoLast(x: State): State = {
     pure val e = top(x.redo)
     pure val r = replay({ ...x, redo: pop(x.redo) }, e.change, e, e.touchBefore, e.touchAfter)
-    if (r.applied) { ...r.state, undo: x.undo.append({ ...e, ver: r.state.mem.ver }) } else r.state
+    if (r.applied) { ...r.state, undo: x.undo.append({ ...e, ver: r.state.mem.ver, change: r.change }) } else r.state
   }
 
   // ---------- 名前空間のロード ----------
@@ -412,6 +462,7 @@ module storage {
       | ExtChanged(c) => if (c.ns == ns) cells.union(c.before).union(c.after) else cells
       | Inserted(_) => cells
       | Deleted(_) => cells
+      | Moved(_) => cells
       | TextChanged(_) => cells
       | TimeChanged(_) => cells
     })
@@ -456,6 +507,7 @@ module storage {
             else ExtChanged(d)
         | Inserted(r) => Inserted(r)
         | Deleted(r) => Deleted(r)
+        | Moved(m) => Moved(m)
         | TextChanged(t) => TextChanged(t)
         | TimeChanged(t) => TimeChanged(t)
       } }))
@@ -505,7 +557,7 @@ module storage {
       undo: List(), redo: List(), writeBack: NO_WRITE_BACK, compaction: NO_COMPACTION,
       nextId: 2, nextValue: 3,
       committed: { rows: rows, ext: tuples(NAMESPACES, Set(1)).mapBy(_ => 2) },
-      foreignTouch: UNTOUCHED, wronglySkipped: false,
+      foreignTouch: UNTOUCHED, wronglySkipped: false, wronglyMoved: false,
     }, "init")
   }
 
@@ -520,6 +572,9 @@ module storage {
   action setExt(ns: str, id: int, mine: bool): bool = all {
     holdersOf(s.mem.rows).contains(id), isLoaded(ns), become(changeExt(s, ns, id, mine), "setExt") }
   action delete(id: int, mine: bool): bool = all { hasRow(id), become(removeRow(s, id, mine), "delete") }
+  action move(id: int, after: int, mine: bool): bool = all {
+    hasRow(id), id != after, after == 0 or hasRow(after), previousOf(s.mem.rows, id) != after,
+    become(moveRow(s, id, after, mine), "move") }
   action undo = all { s.undo.length() > 0, become(undoLast(s), "undo") }
   action redo = all { s.redo.length() > 0, become(redoLast(s), "redo") }
 
@@ -555,12 +610,13 @@ module storage {
 
   action step = {
     nondet id = 1.to(MAX_ID).oneOf()
+    nondet after = 0.to(MAX_ID).oneOf()
     nondet holder = SCRIPT.to(MAX_ID).oneOf()
     nondet ns = NAMESPACES.oneOf()
     nondet mine = Set(true, false).oneOf()
     nondet luck = 1.to(8).oneOf()
     any {
-      insert(id - 1), duplicate(id), setText(id, mine), setTime(id, mine), setExt(ns, holder, mine), delete(id, mine), undo, redo,
+      insert(id - 1), duplicate(id), setText(id, mine), setTime(id, mine), setExt(ns, holder, mine), delete(id, mine), move(id, after, mine), undo, redo,
       load(ns), unload(ns),
       startWriteBack, writePack(ns), writeNs(ns), writeScript, finishWriteBack,
       startCompaction(ns), compactPack, finishCompaction,
@@ -580,9 +636,18 @@ module storage {
     historyCells(s.undo.concat(s.redo), ns).forall(cell => read(s.disk.packs, ns, cell) == expectedValue(cell)))
   invariant rowIdsAreUnique = idsOf(s.mem.rows).size() == s.mem.rows.length()
   invariant undoSkipsOnlyForeignChanges = not(s.wronglySkipped)
+  invariant moveKeepsOtherRows = not(s.wronglyMoved)
 
   observation crashedMidWriteBack = last == "crash" and s.disk.script.ver > 0 and s.disk.journal.length() > 1
   observation undoneAfterCompaction = last == "undo" and NAMESPACES.exists(ns => s.disk.ns.get(ns).gen > 0)
+  observation undoneMove = last == "undo" and s.redo.length() > 0 and match top(s.redo).change {
+    | Moved(_) => true
+    | Inserted(_) => false
+    | Deleted(_) => false
+    | TextChanged(_) => false
+    | TimeChanged(_) => false
+    | ExtChanged(_) => false
+  }
   observation redone = last == "redo"
   observation unloadedHasUnwritten = NAMESPACES.exists(ns => not(isLoaded(ns)) and isUnwritten(s.disk, ns))
 
@@ -590,7 +655,7 @@ module storage {
 
   val safe = and {
     committedSurvivesCrashAtAnyMoment, hostShowsCommitted, historyNeverDangles, rowIdsAreUnique,
-    undoSkipsOnlyForeignChanges,
+    undoSkipsOnlyForeignChanges, moveKeepsOtherRows,
   }
   action stay = become(s, last)
   action writeIfPending(ns: str): bool =
@@ -634,6 +699,28 @@ module storage {
       .expect(safe and textOf(s.mem.rows, 1) == 1 and timeOf(s.mem.rows, 1) == 4)
   run undoDeleteRestoresTimeTest =
     init.then(setTime(1, true)).then(delete(1, true)).then(undo).expect(safe and timeOf(s.mem.rows, 1) == 3)
+  def order: List[int] = s.mem.rows.foldl(List(), (ids, r) => ids.append(r.id))
+  run initWithThreeRows = init.then(insert(1)).then(insert(2)).expect(order == List(1, 2, 3))
+  run undoAndRedoMoveTest =
+    initWithThreeRows.then(move(3, 0, true)).expect(safe and order == List(3, 1, 2))
+      .then(move(3, 1, true)).expect(safe and order == List(1, 3, 2))
+      .then(undo).then(undo).expect(safe and order == List(1, 2, 3))
+      .then(redo).then(redo).expect(safe and order == List(1, 3, 2))
+  run moveSurvivesCrashDuringWriteBackTest =
+    initWithThreeRows.then(startWriteBack).then(move(1, 3, true)).then(writeScript).then(crash)
+      .expect(safe and order == List(2, 3, 1))
+  run undoOfTextKeepsForeignMoveTest =
+    initWithThreeRows.then(setText(1, true)).then(move(1, 3, false)).then(undo)
+      .expect(safe and order == List(2, 3, 1) and textOf(s.mem.rows, 1) == 1)
+  run undoOfMoveKeepsForeignMoveTest =
+    initWithThreeRows.then(move(1, 3, true)).then(move(1, 2, false)).then(undo)
+      .expect(safe and order == List(2, 1, 3))
+  run undoOfMoveStaysInPlaceWithoutItsNeighbourTest =
+    initWithThreeRows.then(move(2, 3, true)).then(delete(1, false)).then(undo).expect(safe and order == List(3, 2))
+  run historyGoesOnWithoutFormerNeighbourTest =
+    init.then(insert(1)).then(move(2, 0, true)).then(delete(1, false)).then(undo).expect(safe and order == List(2))
+      .then(undo).expect(safe and order == List())
+      .then(redo).then(redo).expect(safe and order == List(2))
   run settingsOfScriptSurviveCompactionTest =
     init.then(setExt("a", SCRIPT, true)).then(setExt("a", SCRIPT, true)).then(writeAll)
       .then(delete(1, true)).then(crash).then(compactAll).then(crash)
