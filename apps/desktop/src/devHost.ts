@@ -131,6 +131,14 @@ const replace =
     return replace(script, at, previous);
   };
 
+const arrange =
+  (script: Script, next: DevRow[]): Step =>
+  () => {
+    const previous = script.rows;
+    script.rows = next;
+    return arrange(script, previous);
+  };
+
 const replaceSettings =
   (script: Script, next: DevRow): Step =>
   () => {
@@ -238,7 +246,8 @@ function run(command: string, args: Args): unknown {
       }));
       const known = new Set(args.held.length > 0 ? rows.map(({ id }) => id) : []);
       const gone = args.held.filter((id) => !known.has(id));
-      return { ver: script.ver, start, total: rows.length, rows: window, gone };
+      const history = { canUndo: script.undo.length > 0, canRedo: script.redo.length > 0 };
+      return { ver: script.ver, start, total: rows.length, rows: window, gone, ...history };
     }
     case "panels":
       return args.views.map((view) => show(script, view));
@@ -319,6 +328,21 @@ function run(command: string, args: Args): unknown {
       const places = placesOf(script, args.ids);
       const copies = places.map((at) => ({ ...rows[at]!, id: script.nextId++ }));
       return edit(script, insert(script, places.at(-1)! + 1, copies));
+    }
+    case "move_rows": {
+      const moved = placesOf(script, args.ids).map((at) => rows[at]!);
+      const ids = new Set(args.ids);
+      let at =
+        args.after === null
+          ? rows.length - 1
+          : args.after === TOP
+            ? -1
+            : position(script, args.after);
+      while (at >= 0 && ids.has(rows[at]!.id)) at--;
+      const anchor = rows[at];
+      const next = rows.filter(({ id }) => !ids.has(id));
+      next.splice(anchor ? next.indexOf(anchor) + 1 : 0, 0, ...moved);
+      return edit(script, arrange(script, next));
     }
     case "merge_rows": {
       const places = placesOf(script, args.ids);

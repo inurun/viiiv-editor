@@ -263,7 +263,9 @@ fn inspector(row: impl Into<Option<u64>>) -> Value {
 }
 
 fn show(at: &ScriptKey, row: Option<u64>) -> Value {
-    json!({ "type": "show", "at": at, "start": 0, "count": 100, "row": row, "views": [inspector(row)] })
+    json!({ "type": "show", "at": at, "start": 0, "count": 100, "client": "client", "row": row,
+        "views": [inspector(row)],
+    })
 }
 
 fn request(rows: &Value, seq: u64, action: &Value) -> Value {
@@ -870,11 +872,15 @@ impl Host {
         });
         self.tell(phone, &artifact);
         let failed = self.hear_a(phone, "artifactFailed");
+        let action = json!({ "type": "move", "rows": [1], "after": null });
+        self.tell(phone, &request(&at(key), 2, &action));
+        let moved = self.hear_a(phone, "reply");
         let reasons = [
             &closed["reason"],
             &edited["error"],
             &acted["error"],
             &failed["error"],
+            &moved["error"],
         ];
         let reasons = reasons.map(|reason| reason.as_str().expect("refused").to_owned());
         reasons.into()
@@ -990,7 +996,7 @@ fn a_device_reaches_only_the_projects_or_scripts_that_are_shared_with_it() {
     assert!(host.create_script(&phone, &json!("default"), "new")["error"].is_string());
     host.tell(
         &phone,
-        &json!({ "type": "show", "at": created["at"], "start": 0, "count": 9, "row": null, "views": [] }),
+        &json!({ "type": "show", "at": created["at"], "start": 0, "count": 9, "client": "client", "row": null, "views": [] }),
     );
     assert_eq!(host.hear_a(&phone, "rows")["total"], 0);
 
@@ -1022,11 +1028,11 @@ fn a_path_instead_of_an_id_ends_the_connection() {
             json!({ "type": "createScript", "id": 1, "project": bad, "script": "new" }),
             json!({
                 "type": "show", "at": { "projectId": "default", "scriptId": bad },
-                "start": 0, "count": 1, "row": null, "views": [],
+                "start": 0, "count": 1, "client": "client", "row": null, "views": [],
             }),
             json!({
                 "type": "show", "at": { "projectId": bad, "scriptId": "default" },
-                "start": 0, "count": 1, "row": null, "views": [],
+                "start": 0, "count": 1, "client": "client", "row": null, "views": [],
             }),
             set_text(
                 &json!({ "at": { "projectId": "default", "scriptId": bad }, "ver": 1 }),
@@ -1369,6 +1375,42 @@ fn a_device_copies_and_merges_rows_and_sets_a_slot_of_several() {
         assigned, [true; 4],
         "a new row has the speaker of its model"
     );
+}
+
+#[test]
+fn a_device_moves_rows_and_hears_whether_it_can_undo_or_redo() {
+    let mut host = Host::start(4);
+    let device = KeyPair::random().unwrap();
+    let code = host.code();
+    let phone = host.connect(&device, Some(&code)).unwrap();
+    let rows = host.show(&phone, None);
+    let offered = |rows: &Value| [&rows["canUndo"], &rows["canRedo"]].map(|is| is == &json!(true));
+    assert_eq!(offered(&rows), [false, false], "others wrote these rows");
+    let mut seq = 0;
+    let mut ask = |action: Value| {
+        seq += 1;
+        host.tell(&phone, &request(&rows, seq, &action));
+        let shown = host.hear_a(&phone, "rows");
+        assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+        shown
+    };
+    let shown = ask(json!({ "type": "move", "rows": [4, 2], "after": 0 }));
+    assert_eq!(shown["ids"], json!([2, 4, 1, 3]));
+    assert_eq!(shown["rows"], json!([]), "only the order is new");
+    assert_eq!(offered(&shown), [true, false]);
+    let shown = ask(json!({ "type": "undo" }));
+    assert_eq!(shown["ids"], json!([1, 2, 3, 4]));
+    assert_eq!(offered(&shown), [false, true]);
+    host.tell(&phone, &request(&rows, 3, &json!({ "type": "redo" })));
+    assert_eq!(offered(&host.hear_a(&phone, "rows")), [true, false]);
+    host.hear_a(&phone, "reply");
+
+    let phone = host.connect(&device, None).unwrap();
+    assert_eq!(offered(&host.show(&phone, None)), [true, false]);
+    let action = json!({ "type": "move", "rows": [2], "after": 0 });
+    host.tell(&phone, &request(&rows, 4, &action));
+    let refused = host.hear_a(&phone, "reply")["error"].clone();
+    assert_eq!(refused, "these rows are there already");
 }
 
 #[test]

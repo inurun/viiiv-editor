@@ -34,6 +34,7 @@ const workspace: Workspace = {
   slots: createSlots(async () => {}),
   waiting: createValue(0),
   error: createValue(""),
+  history: createValue({ canUndo: false, canRedo: false }),
   range: () => ({ start: 0, count: 100 }),
   show: () => {},
   select: selection.select,

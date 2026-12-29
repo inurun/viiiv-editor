@@ -26,6 +26,8 @@ pub(crate) enum FromDevice {
         at: ScriptKey,
         start: usize,
         count: usize,
+        /// The one that sends the requests of this device there.
+        client: String,
         /// The selected one.
         row: Option<RowId>,
         /// Rows that the device refers to, wherever they are. It hears when they are gone.
@@ -162,6 +164,11 @@ pub(crate) enum Action {
     Merge {
         rows: Vec<RowId>,
     },
+    /// Below `after`, which is at the start for `RowId::SCRIPT` and at the end for nothing.
+    Move {
+        rows: Vec<RowId>,
+        after: Option<RowId>,
+    },
     Undo,
     Redo,
     Act {
@@ -224,6 +231,7 @@ pub(crate) enum RowsWork {
     },
     Duplicate(Vec<RowId>),
     Merge(Vec<RowId>),
+    Move(Vec<RowId>, Option<RowId>),
 }
 
 impl RowsWork {
@@ -243,6 +251,7 @@ impl RowsWork {
                 .map(|edit| vec![edit]),
             Self::Duplicate(rows) => session.duplication(&rows),
             Self::Merge(rows) => session.merging(&rows),
+            Self::Move(rows, after) => session.moving(&rows, after),
         }
     }
 }
@@ -289,6 +298,7 @@ impl From<Action> for Work {
             }
             Action::Duplicate { rows } => return Self::Rows(RowsWork::Duplicate(rows)),
             Action::Merge { rows } => return Self::Rows(RowsWork::Merge(rows)),
+            Action::Move { rows, after } => return Self::Rows(RowsWork::Move(rows, after)),
             Action::Undo => Body::Undo,
             Action::Redo => Body::Redo,
             Action::Act {
@@ -364,6 +374,9 @@ pub(crate) enum ToDevice<'a> {
         rows: Vec<&'a RowView>,
         /// Those that the device refers to and that are not in the script anymore.
         gone: &'a [RowId],
+        /// About what this device itself has done there.
+        can_undo: bool,
+        can_redo: bool,
     },
     Panel {
         at: &'a ScriptKey,

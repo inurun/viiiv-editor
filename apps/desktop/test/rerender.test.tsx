@@ -41,6 +41,7 @@ const host = vi.hoisted(() => ({
   panelGate: Promise.resolve() as Promise<unknown>,
   marks: "mark",
   insertGate: Promise.resolve() as Promise<unknown>,
+  order: Array.from({ length: 50_000 }, (_, at) => at + 1),
 }));
 
 type View = { surface: string; row: number | null };
@@ -105,6 +106,7 @@ vi.mock("@tauri-apps/api/core", () => {
         texts: string[];
         after: number | null;
         value: number;
+        ids: number[];
         changed: { listener: (message: unknown) => void };
       },
     ) {
@@ -116,8 +118,16 @@ vi.mock("@tauri-apps/api/core", () => {
       if (command === "people") return host.people;
       if (command === "joined_hosts") return [];
       if (command === "window") {
-        const rows = Array.from({ length: args.count }, (_, at) => hostRow(args.start + at + 1));
-        return { ver: 1, start: args.start, total: TOTAL, rows, gone: [] };
+        const rows = host.order.slice(args.start, args.start + args.count).map(hostRow);
+        return {
+          ver: 1,
+          start: args.start,
+          total: TOTAL,
+          rows,
+          gone: [],
+          canUndo: true,
+          canRedo: false,
+        };
       }
       if (command === "store") {
         const app = { version: "0.0.0", state: "unconfigured" };
@@ -132,6 +142,13 @@ vi.mock("@tauri-apps/api/core", () => {
         return args.views.map(panel);
       }
       if (command === "delete_rows") throw new Error("refused");
+      if (command === "move_rows") {
+        host.sent.push(args);
+        const moved = new Set(args.ids);
+        const rest = host.order.filter((id) => !moved.has(id));
+        rest.splice(rest.indexOf(args.after!) + 1, 0, ...args.ids);
+        host.order = rest;
+      }
       if (command === "set_time") times.set(args.id, args.time);
       if (command === "plugin_action" || command === "insert_rows") host.sent.push(args);
       if (command === "insert_rows") {
@@ -471,4 +488,83 @@ test("rows stay marked when the Host does not delete them", async () => {
   expect(container.querySelector("[role=toolbar]")!.textContent).toContain("1 line");
   expect(document.querySelector(".toaster")!.textContent).toContain("refused");
   await settle(() => button("Clear selection").click());
+});
+
+const point = (name: string, y: number) =>
+  Object.assign(new MouseEvent(name, { bubbles: true, clientY: y }), { pointerType: "mouse" });
+
+// jsdom lays nothing out, so each row says where it would be.
+function layOut() {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const all = [...container.querySelectorAll("[data-row]")];
+    const at = this.matches("[data-row]") ? all.indexOf(this) : 0;
+    const height = this.matches("[data-row]") ? 50 : 100 * 50;
+    return DOMRect.fromRect({ y: at * 50, height });
+  });
+  return (id: number) => shownIds().indexOf(id) * 50;
+}
+
+const shownIds = () =>
+  [...container.querySelectorAll<HTMLElement>("[data-row]")].map((row) => Number(row.dataset.row));
+
+test("dragging one of 50,000 rows renders that row alone, wherever it lands", async () => {
+  const top = layOut();
+  host.sent.length = 0;
+  renders.length = 0;
+  const handle = button("Pick row 40");
+  await settle(() => handle.dispatchEvent(point("pointerdown", top(40) + 25)));
+  for (const y of [top(30), top(20), top(12) + 45]) {
+    await settle(() => window.dispatchEvent(point("pointermove", y)));
+  }
+  expect(entry(40).className).toContain("moving");
+  expect(container.querySelector<HTMLElement>(".drop")!.style.top).toBe(`${top(13)}px`);
+  await settle(() => window.dispatchEvent(point("pointerup", top(12) + 45)));
+  expect(host.sent).toMatchObject([{ ids: [40], after: 12 }]);
+  expect(shownIds().slice(11, 14)).toEqual([12, 40, 13]);
+  expect(container.querySelector(".drop, .moving")).toBeNull();
+  // Once as it fades, and once as it is there again.
+  expect(renders).toEqual([40, 40]);
+});
+
+test("the picked rows are dragged together, and Escape or the same place moves none", async () => {
+  const top = layOut();
+  await settle(() => button("Pick row 60").click());
+  await settle(() => button("Pick row 62").click());
+  host.sent.length = 0;
+  const drag = async (y: number) => {
+    await settle(() => button("Pick row 62").dispatchEvent(point("pointerdown", top(62) + 25)));
+    await settle(() => window.dispatchEvent(point("pointermove", y)));
+  };
+  await drag(top(50));
+  await settle(() =>
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  await settle(() => window.dispatchEvent(point("pointerup", top(50))));
+  expect(host.sent).toEqual([]);
+
+  await settle(() => button("Pick row 60").click());
+  await settle(() => button("Pick row 62").click());
+  await settle(() => button("Pick row 60").click());
+  await settle(() => button("Pick row 62").click());
+  renders.length = 0;
+  await drag(top(50) + 5);
+  await settle(() => window.dispatchEvent(point("pointerup", top(50) + 5)));
+  expect(host.sent).toMatchObject([{ ids: [60, 62], after: 49 }]);
+  expect(new Set(renders)).toEqual(new Set([60, 62]));
+  await settle(() => button("Clear selection").click());
+
+  host.sent.length = 0;
+  await drag(top(62) + 45);
+  expect(container.querySelector(".drop")).toBeNull();
+  await settle(() => window.dispatchEvent(point("pointerup", top(62) + 45)));
+  expect(host.sent).toEqual([]);
+});
+
+test("a row that somebody else moves here from far away renders no other row", async () => {
+  renders.length = 0;
+  host.order = host.order.filter((id) => id !== 45_000);
+  host.order.splice(5, 0, 45_000);
+  await settle(() => host.tell("content"));
+  expect(shownIds()[5]).toBe(45_000);
+  expect(renders).toEqual([45_000]);
 });

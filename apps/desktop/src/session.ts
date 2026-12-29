@@ -6,6 +6,7 @@ import {
   createRows,
   createSelection,
   createValue,
+  NO_HISTORY,
   sendTime,
   slotTarget,
   type Panel,
@@ -33,6 +34,7 @@ export function createSession(at: ScriptKey) {
   const people = createPeople();
   const waiting = createValue(0);
   const error = createValue("");
+  const history = createValue(NO_HISTORY);
   let range = { start: 0, count: 100 };
   let ver = 0;
 
@@ -41,6 +43,7 @@ export function createSession(at: ScriptKey) {
   const loadRows = coalesce(async () => {
     const window = await host.window(range.start, range.count, held.take());
     ver = window.ver;
+    history.set({ canUndo: window.canUndo, canRedo: window.canRedo });
     held.leave(window.gone);
     rows.load(window);
   });
@@ -166,6 +169,7 @@ export function createSession(at: ScriptKey) {
     remove: async (ids) => (await run(() => host.deleteRows(ids, seenAll(ids)))) !== null,
     duplicate: async (ids) => (await run(() => host.duplicateRows(ids, ver))) !== null,
     merge: async (ids) => (await run(() => host.mergeRows(ids, seenAll(ids)))) !== null,
+    move: async (ids, after) => (await run(() => host.moveRows(ids, after, ver))) !== null,
     setSlots: async (where, ids, value) =>
       (await run(() => host.setSlots(where, ids, value, seenAll(ids)))) !== null,
     async texts(ids) {
@@ -176,6 +180,7 @@ export function createSession(at: ScriptKey) {
       });
     },
     hold: held.hold,
+    history,
     undo: () => void run(host.undo),
     redo: () => void run(host.redo),
     artifact: async (plugin, path) => new Uint8Array(await host.artifact(plugin, path)),

@@ -370,6 +370,14 @@ impl Session {
         while let Some(own) = after.filter(|after| moved.contains(after)) {
             after = self.script.rows().previous(own);
         }
+        let mut before = after.filter(|after| *after != RowId::SCRIPT);
+        let is_in_place = ids.iter().all(|id| {
+            let expected = before.replace(*id);
+            self.script.rows().previous(*id) == expected
+        });
+        if is_in_place {
+            return Err("these rows are there already".to_owned());
+        }
         let after = Some(after.unwrap_or(RowId::SCRIPT));
         Ok(vec![Edit::Move { ids, after }])
     }
@@ -633,6 +641,11 @@ mod tests {
         assert_eq!(session.order.last(), moved.first());
         assert_indexed(&session);
         assert!(session.moving(&session.order, None).is_err());
+        let last = session.order.last().copied().unwrap();
+        assert!(
+            session.moving(&[last], None).is_err(),
+            "it is there already"
+        );
     }
 
     #[test]

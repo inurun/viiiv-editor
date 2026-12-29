@@ -77,6 +77,8 @@ export function LineForm({
         <Menu
           items={[
             { label: "Duplicate", keys: "⌘D", run: () => void actions.duplicate([id]) },
+            { label: "Move up", run: () => void actions.shift([id], -1) },
+            { label: "Move down", run: () => void actions.shift([id], 1) },
             { label: "Add line above", run: () => actions.writeBefore(id, "line") },
             { label: "Add line below", run: () => actions.writeAfter(id, "line") },
             { label: "Add section below", run: () => actions.writeAfter(id, "section") },

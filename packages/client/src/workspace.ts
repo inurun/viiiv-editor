@@ -14,6 +14,10 @@ export type ScriptKey = { projectId: string; scriptId: string };
 // Stands for the row before the first one, which no person sees.
 export const TOP = 0;
 
+export type History = { canUndo: boolean; canRedo: boolean };
+
+export const NO_HISTORY: History = { canUndo: false, canRedo: false };
+
 // Everything that the screen of one open Script needs.
 export type Workspace = {
   at: ScriptKey;
@@ -42,6 +46,8 @@ export type Workspace = {
   // Each of these tells whether the Host did it, and one undo takes all of it back.
   duplicate: (rows: readonly number[]) => Promise<boolean>;
   merge: (rows: readonly number[]) => Promise<boolean>;
+  // In the order of the Script, below a row, after `TOP` or at the end.
+  move: (rows: readonly number[], after: number | null) => Promise<boolean>;
   setSlots: (
     at: { surface: Surface; plugin: string; slot: string },
     rows: readonly number[],
@@ -53,6 +59,8 @@ export type Workspace = {
   remove: (rows: readonly number[]) => Promise<boolean>;
   // Keeps up with what is gone until the returned function is called.
   hold: Held["hold"];
+  // Whether this person has something to undo or redo.
+  history: Value<History>;
   undo: () => void;
   redo: () => void;
   artifact: (plugin: string, path: string) => Promise<Uint8Array>;

@@ -121,11 +121,14 @@ fn select_row(window: WebviewWindow, windows: Here, script: ScriptId, row: Optio
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Shown {
     #[serde(flatten)]
     window: Window,
     /// Those of the asked rows that are not in the script anymore.
     gone: Vec<RowId>,
+    can_undo: bool,
+    can_redo: bool,
 }
 
 #[tauri::command(async)]
@@ -139,9 +142,12 @@ fn window(
     held: Vec<RowId>,
 ) -> Reported<Shown> {
     let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
     seat.with(|session| Shown {
         window: session.window(start, count),
         gone: session.gone(&held),
+        can_undo: session.script().can_undo(&author),
+        can_redo: session.script().can_redo(&author),
     })
 }
 
@@ -222,6 +228,24 @@ fn duplicate_rows(
     seat.edit(&author, |session| {
         let copies = session.duplication(&ids)?;
         session.commit(&author, copies, base)
+    })
+}
+
+#[tauri::command(async)]
+fn move_rows(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    ids: Vec<RowId>,
+    after: Option<RowId>,
+    base: Ver,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| {
+        let moved = session.moving(&ids, after)?;
+        session.commit(&author, moved, base)
     })
 }
 
@@ -676,6 +700,7 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         insert_rows,
         duplicate_rows,
         merge_rows,
+        move_rows,
         row_texts,
         delete_rows,
         set_text,

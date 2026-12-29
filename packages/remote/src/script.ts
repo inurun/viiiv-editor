@@ -7,6 +7,7 @@ import {
   createSelection,
   createValue,
   isSameView,
+  NO_HISTORY,
   sendTime,
   slotTarget,
   type Kind,
@@ -59,6 +60,8 @@ export type RowsMessage = {
   rows: Row[];
   // Rows that were held and are not in the Script anymore.
   gone: number[];
+  canUndo: boolean;
+  canRedo: boolean;
 };
 export type PanelMessage = {
   type: "panel";
@@ -83,6 +86,7 @@ type Action =
   | { type: "setTime"; row: number; time: Time }
   | { type: "insert"; after: number | null; kind: Kind; texts: readonly string[]; like?: number }
   | { type: "duplicate" | "merge"; rows: readonly number[] }
+  | { type: "move"; rows: readonly number[]; after: number | null }
   | { type: "delete"; rows: readonly number[] }
   | { type: "undo" }
   | { type: "redo" }
@@ -137,6 +141,7 @@ export function createScript({
   const people = createPeople();
   const waiting = createValue(0);
   const error = createValue("");
+  const history = createValue(NO_HISTORY);
   const pending: Request[] = [];
   let ver = 0;
   let seq = 0;
@@ -161,7 +166,7 @@ export function createScript({
     views = panels.wanted();
     const row = selection.get();
     const number = shows().add(row);
-    send({ type: "show", at, ...range, row, held: held.take(), views });
+    send({ type: "show", at, client, ...range, row, held: held.take(), views });
     return number;
   }
 
@@ -256,6 +261,8 @@ export function createScript({
     duplicate: async (chosen) => (await attempt({ type: "duplicate", rows: chosen }, ver)) !== null,
     merge: async (chosen) =>
       (await attempt({ type: "merge", rows: chosen }, seenAll(chosen))) !== null,
+    move: async (chosen, after) =>
+      (await attempt({ type: "move", rows: chosen, after }, ver)) !== null,
     setSlots: async (where, chosen, value) =>
       (await attempt({ ...where, type: "setSlots", rows: chosen, value }, seenAll(chosen))) !==
       null,
@@ -268,6 +275,7 @@ export function createScript({
       return null;
     },
     hold: held.hold,
+    history,
     undo: () => void attempt({ type: "undo" }, ver),
     redo: () => void attempt({ type: "redo" }, ver),
     artifact: (plugin, path) => artifact(at, plugin, path),
@@ -298,6 +306,7 @@ export function createScript({
       if (found.length !== ids.length) throw new Error("the Host sent an unknown row");
       const pinned = new Set([shows().answer(message.shows), selection.get()]);
       ver = message.ver;
+      history.set({ canUndo: message.canUndo, canRedo: message.canRedo });
       held.leave(message.gone);
       rows.load({
         start: message.start,

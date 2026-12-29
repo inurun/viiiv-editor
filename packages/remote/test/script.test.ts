@@ -31,6 +31,8 @@ function start() {
       ids,
       rows: ids.map(row),
       gone: [],
+      canUndo: false,
+      canRedo: false,
       ...news,
     });
   load([1, 2]);
@@ -81,26 +83,31 @@ test("what the screen refers to is told to the Host, and hears before the rows w
 });
 
 test("several rows are changed by one request, and their texts are told only if all are here", async () => {
-  const { sent, reply, duplicate, merge, setSlots, insert, texts, error } = start();
+  const { sent, load, reply, duplicate, merge, move, setSlots, insert, texts, error, history } =
+    start();
   const where = { surface: "line-form", plugin: "p", slot: "speaker" } as const;
   const done = [
     insert(0, "line", ["a"], 2),
     duplicate([1]),
     merge([1, 2]),
     setSlots(where, [1, 2], ["x"]),
+    move([2], 0),
   ];
   assert.deepEqual(
-    sent.slice(-4).map(({ action }) => action),
+    sent.slice(-5).map(({ action }) => action),
     [
       { type: "insert", after: 0, kind: "line", texts: ["a"], like: 2 },
       { type: "duplicate", rows: [1] },
       { type: "merge", rows: [1, 2] },
       { ...where, type: "setSlots", rows: [1, 2], value: ["x"] },
+      { type: "move", rows: [2], after: 0 },
     ],
   );
   reply(1, 3);
-  for (const seq of [2, 3, 4]) reply(seq);
-  assert.deepEqual(await Promise.all(done), [3, true, true, true]);
+  for (const seq of [2, 3, 4, 5]) reply(seq);
+  assert.deepEqual(await Promise.all(done), [3, true, true, true, true]);
+  load([1, 2], { canUndo: true });
+  assert.deepEqual(history.get(), { canUndo: true, canRedo: false });
   assert.deepEqual(await texts([2, 1]), ["1", "2"]);
   assert.equal(error.get(), "");
   assert.equal(await texts([1, 9]), null);

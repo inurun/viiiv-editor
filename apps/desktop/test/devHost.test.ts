@@ -151,6 +151,26 @@ test("the development Host copies, merges and sets rows together, each undone at
   });
 });
 
+test("the development Host moves rows together and tells what can be undone", async () => {
+  const script = await newScript("moves");
+  const state = async () => {
+    const { rows, canUndo, canRedo } = await script.window(0, 10, []);
+    return [rows.map((row) => row.text).join(""), canUndo, canRedo];
+  };
+  expect(await state()).toEqual(["", false, false]);
+  const d = await script.insertRows(null, "line", ["a", "b", "c", "d"]);
+  await script.moveRows([d, d - 2], TOP, 0);
+  expect(await state()).toEqual(["bdac", true, false]);
+  await script.moveRows([d - 2], null, 0);
+  expect(await state()).toEqual(["dacb", true, false]);
+  await script.moveRows([d, d - 3], d - 3, 0);
+  expect(await state()).toEqual(["dacb", true, false]);
+  for (let step = 0; step < 4; step++) await script.undo();
+  expect(await state()).toEqual(["", false, true]);
+  for (let step = 0; step < 4; step++) await script.redo();
+  expect(await state()).toEqual(["dacb", true, false]);
+});
+
 test("the development Host changes many rows at once and undoes them together", async () => {
   const script = await newScript("many");
   const texts = async () => (await script.window(0, 10, [])).rows.map((row) => row.text);

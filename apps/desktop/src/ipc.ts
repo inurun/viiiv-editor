@@ -3,6 +3,7 @@ import type {
   Account,
   AccountManager,
   Capability,
+  History,
   Kind,
   Manager,
   Offer,
@@ -28,7 +29,7 @@ export type Window = {
   rows: Row[];
   // Those of the held rows that are not in the Script anymore.
   gone: number[];
-};
+} & History;
 export type Match = { index: number; id: number; text: string };
 
 export type News = "content" | "people";
@@ -140,6 +141,8 @@ export const scriptIpc = (script: string) => ({
     write<void>("duplicate_rows", { script, ids, base }),
   mergeRows: (ids: readonly number[], base: number) =>
     write<void>("merge_rows", { script, ids, base }),
+  moveRows: (ids: readonly number[], after: number | null, base: number) =>
+    write<void>("move_rows", { script, ids, after, base }),
   // In the order of the Script.
   rowTexts: (ids: readonly number[]) => read<string[]>("row_texts", { script, ids }),
   deleteRows: (ids: readonly number[], base: number) =>

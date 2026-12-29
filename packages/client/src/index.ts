@@ -71,4 +71,4 @@ export {
   type TimeEnd,
 } from "./time.ts";
 export { createValue, type Value } from "./value.ts";
-export { TOP, type ScriptKey, type Workspace } from "./workspace.ts";
+export { NO_HISTORY, TOP, type History, type ScriptKey, type Workspace } from "./workspace.ts";

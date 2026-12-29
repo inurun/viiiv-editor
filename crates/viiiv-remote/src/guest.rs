@@ -139,6 +139,7 @@ enum Input {
         at: ScriptKey,
         start: usize,
         count: usize,
+        client: String,
         row: Option<RowId>,
         held: Vec<RowId>,
         views: Vec<View>,
@@ -253,6 +254,7 @@ impl Guest {
             has_stale_panel,
             range: (0, 0),
             held: Vec::new(),
+            author: None,
             shows: 0,
             place: None,
             shown: Shown::default(),
@@ -279,6 +281,7 @@ impl Guest {
                 at,
                 start,
                 count,
+                client,
                 row,
                 held,
                 views,
@@ -286,6 +289,7 @@ impl Guest {
                 at,
                 start,
                 count,
+                client,
                 row,
                 held,
                 views,
@@ -399,6 +403,12 @@ impl Stage {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct History {
+    can_undo: bool,
+    can_redo: bool,
+}
+
 #[derive(Default)]
 struct Shown {
     at: Option<ScriptKey>,
@@ -407,6 +417,7 @@ struct Shown {
     ids: Vec<RowId>,
     rows: HashMap<RowId, RowView>,
     gone: Vec<RowId>,
+    history: History,
 }
 
 /// Commits what the person does and keeps the rows of the device up to date.
@@ -419,6 +430,8 @@ struct Rows {
     range: (usize, usize),
     /// Rows that the device refers to.
     held: Vec<RowId>,
+    /// Who the device is at the script that it shows.
+    author: Option<ClientId>,
     shows: u64,
     /// At the script that the device shows.
     place: Option<Place>,
@@ -440,12 +453,14 @@ impl Rows {
                     at,
                     start,
                     count,
+                    client,
                     row,
                     held,
                     views,
                 } => {
                     self.range = (start, count);
                     self.held = held;
+                    self.author = self.author_of(&client);
                     self.show(&at, row, views);
                 }
                 Input::Request(request) => self.handle(request),
@@ -467,6 +482,11 @@ impl Rows {
             }
         }
         self.leave();
+    }
+
+    fn author_of(&self, client: &str) -> Option<ClientId> {
+        let device = self.stage.visit.device.id();
+        (client.len() <= MAX_CLIENT_CHARS).then(|| format!("{device}/{client}").into())
     }
 
     fn render(&self) {
@@ -655,14 +675,20 @@ impl Rows {
         let view = seat.with(|session| {
             let window = session.window(start, count);
             let selected = selected.and_then(|id| session.row(id));
-            (window, selected, session.gone(&self.held))
+            let script = session.script();
+            let author = self.author.as_ref();
+            let history = History {
+                can_undo: author.is_some_and(|author| script.can_undo(author)),
+                can_redo: author.is_some_and(|author| script.can_redo(author)),
+            };
+            (window, selected, session.gone(&self.held), history)
         });
         // The grant may have changed while this waited for the script.
         if !self.stage.may_show(at) {
             self.close(at, NOT_SHARED.to_owned());
             return;
         }
-        let (window, selected, gone) = match view {
+        let (window, selected, gone, history) = match view {
             Ok(view) => view,
             Err(reason) => {
                 self.close(at, reason);
@@ -683,6 +709,7 @@ impl Rows {
         let is_same = !has_other_ids
             && new.is_empty()
             && gone == self.shown.gone
+            && history == self.shown.history
             && (window.start, window.total) == (self.shown.start, self.shown.total);
         if is_same && !is_asked {
             return;
@@ -696,6 +723,8 @@ impl Rows {
             ids: has_other_ids.then_some(&ids),
             rows: new,
             gone: &gone,
+            can_undo: history.can_undo,
+            can_redo: history.can_redo,
         });
         self.shown = Shown {
             at: Some(at.clone()),
@@ -704,6 +733,7 @@ impl Rows {
             ids,
             rows,
             gone,
+            history,
         };
     }
 
@@ -716,13 +746,10 @@ impl Rows {
             base,
             action,
         } = request;
-        if client.len() > MAX_CLIENT_CHARS {
+        let Some(author) = self.author_of(&client) else {
             return;
-        }
-        let Visit {
-            device, standing, ..
-        } = &self.stage.visit;
-        let author = ClientId::from(format!("{}/{client}", device.id()));
+        };
+        let standing = &self.stage.visit.standing;
         standing.settle(&client, settled);
 
         // Tells more than that the request was refused.

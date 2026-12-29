@@ -4,6 +4,7 @@ import {
   createRows,
   createSelection,
   createValue,
+  NO_HISTORY,
   slotTarget,
   type Kind,
   type Panel,
@@ -33,6 +34,7 @@ export function createMock() {
   const panels = createPanels(selection, () => void arrive().then(refresh));
   const waiting = createValue(0);
   const error = createValue("");
+  const history = createValue(NO_HISTORY);
   let range = { start: 0, count: 100 };
   let undo: Step[] = [];
   let redo: Step[] = [];
@@ -97,14 +99,18 @@ export function createMock() {
       return insert(at, removed);
     };
 
+  const remember = () => history.set({ canUndo: undo.length > 0, canRedo: redo.length > 0 });
+
   function edit(step: Step) {
     undo.push(step());
     redo = [];
+    remember();
   }
 
   function replay(from: Step[], to: Step[]) {
     const step = from.pop();
     if (step) to.push(step());
+    remember();
   }
 
   const slots = createSlots((key, value) =>
@@ -159,10 +165,12 @@ export function createMock() {
     // This screen changes one row at a time.
     duplicate: async () => false,
     merge: async () => false,
+    move: async () => false,
     setSlots: async () => false,
     texts: async () => null,
     // Nothing on this screen refers to a row that is not loaded.
     hold: () => () => {},
+    history,
     undo: () => void request(() => replay(undo, redo)),
     redo: () => void request(() => replay(redo, undo)),
     artifact: async () => {

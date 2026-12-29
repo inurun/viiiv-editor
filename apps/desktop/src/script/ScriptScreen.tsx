@@ -23,6 +23,7 @@ import { tell } from "../ui/Toaster";
 import { createDraft } from "./draft";
 import { useFind, type Jump } from "./find";
 import { FindBar, FindPanel } from "./FindPanel";
+import { neighbour } from "./moves";
 import { Outline } from "./Outline";
 import { createPicks, usePicks, type Picks } from "./picks";
 import { ROW_HEIGHT, RowList, useSpeakers, type RowActions } from "./RowList";
@@ -132,6 +133,14 @@ export function ScriptScreen(props: Props) {
     async merge(ids) {
       settle(ids);
       if (await workspace.merge(ids)) picks.clear();
+    },
+    async move(ids, after) {
+      settle(ids);
+      await workspace.move(ids, after);
+    },
+    async shift(ids, by) {
+      const after = neighbour(rows.view(), ids, by);
+      if (after !== null) await actions.move(ids, after);
     },
     async remove(ids) {
       if (await workspace.remove(ids)) picks.leave(new Set(ids));

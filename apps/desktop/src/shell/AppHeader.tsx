@@ -174,17 +174,18 @@ function Modes({
 
 function History({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
   const others = usePeople(workspace.people);
+  const { canUndo, canRedo } = useValue(workspace.history);
   return (
     <>
       <IconButton
-        disabled={!isOnline}
+        disabled={!isOnline || !canUndo}
         keys="⌘Z"
         label={others.length > 0 ? "Undo (your changes)" : "Undo"}
         onClick={workspace.undo}
       >
         <ArrowUUpLeftIcon />
       </IconButton>
-      <IconButton disabled={!isOnline} keys="⇧⌘Z" label="Redo" onClick={workspace.redo}>
+      <IconButton disabled={!isOnline || !canRedo} keys="⇧⌘Z" label="Redo" onClick={workspace.redo}>
         <ArrowUUpRightIcon />
       </IconButton>
     </>

@@ -41,6 +41,7 @@ import type { Draft } from "./draft";
 import { DraftForm } from "./DraftForm";
 import { Highlight } from "./Highlight";
 import { LineForm } from "./LineForm";
+import { createMoves, drag, neighbour, useIsMoving, type Moves } from "./moves";
 import { useIsPicked, usePicks, type Picks } from "./picks";
 
 // The style sheet has the same heights.
@@ -56,6 +57,9 @@ export type RowActions = {
   copy: (ids: readonly number[]) => void;
   duplicate: (ids: readonly number[]) => Promise<void>;
   merge: (ids: readonly number[]) => Promise<void>;
+  move: (ids: readonly number[], after: number) => Promise<void>;
+  // Past the row above or below.
+  shift: (ids: readonly number[], by: -1 | 1) => Promise<void>;
   remove: (ids: readonly number[]) => Promise<void>;
   openDrawer: () => void;
   openSpeakers: () => void;
@@ -93,6 +97,9 @@ export function RowList({
   ref: RefObject<HTMLDivElement | null>;
 }) {
   const { rows } = workspace;
+  const [moves] = useState(createMoves);
+  const stopDrag = useRef(() => {});
+  useEffect(() => () => stopDrag.current(), []);
   const view = useView(rows);
   const after = useValue(draft.after);
   const hasMarks = useIsDeclared("line-row");
@@ -139,6 +146,7 @@ export function RowList({
       id={id}
       isOnline={isOnline}
       key={id}
+      moves={moves}
       picks={picks}
       speakers={speakers}
       wanted={wanted}
@@ -179,6 +187,13 @@ export function RowList({
     <div
       aria-label={`Script (${plural(view.total, "row")})`}
       className="rows"
+      onPointerDown={({ button, pointerType, target, clientX, clientY }) => {
+        if (!isOnline || button !== 0 || pointerType === "touch" || !ref.current) return;
+        const pressed = { target: target as Element, clientX, clientY };
+        const { move } = actions;
+        stopDrag.current();
+        stopDrag.current = drag(pressed, { list: ref.current, moves, picks, rows, move });
+      }}
       onScroll={follow}
       ref={ref}
       role="group"
@@ -200,10 +215,16 @@ export function RowList({
             )}
             {shown}
           </div>
+          <DropLine moves={moves} />
         </div>
       </RowMenu>
     </div>
   );
+}
+
+function DropLine({ moves }: { moves: Moves }) {
+  const top = useValue(moves.line);
+  return top === null ? null : <div aria-hidden className="drop" style={{ top }} />;
 }
 
 // A place between two rows. The keyboard has Enter in the row above for the same.
@@ -257,6 +278,8 @@ function RowMenu({
   // The menu of a picked row is about all of them.
   const chosen = row === null ? [] : picks.has(row) ? picked : [row];
   const isDisabled = !isOnline || row === null;
+  const above = neighbour(rows.view(), chosen, -1);
+  const below = neighbour(rows.view(), chosen, 1);
   const canMerge = chosen.length > 1 && chosen.every((id) => rows.get(id)?.kind !== "section");
   const isOne = chosen.length === 1;
   const on = (run: (id: number) => void) => () => row !== null && run(row);
@@ -274,6 +297,16 @@ function RowMenu({
           label: "Merge",
           isDisabled: isDisabled || !canMerge,
           run: () => void actions.merge(chosen),
+        },
+        {
+          label: "Move up",
+          isDisabled: isDisabled || above === null,
+          run: () => void actions.shift(chosen, -1),
+        },
+        {
+          label: "Move down",
+          isDisabled: isDisabled || below === null,
+          run: () => void actions.shift(chosen, 1),
         },
         {
           label: "Add line above",
@@ -314,7 +347,8 @@ const Line = memo(function Line({
   hasMarks,
   speakers,
   wanted,
-}: ListProps & { id: number; hasMarks: boolean }) {
+  moves,
+}: ListProps & { id: number; hasMarks: boolean; moves: Moves }) {
   const { rows, slots, selection, people, select } = workspace;
   const key = textSlot(id);
   const row = useRow(rows, id);
@@ -322,6 +356,7 @@ const Line = memo(function Line({
   const slot = useSlot(slots, key);
   const isSelected = useIsSelected(selection, id);
   const isInConflict = useIsInConflict(workspace, id);
+  const isMoving = useIsMoving(moves, id);
 
   useEffect(() => () => void slots.commit(key), [slots, key]);
 
@@ -329,7 +364,10 @@ const Line = memo(function Line({
   const isLine = row.kind === "line";
   const text = (slot?.value as string | undefined) ?? row.text;
   return (
-    <div className={`entry ${row.kind}${isSelected ? " selected" : ""}`} data-row={id}>
+    <div
+      className={`entry ${row.kind}${isSelected ? " selected" : ""}${isMoving ? " moving" : ""}`}
+      data-row={id}
+    >
       {(isLine || row.time?.startMs !== undefined) && (
         <button
           aria-label={`Start of row ${id}`}
