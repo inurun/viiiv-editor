@@ -11,14 +11,16 @@ use viiiv_host::{
     Account, Change, Desk, NO_SCRIPT, Permit, Place, ProjectId, Reported, RowView, ScriptId,
     ScriptKey, Seat, describe, last_of,
 };
-use viiiv_plugin_host::{Event, Origin, PluginId, Scope, Surface, View};
+use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, View};
 
 use crate::channel::{Channel, Content, Refused, fragments};
 use crate::grant::Grant;
 use crate::link::Frames;
 use crate::remote::Remote;
 use crate::store::DeviceKey;
-use crate::wire::{FromDevice, Manage, Request, RowsWork, Shared, ToDevice, Work, artifact_header};
+use crate::wire::{
+    FromDevice, Manage, PluginWork, Request, RowsWork, Shared, ToDevice, Work, artifact_header,
+};
 
 const ARTIFACT_PART_BYTES: u64 = 48 << 10;
 const MAX_CLIENT_CHARS: usize = 64;
@@ -723,14 +725,23 @@ impl Rows {
         let author = ClientId::from(format!("{}/{client}", device.id()));
         standing.settle(&client, settled);
 
+        // Tells more than that the request was refused.
+        let mut reason = None;
         // The edits of `rows` are made once the script is locked.
         let (body, rows, plugin) = match action.into() {
             Work::Commit(body) => (body, None, None),
             Work::Rows(rows) => (Body::Edit(Vec::new()), Some(rows), None),
-            Work::Plugin(plugin, events) => {
-                let subjects = events.iter().filter_map(|(view, _)| view.subject());
-                let inputs = subjects.map(|row| (row, Field::Row)).collect();
-                (Body::Effect { inputs }, None, Some((plugin, events)))
+            Work::Plugin(plugin, work) => {
+                if let PluginWork::Slots(change) = &work {
+                    reason = change.check().err();
+                }
+                if reason.is_some() {
+                    (Body::Edit(Vec::new()), None, None)
+                } else {
+                    let subjects = work.subjects().into_iter();
+                    let inputs = subjects.map(|row| (row, Field::Row)).collect();
+                    (Body::Effect { inputs }, None, Some((plugin, work)))
+                }
             }
         };
         let inserted = match (&body, &rows) {
@@ -770,8 +781,11 @@ impl Rows {
                 }
                 if let Some(rows) = rows {
                     // Nothing at all is refused like a conflict, and the number of the request is used up.
-                    let edits = rows.edits(session, &speakers).unwrap_or_default();
-                    request.body = Body::Edit(edits);
+                    let edits = rows.edits(session, &speakers);
+                    request.body = Body::Edit(edits.unwrap_or_else(|error| {
+                        reason = Some(error);
+                        Vec::new()
+                    }));
                 }
                 let handled = session.receive(&author, request);
                 handled.map_err(|error| describe(&error))
@@ -779,7 +793,7 @@ impl Rows {
             handled.map(|handled| (handled, seat))
         });
         let result = match (handled, plugin) {
-            (Ok((Handled::RunEffect, seat)), Some((plugin, events))) => {
+            (Ok((Handled::RunEffect, seat)), Some((plugin, work))) => {
                 let finished = Finished::default();
                 standing.with_ledger(&client, |all| all.insert(seq, finished.clone()));
                 let task = Task::Event {
@@ -790,7 +804,7 @@ impl Rows {
                     author,
                     base,
                     plugin,
-                    events,
+                    work,
                 };
                 let _ = self.tasks.send(task);
                 return;
@@ -808,7 +822,9 @@ impl Rows {
                 Err(UNKNOWN_OUTCOME.to_owned())
             }
             (Ok((Handled::Ignored, _)), _) => return,
-            (Ok((Handled::Answered(Outcome::Rejected), _)), _) => Err(refusal.to_owned()),
+            (Ok((Handled::Answered(Outcome::Rejected), _)), _) => {
+                Err(reason.unwrap_or_else(|| refusal.to_owned()))
+            }
             (Ok((Handled::Committed(Commit { first_id, .. }), _)), _)
             | (Ok((Handled::Answered(Outcome::Committed { first_id, .. }), _)), _) => {
                 Ok((inserted > 0).then(|| last_of(first_id, inserted)))
@@ -839,7 +855,7 @@ enum Task {
         author: ClientId,
         base: Ver,
         plugin: PluginId,
-        events: Vec<(View, Event)>,
+        work: PluginWork,
     },
     /// The device missed the reply of an event.
     Repeat {
@@ -890,19 +906,20 @@ impl Plugins {
                 author,
                 base,
                 plugin,
-                events,
+                work,
             } => {
-                let mut surfaces = events.iter().map(|(view, _)| view.surface);
-                let sent = if !surfaces.all(|surface| self.stage.may_use(surface)) {
+                let sent = if !self.stage.may_use(work.surface()) {
                     Err(NOT_ALLOWED.to_owned())
                 } else if self.stage.may_show(seat.key()) {
-                    seat.send_all(
-                        &author,
-                        base,
-                        &plugin,
-                        events,
-                        self.stage.permit(seat.key()),
-                    )
+                    let permit = self.stage.permit(seat.key());
+                    match work {
+                        PluginWork::Event(view, event) => {
+                            seat.send(&author, base, &plugin, view, event, permit)
+                        }
+                        PluginWork::Slots(change) => {
+                            seat.send_slots(&author, base, &plugin, change, permit)
+                        }
+                    }
                 } else {
                     Err(NOT_SHARED.to_owned())
                 };

@@ -14,6 +14,7 @@ use super::*;
 use crate::people::{Place, Role};
 use crate::permit::Permit;
 use crate::projects::default_script;
+use crate::seat::SlotsChange;
 use crate::session::Session;
 
 mod built_in;
@@ -812,21 +813,109 @@ fn one_action_changes_several_rows_and_is_undone_at_once() {
         let ext = seat.with(|session| session.script().ext(row, &speakers[0]).unwrap());
         ext.unwrap().is_some()
     };
-    let events = rows.map(|row| {
-        let view = View::from(row);
-        let event = Event::SlotChanged {
-            view,
-            slot: "speaker".to_owned(),
-            value: SlotValue::Texts(vec!["a".to_owned()]),
-        };
-        (view, event)
-    });
-    let sent = seat.send_all(&author(), Ver::MAX, &plain, events.into(), Permit::always());
+    let value = SlotValue::Texts(vec!["a".to_owned()]);
+    let change = slots(&rows, "speaker", value);
+    let sent = seat.send_slots(&author(), Ver::MAX, &plain, change, Permit::always());
     sent.unwrap();
     assert_eq!(rows.map(assigned), [true, true]);
     seat.edit(&author(), |session| session.undo(&author()))
         .unwrap();
     assert_eq!(rows.map(assigned), [false, false]);
+}
+
+fn slots(rows: &[RowId], slot: &str, value: SlotValue) -> SlotsChange {
+    SlotsChange {
+        surface: Surface::Inspector,
+        rows: rows.to_vec(),
+        slot: slot.to_owned(),
+        value,
+    }
+}
+
+#[test]
+fn many_lines_get_a_voice_at_once_and_only_so_many_jobs_run_together() {
+    const LINES: usize = 40;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::start();
+    let (client, first) = Client::ready(dir.path(), &engine);
+    let mut rows = vec![first];
+    rows.extend((1..LINES).map(|at| client.insert(&format!("line {at}"))));
+    let ver = || client.seat.with(|session| session.script().ver()).unwrap();
+    let choose = |style: &str| {
+        let change = slots(&rows, "style", SlotValue::Text(style.to_owned()));
+        let (id, permit) = (&client.plugin, Permit::always());
+        client
+            .seat
+            .send_slots(&author(), Ver::MAX, id, change, permit)
+            .unwrap();
+    };
+
+    let gate = engine.gate.lock().unwrap();
+    let before = ver();
+    // The jobs that still wait for the first choice give way to those of the second.
+    for style in ["4", "3"] {
+        choose(style);
+    }
+    assert_eq!(ver(), before + 2, "one commit for each choice");
+    engine.wait_for("/audio_query", 16);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(engine.count("/audio_query"), 16);
+    assert!(rows.iter().all(|row| client.panel(*row)["isBusy"] == true));
+    client.set_text(rows[LINES - 1], "changed while its job waits");
+    drop(gate);
+    for row in &rows {
+        client.settle(*row);
+    }
+    assert_eq!(engine.count("/audio_query"), 16 + LINES - 1);
+    for row in &rows[..LINES - 1] {
+        assert_ne!(client.node(*row, "canvas"), Value::Null);
+    }
+    assert_eq!(client.node(rows[LINES - 1], "select")["value"], "3");
+    client.quit();
+}
+
+#[test]
+fn jobs_that_wait_do_not_start_for_somebody_who_is_not_allowed_anymore() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::start();
+    let (client, first) = Client::ready(dir.path(), &engine);
+    let mut rows = vec![first];
+    rows.extend((1..20).map(|_| client.insert("line")));
+    let is_allowed = Arc::new(AtomicBool::new(true));
+    let guard = is_allowed.clone();
+    let permit = Permit::new(move |run| {
+        if guard.load(Ordering::Relaxed) {
+            run();
+        }
+    });
+    let gate = engine.gate.lock().unwrap();
+    let change = slots(&rows, "style", SlotValue::Text("3".to_owned()));
+    let sent = client
+        .seat
+        .send_slots(&author(), Ver::MAX, &client.plugin, change, permit);
+    sent.unwrap();
+    engine.wait_for("/audio_query", 16);
+    is_allowed.store(false, Ordering::Relaxed);
+    drop(gate);
+    for row in &rows {
+        client.settle(*row);
+        assert_eq!(client.node(*row, "canvas"), Value::Null);
+    }
+    assert_eq!(engine.count("/audio_query"), 16);
+}
+
+#[test]
+fn a_change_of_too_many_rows_or_of_too_much_is_refused() {
+    let rows = |count: u64| (1..=count).map(RowId).collect::<Vec<_>>();
+    let text = |bytes: usize| SlotValue::Text("x".repeat(bytes));
+    let check = |rows: &[RowId], value| slots(rows, "slot", value).check();
+    check(&rows(1_000), text(1_000)).unwrap();
+    check(&rows(1), text(1 << 20)).unwrap();
+    assert!(check(&rows(1_001), text(1)).is_err());
+    assert!(check(&[RowId(1), RowId(1)], text(1)).is_err());
+    assert!(check(&rows(1_000), text(5_000)).is_err());
+    let names = SlotValue::Texts(vec![String::new(); 1_000]);
+    assert!(check(&rows(1_000), names).is_err());
 }
 
 fn second_id(place: &Place) -> Value {

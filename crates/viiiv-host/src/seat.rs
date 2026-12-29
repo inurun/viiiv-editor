@@ -9,22 +9,26 @@ use tracing::{info, warn};
 use viiiv_core::{ClientId, Kind, Namespace, RowId, Ver};
 use viiiv_plugin_host::{
     Answer, Capability, Error, Event, Export, ExportPart, ExportStep, Failure, Job, Piece, Plugin,
-    PluginId, Reply, RowRange, Seen, Surface, UiKind, UiTree, View, Voice,
+    PluginId, Reply, RowRange, Seen, SlotValue, Surface, UiKind, UiTree, View, Voice,
 };
 
 use crate::desk::{Desk, Reported};
 use crate::people::{Change, People, Place, Role};
 use crate::permit::Permit;
 use crate::projects::{ScriptKey, ScriptView};
-use crate::session::{RowView, Session, describe};
+use crate::session::{MAX_ADDED_BYTES, RowView, Session, added_bytes, describe};
 
 const JOB_LIMIT: Duration = Duration::from_mins(5);
 const MAX_RUNNING_JOBS: usize = 16;
+/// The running ones too. A change of as many rows as possible fits.
+const MAX_JOBS: usize = MAX_EVENTS + MAX_RUNNING_JOBS;
 /// Jobs that follow each other without a person in between.
 const MAX_CHAINED_JOBS: usize = 8;
 const MAX_ATTEMPTS: usize = 3;
 /// Of one action of a person. A plugin is asked about each.
 const MAX_EVENTS: usize = 1_000;
+/// The value of a slot, once for each row that gets it.
+const MAX_SLOTS_BYTES: usize = 4 << 20;
 const MAX_FAILURE_CHARS: usize = 500;
 const MAX_STEP_ROWS: usize = 500;
 const MAX_STEP_BYTES: usize = 1 << 20;
@@ -124,12 +128,22 @@ impl Opened {
     }
 }
 
+/// A job that somebody waits for. The oldest come first.
 struct Running {
     ticket: u64,
     key: JobKey,
+    /// Nothing once it has started.
+    waiting: Option<Waiting>,
 }
 
-#[derive(Clone, PartialEq)]
+struct Waiting {
+    target: Target,
+    job: Job,
+    seen: Seen,
+    cause: Cause,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct JobKey {
     plugin: PluginId,
     row: Option<RowId>,
@@ -154,11 +168,67 @@ struct Cause {
     permit: Permit,
 }
 
-struct Started {
-    ticket: u64,
-    key: JobKey,
-    job: Job,
-    seen: Seen,
+/// The same slot of several rows. The value is copied only for the row that the plugin is asked about.
+pub struct SlotsChange {
+    pub surface: Surface,
+    pub rows: Vec<RowId>,
+    pub slot: String,
+    pub value: SlotValue,
+}
+
+impl SlotsChange {
+    /// Comes before any work that grows with the rows.
+    pub fn check(&self) -> Reported<()> {
+        let count = self.rows.len();
+        if count > MAX_EVENTS {
+            return Err(format!("no more than {MAX_EVENTS} rows can change at once"));
+        }
+        if self.rows.iter().collect::<HashSet<_>>().len() < count {
+            return Err("a row is there twice".to_owned());
+        }
+        let bytes = match &self.value {
+            SlotValue::Unset | SlotValue::Boolean(_) | SlotValue::Number(_) => size_of::<f64>(),
+            SlotValue::Numbers(values) => size_of_val(values.as_slice()),
+            SlotValue::Text(text) => text.len(),
+            SlotValue::Texts(texts) => {
+                let own = size_of_val(texts.as_slice());
+                own + texts.iter().map(String::len).sum::<usize>()
+            }
+        };
+        if (bytes + self.slot.len()).saturating_mul(count) > MAX_SLOTS_BYTES {
+            return Err("this is too much to set for so many rows at once".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// What a plugin hears before it is asked for one commit.
+enum Events {
+    One(Event),
+    Slots(SlotsChange),
+}
+
+impl Events {
+    fn len(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Slots(change) => change.rows.len(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Event> {
+        (0..self.len()).map(|at| match self {
+            Self::One(event) => event.clone(),
+            Self::Slots(change) => Event::SlotChanged {
+                view: View {
+                    surface: change.surface,
+                    row: Some(change.rows[at]),
+                },
+                slot: change.slot.clone(),
+                value: change.value.clone(),
+            },
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -308,36 +378,49 @@ impl Seat {
         event: Event,
         permit: Permit,
     ) -> Reported<()> {
-        self.send_all(author, base, id, vec![(view, event)], permit)
+        let subjects = [view.subject()];
+        self.send_events(author, base, id, &subjects, &Events::One(event), permit)
     }
 
-    /// The same for several rows at once. Undo takes back what the plugin makes of all of them.
-    pub fn send_all(
+    /// The same for several rows at once. Undo takes back what the plugin answers to all of them,
+    /// but the jobs commit what they find on their own.
+    pub fn send_slots(
         &self,
         author: &ClientId,
         base: Ver,
         id: &PluginId,
-        events: Vec<(View, Event)>,
+        change: SlotsChange,
         permit: Permit,
     ) -> Reported<()> {
-        if events.len() > MAX_EVENTS {
-            return Err(format!("no more than {MAX_EVENTS} rows can change at once"));
-        }
+        change.check()?;
+        let subjects: Vec<_> = change.rows.iter().map(|row| Some(*row)).collect();
+        let events = Events::Slots(change);
+        self.send_events(author, base, id, &subjects, &events, permit)
+    }
+
+    fn send_events(
+        &self,
+        author: &ClientId,
+        base: Ver,
+        id: &PluginId,
+        subjects: &[Option<RowId>],
+        events: &Events,
+        permit: Permit,
+    ) -> Reported<()> {
         let target = self.target(id)?;
         if let Some(open) = self.0.script.lock().as_mut() {
-            for (view, _) in &events {
-                open.failures.remove(&(id.clone(), view.subject()));
+            for subject in subjects {
+                open.failures.remove(&(id.clone(), *subject));
             }
             open.failures.remove(&(id.clone(), None));
         }
-        let events: Vec<_> = events.into_iter().map(|(_, event)| event).collect();
         let cause = Cause {
             author: author.clone(),
             base,
             chain: MAX_CHAINED_JOBS,
             permit,
         };
-        self.deliver(&target, &events, None, &cause)?;
+        self.deliver(&target, events, None, &cause)?;
         self.changed(Some(author));
         Ok(())
     }
@@ -351,30 +434,18 @@ impl Seat {
     fn deliver(
         &self,
         target: &Target,
-        events: &[Event],
+        events: &Events,
         job: Option<&Seen>,
         cause: &Cause,
     ) -> Reported<()> {
-        let Some((reads, jobs)) = self.answer(target, events, job, cause)? else {
+        let Some(reads) = self.answer(target, events, job, cause)? else {
             return Ok(());
         };
-        let tickets: Vec<_> = jobs.iter().map(|started| started.ticket).collect();
-        let begun = cause.permit.run(|| {
-            for started in jobs {
-                self.start(target.clone(), started, cause.clone());
-            }
-        });
-        if begun.is_err() {
-            self.0.script.with_opening(target.opening, |open| {
-                let is_given_up = |running: &Running| tickets.contains(&running.ticket);
-                open.running.retain(|running| !is_given_up(running));
-            })?;
-            self.changed(None);
-        }
-        begun?;
-        let is_answer = matches!(events, [Event::Rows(_)]);
+        self.start_waiting(target)?;
+        cause.permit.run(|| ())?;
+        let is_answer = matches!(events, Events::One(Event::Rows(_)));
         for range in reads.into_iter().filter(|_| !is_answer) {
-            self.deliver(target, &[Event::Rows(range)], None, cause)?;
+            self.deliver(target, &Events::One(Event::Rows(range)), None, cause)?;
         }
         Ok(())
     }
@@ -384,26 +455,31 @@ impl Seat {
     fn answer(
         &self,
         target: &Target,
-        events: &[Event],
+        events: &Events,
         job: Option<&Seen>,
         cause: &Cause,
-    ) -> Reported<Option<(Vec<RowRange>, Vec<Started>)>> {
+    ) -> Reported<Option<Vec<RowRange>>> {
         let plugin = &target.plugin;
         for _ in 0..MAX_ATTEMPTS {
             let mut all = Reply::default();
             let mut seen = Vec::with_capacity(events.len());
-            for event in events {
+            let mut bytes = 0;
+            for event in events.iter() {
                 let answer = self.with_target(target, |open| {
                     let script = open.session.script();
                     if job.is_some_and(|seen| !plugin.is_current(script, seen)) {
                         return Ok(None);
                     }
-                    plugin.update(script, event.clone()).map(Some)
+                    plugin.update(script, event).map(Some)
                 })?;
                 let Some(answer) = answer.map_err(|error| error.to_string())? else {
                     return Ok(None);
                 };
                 let reply = wait(Ok(answer))?;
+                bytes += added_bytes(&reply.edits);
+                if events.len() > 1 && bytes > MAX_ADDED_BYTES {
+                    return Err("this changes too much at once".to_owned());
+                }
                 seen.push(reply.seen);
                 all.edits.extend(reply.edits);
                 all.reads.extend(reply.reads);
@@ -418,7 +494,7 @@ impl Seat {
                 is_current.then(|| {
                     let performed = cause
                         .permit
-                        .run(|| self.perform(open, plugin, reply, cause));
+                        .run(|| self.perform(open, target, reply, cause));
                     performed.flatten()
                 })
             })?;
@@ -436,13 +512,23 @@ impl Seat {
     fn perform(
         &self,
         open: &mut Open,
-        plugin: &Plugin,
+        target: &Target,
         reply: Reply,
         cause: &Cause,
-    ) -> Reported<(Vec<RowRange>, Vec<Started>)> {
+    ) -> Reported<Vec<RowRange>> {
+        let plugin = &target.plugin;
         let id = &plugin.manifest().id;
-        let running = open.running.iter().filter(|other| other.key.plugin == *id);
-        if running.count() + reply.jobs.len() > MAX_RUNNING_JOBS {
+        let key_of = |job: &Job| JobKey {
+            plugin: id.clone(),
+            row: job.row(),
+            id: job.id().to_owned(),
+        };
+        let keys: HashSet<_> = reply.jobs.iter().map(key_of).collect();
+        // Only the newest job of a row matters, so an older one does not have to start anymore.
+        let is_replaced = |other: &Running| other.waiting.is_some() && keys.contains(&other.key);
+        let others = open.running.iter().filter(|other| other.key.plugin == *id);
+        let others = others.filter(|other| !is_replaced(other)).count();
+        if others + reply.jobs.len() > MAX_JOBS {
             return Err(Error::Busy.to_string());
         }
         // Comes first because it can be made again, while a commit cannot be taken back if this fails.
@@ -453,33 +539,66 @@ impl Seat {
             let Cause { author, base, .. } = cause;
             open.session.commit(author, reply.edits, *base)?;
         }
-        let mut started = Vec::with_capacity(reply.jobs.len());
+        let mut added = Vec::with_capacity(reply.jobs.len());
         for job in reply.jobs {
             let seen = plugin.see(open.session.script(), job.row());
             let seen = seen.map_err(|error| error.to_string())?;
-            let key = JobKey {
-                plugin: id.clone(),
-                row: job.row(),
-                id: job.id().to_owned(),
-            };
-            started.push(Started {
+            added.push(Running {
                 ticket: self.0.desk.next_number(),
-                key,
-                job,
-                seen,
+                key: key_of(&job),
+                waiting: Some(Waiting {
+                    target: target.clone(),
+                    job,
+                    seen,
+                    cause: cause.clone(),
+                }),
             });
         }
-        open.running
-            .extend(started.iter().map(|Started { ticket, key, .. }| Running {
-                ticket: *ticket,
-                key: key.clone(),
-            }));
-        Ok((reply.reads, started))
+        open.running.retain(|other| !is_replaced(other));
+        open.running.extend(added);
+        Ok(reply.reads)
     }
 
-    fn start(&self, target: Target, started: Started, cause: Cause) {
+    /// Starts as many jobs of the plugin as may run together. Each of them calls this again at its end.
+    fn start_waiting(&self, target: &Target) -> Reported<()> {
+        let id = &target.plugin.manifest().id;
+        let is_dropped = self.0.script.with_opening(target.opening, |open| {
+            let mut is_dropped = false;
+            loop {
+                let own = |running: &&Running| running.key.plugin == *id;
+                let started = |running: &&Running| running.waiting.is_none();
+                let count = open.running.iter().filter(own).filter(started).count();
+                if count >= MAX_RUNNING_JOBS {
+                    break;
+                }
+                let mut all = open.running.iter_mut().enumerate();
+                let next = all.find(|(_, it)| it.key.plugin == *id && it.waiting.is_some());
+                let Some((at, running)) = next else {
+                    break;
+                };
+                let (ticket, key) = (running.ticket, running.key.clone());
+                let is_begun = running.waiting.take().is_some_and(|waiting| {
+                    let permit = waiting.cause.permit.clone();
+                    let script = open.session.script();
+                    // The result would be dropped if the row has changed since.
+                    waiting.target.plugin.is_current(script, &waiting.seen)
+                        && permit.run(|| self.start(ticket, key, waiting)).is_ok()
+                });
+                if !is_begun {
+                    open.running.remove(at);
+                    is_dropped = true;
+                }
+            }
+            is_dropped
+        })?;
+        if is_dropped {
+            self.changed(None);
+        }
+        Ok(())
+    }
+
+    fn start(&self, ticket: u64, key: JobKey, waiting: Waiting) {
         let seat = self.clone();
-        let Started { ticket, key, .. } = &started;
         let row = key.row.map(|row| row.0);
         info!(
             plugin = key.plugin.as_str(),
@@ -488,12 +607,12 @@ impl Seat {
             "job started"
         );
         std::thread::spawn(move || {
-            let Started {
-                ticket,
-                key,
+            let Waiting {
+                target,
                 job,
                 seen,
-            } = started;
+                cause,
+            } = waiting;
             let start = Instant::now();
             let output = match job.export() {
                 Some(export) => seat.export(&target, export, &cause.permit),
@@ -518,7 +637,7 @@ impl Seat {
                         chain,
                         ..cause
                     };
-                    seat.deliver(&target, &[event], Some(&seen), &cause)
+                    seat.deliver(&target, &Events::One(event), Some(&seen), &cause)
                 }
             };
             // Fails only if the script was closed, and the jobs with it.
@@ -532,6 +651,7 @@ impl Seat {
                     open.failures.insert((key.plugin, key.row), error);
                 }
             });
+            let _ = seat.start_waiting(&target);
             seat.changed(None);
         });
     }

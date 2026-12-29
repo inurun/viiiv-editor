@@ -56,7 +56,7 @@
 | UI の責任        | Declarative UI は Core、Custom UI は Plugin が PC・モバイル両方の可用性を担保する                          |
 | UI の反応        | 楽観的 UI。拒否した値は黙って巻き戻さない                                                                 |
 | 画面の文言 | 開発中は英語に統一する。Built-in Plugin の Declarative UI と、画面に出る Host と Client のエラーも含む |
-| 複数の行の操作 | 複製・結合・Plugin の値の一括変更は 1 つの Commit にまとめ、1 回の Undo で全部戻す。Plugin の値は 1 回に 1,000 行まで変えられる |
+| 複数の行の操作 | 複製・結合・Plugin の値の一括変更は 1 つの Commit にまとめ、1 回の Undo で全部戻す。そこから始まった Job の結果は行ごとに別の Commit になる。Plugin の値は 1 回に 1,000 行、複製は 10,000 行までで、合計の大きさにも上限がある。Job は Plugin ごとに 16 件まで同時に動かし、残りは順番を待つ |
 | モバイル          | Host の稼働が前提で、オフライン編集はしない。Plugin は端末に入れない                                               |
 | Host と Client | Host は Rust。Client はプロトコルだけでつながる。PC の画面は 1 Project につき 1 ウィンドウで、全部が同じ Host を使う。ほかの PC の Host にも、Pairing した端末として参加できる。参加先は 1 Host につき 1 ウィンドウで、Script の検索と置換、目次の表示はできない |
 | 同時編集        | CRDT は使わない。行ごとの楽観的更新と版の確認で足りる範囲に限り、ほかの人の名前・Role・選択中の行をその場で見せる |

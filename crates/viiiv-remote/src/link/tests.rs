@@ -1335,7 +1335,19 @@ fn a_device_copies_and_merges_rows_and_sets_a_slot_of_several() {
     );
     assert_eq!(ask(json!({ "type": "merge", "rows": [1, 2] })), Value::Null);
     // It asks for what cannot be, and its next request still has the next number.
-    assert!(ask(json!({ "type": "merge", "rows": [1] })).is_string());
+    let refused = ask(json!({ "type": "merge", "rows": [1] }));
+    assert_eq!(refused, "only two or more lines can be merged");
+    let mut set = |rows: Vec<u64>, value: &str| {
+        ask(json!({
+            "type": "setSlots", "plugin": "viiiv.plain-speaker", "surface": "line-form",
+            "rows": rows, "slot": "speaker", "value": [value],
+        }))
+    };
+    let refused = set((1..=100_000).collect(), "a");
+    assert_eq!(refused, "no more than 1000 rows can change at once");
+    assert_eq!(set(vec![1, 1], "a"), "a row is there twice");
+    let refused = set((1..=1_000).collect(), &"x".repeat(100_000));
+    assert_eq!(refused, "this is too much to set for so many rows at once");
     assert_eq!(ask(json!({ "type": "undo" })), Value::Null);
 
     let speakers = host.seat.speaker_namespaces().unwrap();

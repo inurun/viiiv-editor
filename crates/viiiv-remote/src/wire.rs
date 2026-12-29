@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, Namespace, NewRow, RowId, Time, Ver};
 use viiiv_host::{
-    AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Session, Store,
+    AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Session,
+    SlotsChange, Store,
 };
 use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, View, WasmHash};
 
@@ -189,7 +190,29 @@ pub(crate) enum Work {
     /// What it commits depends on the rows that are there.
     Rows(RowsWork),
     /// The plugin decides what to commit.
-    Plugin(PluginId, Vec<(View, Event)>),
+    Plugin(PluginId, PluginWork),
+}
+
+pub(crate) enum PluginWork {
+    Event(View, Event),
+    Slots(SlotsChange),
+}
+
+impl PluginWork {
+    pub(crate) fn surface(&self) -> Surface {
+        match self {
+            Self::Event(view, _) => view.surface,
+            Self::Slots(change) => change.surface,
+        }
+    }
+
+    /// The rows that must be as the person saw them.
+    pub(crate) fn subjects(&self) -> Vec<RowId> {
+        match self {
+            Self::Event(view, _) => view.subject().into_iter().collect(),
+            Self::Slots(change) => change.rows.clone(),
+        }
+    }
 }
 
 pub(crate) enum RowsWork {
@@ -272,7 +295,10 @@ impl From<Action> for Work {
                 plugin,
                 view,
                 action,
-            } => return Self::Plugin(plugin, vec![(view, Event::Action { view, action })]),
+            } => {
+                let event = Event::Action { view, action };
+                return Self::Plugin(plugin, PluginWork::Event(view, event));
+            }
             Action::SetSlot {
                 plugin,
                 view,
@@ -280,7 +306,7 @@ impl From<Action> for Work {
                 value,
             } => {
                 let event = Event::SlotChanged { view, slot, value };
-                return Self::Plugin(plugin, vec![(view, event)]);
+                return Self::Plugin(plugin, PluginWork::Event(view, event));
             }
             Action::SetSlots {
                 plugin,
@@ -289,13 +315,13 @@ impl From<Action> for Work {
                 slot,
                 value,
             } => {
-                let events = rows.into_iter().map(|row| {
-                    let row = Some(row);
-                    let view = View { surface, row };
-                    let (slot, value) = (slot.clone(), value.clone());
-                    (view, Event::SlotChanged { view, slot, value })
-                });
-                return Self::Plugin(plugin, events.collect());
+                let change = SlotsChange {
+                    surface,
+                    rows,
+                    slot,
+                    value,
+                };
+                return Self::Plugin(plugin, PluginWork::Slots(change));
             }
         })
     }

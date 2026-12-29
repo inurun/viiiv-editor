@@ -17,7 +17,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
     Account, AccountView, App, Desk, Match, Panel, Permit, Person, ProjectId, ProjectView,
-    Reported, ScriptId, ScriptKey, ScriptView, Servers, Store, Window,
+    Reported, ScriptId, ScriptKey, ScriptView, Servers, SlotsChange, Store, Window,
 };
 use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, Surface, View, WasmHash};
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
@@ -408,13 +408,13 @@ fn plugin_slots(
 ) -> Reported<()> {
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
-    let events = rows.into_iter().map(|row| {
-        let row = Some(row);
-        let view = View { surface, row };
-        let (slot, value) = (slot.clone(), value.clone());
-        (view, Event::SlotChanged { view, slot, value })
-    });
-    seat.send_all(&author, base, &plugin, events.collect(), Permit::always())
+    let change = SlotsChange {
+        surface,
+        rows,
+        slot,
+        value,
+    };
+    seat.send_slots(&author, base, &plugin, change, Permit::always())
 }
 
 #[tauri::command(async)]

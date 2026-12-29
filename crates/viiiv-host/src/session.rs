@@ -24,6 +24,11 @@ pub fn describe(error: &Error) -> String {
     }
 }
 
+const TOO_MUCH: &str = "this is too much to add at once";
+
+const MAX_COPIED_ROWS: usize = 10_000;
+/// Texts and Ext of one commit, which are in the memory all together.
+pub(crate) const MAX_ADDED_BYTES: usize = 16 << 20;
 const MAX_WINDOW: usize = 1_000;
 const MAX_MATCHES: usize = 100;
 /// Of the outline, which a person looks through at once.
@@ -32,6 +37,23 @@ const MAX_SECTIONS: usize = 1_000;
 /// The rows of one commit are numbered in their order.
 pub fn last_of(first: RowId, count: u64) -> RowId {
     RowId(first.0 + count - 1)
+}
+
+fn bytes_of(ext: &[(Namespace, ExtValue)]) -> usize {
+    ext.iter().map(|(_, value)| value.as_json().len()).sum()
+}
+
+pub(crate) fn added_bytes(edits: &[Edit]) -> usize {
+    let bytes = |edit: &Edit| match edit {
+        Edit::Insert { rows, .. } => {
+            let rows = rows.iter();
+            rows.map(|row| row.text.len() + bytes_of(&row.ext)).sum()
+        }
+        Edit::Field(FieldEdit::SetText { text, .. }) => text.len(),
+        Edit::Field(FieldEdit::SetExt { value, .. }) => value.as_json().len(),
+        _ => 0,
+    };
+    edits.iter().map(bytes).sum()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -296,6 +318,9 @@ impl Session {
             Some(like) if kind == Kind::Line => self.ext_of(like, namespaces.iter())?,
             _ => Vec::new(),
         };
+        if bytes_of(&ext).saturating_mul(texts.len()) > MAX_ADDED_BYTES {
+            return Err(TOO_MUCH.to_owned());
+        }
         let rows = texts.into_iter().map(|text| NewRow {
             kind,
             text,
@@ -308,16 +333,26 @@ impl Session {
 
     /// Copies of `ids` in the order of the script, below the last of them.
     pub fn duplication(&self, ids: &[RowId]) -> Reported<Vec<Edit>> {
-        let copy = |row: &Row| {
-            Ok(NewRow {
+        let found = self.in_order(ids);
+        if found.len() > MAX_COPIED_ROWS {
+            let reason = format!("no more than {MAX_COPIED_ROWS} rows can be duplicated at once");
+            return Err(reason);
+        }
+        let mut bytes = 0;
+        let mut rows = Vec::with_capacity(found.len());
+        for row in &found {
+            let ext = self.ext_of(row.id, self.script.namespaces())?;
+            bytes += row.text.len() + bytes_of(&ext);
+            if bytes > MAX_ADDED_BYTES {
+                return Err(TOO_MUCH.to_owned());
+            }
+            rows.push(NewRow {
                 kind: row.kind,
                 text: row.text.clone(),
                 time: row.time,
-                ext: self.ext_of(row.id, self.script.namespaces())?,
-            })
-        };
-        let found = self.in_order(ids);
-        let rows = found.iter().map(|row| copy(row)).collect::<Reported<_>>()?;
+                ext,
+            });
+        }
         let after = found.last().map(|row| row.id);
         Ok(vec![Edit::Insert { after, rows }])
     }
@@ -548,6 +583,32 @@ mod tests {
         session.undo(&author).unwrap();
 
         assert_eq!(session.texts(&[last, first]), ["a", "b c"].map(Box::from));
+        let value = format!("\"{}\"", "x".repeat(MAX_ADDED_BYTES / 2));
+        let value = ExtValue::parse(value).unwrap();
+        let id = last;
+        let edit = FieldEdit::SetExt {
+            id,
+            ns: ns.clone(),
+            value,
+        };
+        session.set_fields(&author, vec![edit], Ver::MAX).unwrap();
+        assert!(session.duplication(&[last]).is_ok());
+        let own = std::slice::from_ref(&ns);
+        let like_last = |count| {
+            let texts = vec!["".into(); count];
+            session.insertion(None, Kind::Line, texts, Some(last), own)
+        };
+        assert!(like_last(1).is_ok());
+        assert!(like_last(2).is_err(), "each row would copy the Ext");
+        session.undo(&author).unwrap();
+        let empty = vec!["".into(); MAX_COPIED_ROWS + 1];
+        let added = session.insert_all(&author, None, Kind::Line, empty);
+        let all = session.order.clone();
+        assert!(session.duplication(&all).is_err());
+        assert!(session.duplication(&all[..MAX_COPIED_ROWS]).is_ok());
+        assert_eq!(added, Ok(*all.last().unwrap()));
+        session.undo(&author).unwrap();
+
         assert!(session.merging(&[first]).is_err());
         let merged = session.merging(&[last, first]).unwrap();
         session.commit(&author, merged, Ver::MAX).unwrap();
