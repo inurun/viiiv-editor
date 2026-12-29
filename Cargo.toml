@@ -20,6 +20,11 @@ dbg_macro = "warn"
 todo = "warn"
 allow_attributes_without_reason = "warn"
 
+# Tests compile the bundled plugins without a cache, which takes a slow PC too long otherwise.
+[profile.dev.package]
+cranelift-codegen.opt-level = 2
+regalloc2.opt-level = 2
+
 [profile.plugin]
 inherits = "release"
 opt-level = "s"
