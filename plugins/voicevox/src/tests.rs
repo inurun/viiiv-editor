@@ -1,5 +1,5 @@
 use serde_json::json;
-use viiiv_plugin::{Action, Ext, Time};
+use viiiv_plugin::{Action, Script, Time};
 
 use super::*;
 
@@ -127,6 +127,86 @@ fn the_speaker_is_chosen_from_the_list() {
     let requests = change(row(" ", None), STYLE, SlotValue::Text("1".into())).unwrap();
     assert!(matches!(requests.as_slice(), [Request::WriteExt(_)]));
     assert!(change(row(TEXT, None), STYLE, SlotValue::Text("x".into())).is_err());
+}
+
+#[test]
+fn a_line_has_the_voice_of_its_speaker_unless_it_has_its_own() {
+    let ext = |namespace: &str, value: &str| Ext {
+        namespace: namespace.into(),
+        auto: false,
+        value: value.into(),
+    };
+    let cast = r#"{"speakers":[{"id":"z","name":"ずんだ","voices":{"viiiv.voicevox":"7"}},
+        {"id":"n","name":"語り"}]}"#;
+    let context = || Context {
+        data: None,
+        settings: vec![ext("speaker", cast)],
+    };
+    let line = |speaker: &str, own: Option<String>| {
+        let mut row = row(TEXT, own);
+        let speaker = json!({ "speaker": speaker }).to_string();
+        row.ext.push(ext("speaker", &speaker));
+        row
+    };
+    let style = |row: Row| {
+        let nodes = Voicevox::render(view(row), context()).into_iter();
+        let mut kinds = nodes.map(|node| node.kind);
+        kinds.find_map(|kind| match kind {
+            UiKind::Select(select) => select.value,
+            _ => None,
+        })
+    };
+    assert_eq!(style(line("z", None)).as_deref(), Some("7"));
+    assert_eq!(style(line("z", Some(assigned(3)))).as_deref(), Some("3"));
+    assert_eq!(style(line("n", None)), None);
+    assert_eq!(style(line("gone", None)), None);
+
+    let result = JobResult {
+        id: READ.into(),
+        row: Some(line("z", None)),
+        output: Ok(query().to_string()),
+    };
+    let read = Voicevox::update(Event::JobFinished(result), context()).unwrap();
+    let read = line("z", Some(written(read)));
+    let change = SlotChange {
+        view: view(read),
+        slot: PITCH.into(),
+        value: SlotValue::Numbers(vec![4.0, 3.0]),
+    };
+    let edited = Voicevox::update(Event::SlotChanged(change), context()).unwrap();
+    let edited = written(edited);
+    assert!(!edited.starts_with(r#"{"style""#), "it still follows");
+    let other = line("n", Some(edited));
+    assert_eq!(style(other), None);
+}
+
+#[test]
+fn the_voices_can_be_given_to_speakers() {
+    let data = r#"[{"name":"A","styles":[{"name":"x","id":1},{"name":"y","id":2}]}]"#;
+    let script = || View {
+        surface: Surface::SpeakerPicker,
+        subject: Subject::Script(Script {
+            id: "script-1".into(),
+            name: "main".into(),
+            total: 0,
+            rows: Vec::new(),
+        }),
+    };
+    let nodes = Voicevox::render(script(), context(Some(data)));
+    let voices = nodes.into_iter().filter_map(|node| match node.kind {
+        UiKind::Text(name) => Some((node.id, name)),
+        _ => None,
+    });
+    let voice = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+    let expected = [voice("voice:1", "A"), voice("voice:2", "A (y)")];
+    assert_eq!(voices.collect::<Vec<_>>(), expected);
+    let action = LIST_SPEAKERS.into();
+    let event = Event::Action(Action {
+        view: script(),
+        action,
+    });
+    let requests = Voicevox::update(event, context(None)).unwrap();
+    assert!(matches!(requests.as_slice(), [Request::StartJob(_)]));
 }
 
 #[test]

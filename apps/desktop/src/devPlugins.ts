@@ -14,7 +14,8 @@ const STYLES = [
 // Each value belongs to one plugin, as ext does. The Script itself is the row 0.
 export type DevRow = Row & { ext: Partial<Record<string, unknown>> };
 
-type Voice = { style: string; text?: string; pitch?: number[] };
+// Without `own` it is the voice of the speaker.
+type Voice = { style: string; own?: boolean; text?: string; pitch?: number[] };
 
 type Ext = DevRow["ext"];
 
@@ -80,20 +81,22 @@ const caption = (id: string, parent: string, shown: string): UiNode => ({
 });
 
 export const SPEAKER = "viiiv.plain-speaker";
-const castOf = (settings: Ext) => (settings[SPEAKER] as string[] | undefined) ?? SPEAKERS;
+type Speaker = { id: string; name: string; voices?: Record<string, string> };
+export const castOf = (settings: Ext) => settings[SPEAKER] as Speaker[] | undefined;
+const usualCast = SPEAKERS.map((name): Speaker => ({ id: name, name }));
 
 export const speaker: DevPlugin = {
   capabilities: [],
   surfaces: ["speaker-picker", "line-form", "line-row", "inspector"],
   render({ kind, ext }, { surface, settings }) {
-    const cast = castOf(settings);
+    const cast = castOf(settings) ?? usualCast;
     if (surface === "speaker-picker") {
       return [
         stack("root", null, "column"),
-        ...cast.flatMap((name, at) => [
-          stack(`speaker:${at}`, "root", "row"),
-          field(`name:${at}`, `speaker:${at}`, "Speaker name", name, "Name"),
-          button(`remove:${at}`, `speaker:${at}`, "Remove"),
+        ...cast.flatMap(({ id, name }) => [
+          stack(`speaker:${id}`, "root", "row"),
+          field(`name:${id}`, `speaker:${id}`, "Speaker name", name, "Name"),
+          button(`remove:${id}`, `speaker:${id}`, "Remove"),
         ]),
         button("add", "root", "Add speaker"),
       ];
@@ -102,7 +105,8 @@ export const speaker: DevPlugin = {
     if (kind === "section") return [root];
     const assigned = ext[SPEAKER] as string | undefined;
     if (surface === "line-row") {
-      return assigned ? [root, caption("assigned", "root", assigned)] : [root];
+      const name = cast.find(({ id }) => id === assigned)?.name ?? assigned;
+      return name ? [root, caption("assigned", "root", name)] : [root];
     }
     return [
       root,
@@ -112,21 +116,26 @@ export const speaker: DevPlugin = {
         kind: "toggle-group",
         slot: "speaker",
         label: "Speaker",
-        values: cast.filter((name) => name === assigned),
-        options: cast.map((name) => ({ value: name, label: name })),
+        values: cast.flatMap(({ id }) => (id === assigned ? [id] : [])),
+        options: cast.map(({ id, name }) => ({ value: id, label: name })),
         isMultiple: false,
       },
     ];
   },
   act(_, action, { settings }) {
-    const cast = castOf(settings);
-    if (action === "add") return { ext: [...cast, `Speaker ${cast.length + 1}`] };
-    return { ext: cast.filter((_name, at) => action !== `remove:${at}`) };
+    const cast = castOf(settings) ?? usualCast;
+    const name = `Speaker ${cast.length + 1}`;
+    if (action === "add") return { ext: [...cast, { id: name, name }] };
+    return { ext: cast.filter(({ id }) => action !== `remove:${id}`) };
   },
   setSlot(_, slot, value, { settings }) {
     if (slot === "speaker") return { ext: (value as string[] | null)?.[0] };
+    const cast = castOf(settings) ?? usualCast;
+    if (slot === "add") {
+      return { ext: [...cast, ...(value as string[]).map((it) => JSON.parse(it) as Speaker)] };
+    }
     if (typeof value !== "string" || value.trim() === "") throw "Enter a name";
-    return { ext: castOf(settings).map((name, at) => (slot === `name:${at}` ? value : name)) };
+    return { ext: cast.map((it) => (slot === `name:${it.id}` ? { ...it, name: value } : it)) };
   },
 };
 
@@ -165,9 +174,20 @@ function synthesize(pitches: readonly number[]) {
   return wav.buffer;
 }
 
+function voiceOf(ext: Ext, settings: Ext): Voice | undefined {
+  const voice = ext["viiiv.voicevox"] as Voice | undefined;
+  if (voice?.own) return voice;
+  const speaking = castOf(settings)?.find(({ id }) => id === ext[SPEAKER]);
+  const style = speaking?.voices?.["viiiv.voicevox"];
+  if (style === undefined) return undefined;
+  // What was read in another voice does not count.
+  return voice?.style === style ? voice : { style };
+}
+
 export const voicevox: DevPlugin = {
-  surfaces: ["line-row", "inspector"],
+  surfaces: ["speaker-picker", "line-row", "inspector"],
   capabilities: [
+    { "read-ext": "speaker" },
     {
       "connect-http": {
         name: "engine",
@@ -180,10 +200,19 @@ export const voicevox: DevPlugin = {
       },
     },
   ],
-  render({ kind, text: line, ext }, { surface }) {
+  render({ kind, text: line, ext }, { surface, settings }) {
     const root = stack("root", null, "column");
+    const list = hasSpeakers ? "Refresh voices" : "Load voices";
+    if (surface === "speaker-picker") {
+      const voices = hasSpeakers ? STYLES : [];
+      return [
+        root,
+        ...voices.map(({ value, label }) => caption(`voice:${value}`, "root", label)),
+        button("speakers", "root", list),
+      ];
+    }
     if (kind === "section") return [root];
-    const voice = ext["viiiv.voicevox"] as Voice | undefined;
+    const voice = voiceOf(ext, settings);
     const audio = (artifact: string, parent: string): UiNode => ({
       id: "audio",
       parent,
@@ -209,7 +238,6 @@ export const voicevox: DevPlugin = {
         options,
       });
     }
-    const list = hasSpeakers ? "Refresh voices" : "Load voices";
     nodes.push(button("speakers", "voice", list));
     if (!voice || line === "") return nodes;
     if (voice.text !== line) return [...nodes, button("read", "root", "Get reading")];
@@ -232,8 +260,8 @@ export const voicevox: DevPlugin = {
     if (voice.pitch) nodes.push(button("reset", "controls", "Reset intonation"));
     return nodes;
   },
-  act(row, action) {
-    const voice = row.ext["viiiv.voicevox"] as Voice | undefined;
+  act(row, action, { settings }) {
+    const voice = voiceOf(row.ext, settings);
     if (action === "speakers") {
       return {
         job() {
@@ -243,8 +271,10 @@ export const voicevox: DevPlugin = {
       };
     }
     if (!voice) throw "Choose a voice";
-    if (action === "read") return { job: () => ({ ext: { style: voice.style, text: row.text } }) };
-    if (action === "reset") return { ext: { style: voice.style, text: voice.text } };
+    if (action === "read") {
+      return { job: () => ({ ext: { ...voice, pitch: undefined, text: row.text } }) };
+    }
+    if (action === "reset") return { ext: { ...voice, pitch: undefined } };
     return {
       job() {
         artifacts.set(artifactOf(voice), synthesize(voice.pitch ?? original(voice)));
@@ -252,14 +282,15 @@ export const voicevox: DevPlugin = {
       },
     };
   },
-  setSlot(row, slot, value) {
+  setSlot(row, slot, value, { settings }) {
     if (slot === "pitch") {
-      const voice = row.ext["viiiv.voicevox"] as Voice;
+      const voice = voiceOf(row.ext, settings);
       return { ext: { ...voice, pitch: (value as number[] | null) ?? undefined } };
     }
     if (value === null) return { ext: undefined };
     const style = value as string;
-    return { ext: { style }, job: () => ({ ext: { style, text: row.text } }) };
+    const own = { style, own: true };
+    return { ext: own, job: () => ({ ext: { ...own, text: row.text } }) };
   },
 };
 

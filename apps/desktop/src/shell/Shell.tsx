@@ -187,7 +187,7 @@ export function Shell({ model }: { model: Model }) {
                   hasInspector={hasInspector}
                   isFinding={isFinding}
                   isOnline={isOnline}
-                  openSpeakers={setUp}
+                  getPlugins={getPlugins}
                   session={session}
                   setBottom={setBottom}
                   setIsFinding={setIsFinding}

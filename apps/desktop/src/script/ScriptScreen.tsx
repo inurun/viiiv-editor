@@ -27,6 +27,7 @@ import { neighbour } from "./moves";
 import { Outline } from "./Outline";
 import { createPicks, usePicks, type Picks } from "./picks";
 import { ROW_HEIGHT, RowList, useSpeakers, type RowActions } from "./RowList";
+import { AddSpeakers } from "./AddSpeakers";
 import { SelectionBar } from "./SelectionBar";
 
 export type BottomTab = "timeline" | "find";
@@ -42,12 +43,12 @@ type Props = {
   setBottom: (tab: BottomTab | null) => void;
   isFinding: boolean;
   setIsFinding: (isFinding: boolean) => void;
-  openSpeakers: () => void;
+  getPlugins: () => void;
 };
 
 export function ScriptScreen(props: Props) {
   const { workspace, session, isOnline, hasInspector, bottom, setBottom } = props;
-  const { isFinding, setIsFinding, openSpeakers } = props;
+  const { isFinding, setIsFinding, getPlugins } = props;
   const { rows, hold } = workspace;
   const list = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLInputElement>(null);
@@ -55,6 +56,7 @@ export function ScriptScreen(props: Props) {
   const [draft] = useState(createDraft);
   const [top] = useState(() => createValue(0));
   const [wanted] = useState(() => createValue(""));
+  const [isAddingSpeakers, setIsAddingSpeakers] = useState(false);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const speakers = useSpeakers();
   const canInspect = useIsDeclared("inspector");
@@ -146,7 +148,7 @@ export function ScriptScreen(props: Props) {
       if (await workspace.remove(ids)) picks.leave(new Set(ids));
     },
     openDrawer: () => setIsDrawerOpen(true),
-    openSpeakers,
+    openSpeakers: () => setIsAddingSpeakers(true),
   };
 
   const press = useEffectEvent((event: KeyboardEvent) => {
@@ -263,6 +265,13 @@ export function ScriptScreen(props: Props) {
           value={bottom}
         />
       </section>
+      <AddSpeakers
+        close={() => setIsAddingSpeakers(false)}
+        getPlugins={getPlugins}
+        isOnline={isOnline}
+        isOpen={isAddingSpeakers}
+        workspace={workspace}
+      />
       <Dialog
         isOpen={isDrawerOpen}
         onOpenChange={setIsDrawerOpen}

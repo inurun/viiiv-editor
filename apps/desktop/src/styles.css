@@ -436,6 +436,86 @@ mark {
   padding: 4px 18px;
 }
 
+.dialog.medium {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.dialog.wide {
+  width: min(920px, calc(100vw - 32px));
+  height: min(640px, calc(100vh - 32px));
+}
+
+.dialog.wide > .body {
+  flex: 1;
+  grid-template-rows: auto auto 1fr;
+  padding-bottom: 0;
+}
+
+.voices {
+  min-height: 0;
+  margin: 0 -12px;
+  overflow-y: auto;
+}
+
+.voices > ul,
+.names,
+.preview {
+  padding: 0;
+  list-style: none;
+}
+
+.voices .plugin {
+  padding: 12px;
+}
+
+.voice {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 4px 12px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+}
+
+.voice:hover,
+.voice[aria-pressed="true"] {
+  background: var(--soft);
+}
+
+.voice .avatar,
+.preview .avatar {
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+}
+
+.voice .avatar {
+  background: var(--line);
+}
+
+.voice[aria-pressed="true"] .avatar {
+  color: Canvas;
+  background: CanvasText;
+}
+
+.names {
+  display: grid;
+  padding-bottom: 12px;
+  margin: 0 -24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.names > li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 2px 24px;
+}
+
 .dialog.panes {
   width: min(920px, calc(100vw - 32px));
   height: min(640px, calc(100vh - 32px));
@@ -1599,9 +1679,21 @@ main {
 }
 
 .preview {
+  display: grid;
+  gap: 10px;
   max-height: 300px;
-  padding-left: 28px;
   overflow-y: auto;
+}
+
+.preview > li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.preview > .section {
+  font-weight: 600;
+  color: var(--note);
 }
 
 .inspector {

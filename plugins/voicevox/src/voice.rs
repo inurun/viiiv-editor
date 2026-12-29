@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use viiiv_plugin::Row;
+use viiiv_plugin::{Ext, Row, ext_of};
 
+pub(crate) const ID: &str = "viiiv.voicevox";
 pub(crate) const NAMESPACE: &str = "voicevox";
+/// Where a line says who speaks it, and the script which voice each speaker has.
+pub(crate) const SPEAKER_NAMESPACE: &str = "speaker";
 /// Natural logarithms of the frequency, the range of the VOICEVOX editor.
 pub(crate) const MIN_PITCH: f64 = 3.0;
 pub(crate) const MAX_PITCH: f64 = 6.5;
@@ -11,9 +14,13 @@ const SAME_PITCH: f64 = 1e-9;
 const HASH_BYTES: usize = 16;
 
 /// The ext of one row.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Voice {
-    pub(crate) style: u32,
+    /// Only if the line has another voice than its speaker.
+    #[serde(default, rename = "style", skip_serializing_if = "Option::is_none")]
+    own: Option<u32>,
+    #[serde(skip)]
+    style: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reading: Option<Reading>,
 }
@@ -29,21 +36,43 @@ pub(crate) struct Reading {
 }
 
 impl Voice {
-    pub(crate) fn of(row: &Row) -> Option<Self> {
-        let ext = row.ext.iter().find(|ext| ext.namespace == NAMESPACE)?;
-        serde_json::from_str(&ext.value).ok()
+    /// `settings` is the ext of the script.
+    pub(crate) fn of(row: &Row, settings: &[Ext]) -> Option<Self> {
+        let mut voice = Self::kept(row);
+        voice.style = voice.own.or_else(|| style_of_speaker(row, settings))?;
+        Some(voice)
     }
 
     /// Keeps the reading of the previous voice, which is out of date until the engine answers.
     pub(crate) fn assign(row: &Row, style: u32) -> Self {
-        let reading = Self::of(row).and_then(|voice| voice.reading);
-        Self { style, reading }
+        let own = Some(style);
+        let reading = Self::kept(row).reading;
+        Self {
+            own,
+            style,
+            reading,
+        }
+    }
+
+    fn kept(row: &Row) -> Self {
+        let ext = ext_of(&row.ext, NAMESPACE);
+        ext.and_then(|ext| serde_json::from_str(ext).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn style(&self) -> u32 {
+        self.style
     }
 
     /// The reading, if it still belongs to the text and the style.
-    pub(crate) fn current(self, text: &str) -> Option<Reading> {
-        let is_current = |reading: &Reading| reading.text == text && reading.style == self.style;
-        self.reading.filter(is_current)
+    pub(crate) fn current(&self, text: &str) -> Option<&Reading> {
+        let is_current = |reading: &&Reading| reading.text == text && reading.style == self.style;
+        self.reading.as_ref().filter(is_current)
+    }
+
+    pub(crate) fn current_mut(&mut self, text: &str) -> Option<&mut Reading> {
+        self.current(text)?;
+        self.reading.as_mut()
     }
 
     pub(crate) fn is_outdated(&self, text: &str) -> bool {
@@ -66,19 +95,21 @@ impl Voice {
             reading.pitch = old.pitch;
         }
         Self {
-            style: self.style,
             reading: Some(reading),
+            ..self
         }
     }
 }
 
-impl From<Reading> for Voice {
-    fn from(reading: Reading) -> Self {
-        Self {
-            style: reading.style,
-            reading: Some(reading),
-        }
-    }
+fn style_of_speaker(row: &Row, settings: &[Ext]) -> Option<u32> {
+    let parse = |ext: &[Ext]| -> Option<Value> {
+        serde_json::from_str(ext_of(ext, SPEAKER_NAMESPACE)?).ok()
+    };
+    let (line, cast) = (parse(&row.ext)?, parse(settings)?);
+    let id = line["speaker"].as_str()?;
+    let mut speakers = cast["speakers"].as_array()?.iter();
+    let speaker = speakers.find(|speaker| speaker["id"] == id)?;
+    speaker["voices"][ID].as_str()?.parse().ok()
 }
 
 impl Reading {

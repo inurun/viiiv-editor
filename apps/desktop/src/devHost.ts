@@ -13,7 +13,7 @@ import type { SlotValue } from "@viiiv/ui-tree";
 import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
 import { panel, run as runPlugin, send } from "./devPanel";
-import { SPEAKER, type DevRow } from "./devPlugins";
+import { castOf, type DevRow } from "./devPlugins";
 import { projectOf, renameScript, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
 import { enabled } from "./devStore";
@@ -195,7 +195,8 @@ function replay(script: Script, from: Step[], to: Step[]) {
 function voiceOf(script: Script, like: number | null): DevRow["ext"] {
   if (like === null) return {};
   const { ext } = script.rows[position(script, like)]!;
-  const speakers = enabled("speaker-picker");
+  const assigning = enabled("line-form");
+  const speakers = enabled("speaker-picker").filter((id) => assigning.includes(id));
   return Object.fromEntries(speakers.flatMap((id) => (id in ext ? [[id, ext[id]]] : [])));
 }
 
@@ -220,7 +221,7 @@ function viewOf(name: string, query: string): ScriptView {
     lines: lines.length,
     lengthMs: Math.max(0, ...lines.slice(0, MAX_WINDOW).map(({ time }) => time?.endMs ?? 0)),
     editedMs,
-    speakers: (settings.ext[SPEAKER] as string[] | undefined) ?? [],
+    speakers: castOf(settings.ext)?.map((speaker) => speaker.name) ?? [],
     found: wanted === "" ? null : (found?.text ?? null),
   };
 }

@@ -1,11 +1,15 @@
+import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { SURFACES, type Workspace } from "@viiiv/client";
+import { useState } from "react";
 
 import { PluginPanels, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
 import type { Session } from "../session";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Tabs } from "../ui/Tabs";
+import { AddSpeakers } from "./AddSpeakers";
+import { useSpeakers } from "./RowList";
 
 // What belongs to the whole Script. The same for a new one and for one that is there.
 export function ScriptSettings({
@@ -29,6 +33,8 @@ export function ScriptSettings({
 }) {
   const pages = usePluginsAt("settings-page") ?? [];
   const canGetPlugins = usePluginsAt("speaker-picker") !== null;
+  const speakers = useSpeakers();
+  const [isAdding, setIsAdding] = useState(false);
   const hasModal = useIsDeclared("modal");
   const shown = { workspace, isOnline, row: null };
   return (
@@ -51,6 +57,10 @@ export function ScriptSettings({
               <>
                 <div className="title">
                   <h2>Speakers</h2>
+                  <Button look="quiet" onClick={() => setIsAdding(true)}>
+                    <MagnifyingGlassIcon />
+                    Find voices
+                  </Button>
                   {canGetPlugins && (
                     <Button look="quiet" onClick={getPlugins}>
                       <PlusIcon />
@@ -58,7 +68,7 @@ export function ScriptSettings({
                     </Button>
                   )}
                 </div>
-                <PluginPanels {...shown} surface="speaker-picker" />
+                <PluginPanels {...shown} only={speakers} surface="speaker-picker" />
               </>
             ),
           },
@@ -93,6 +103,13 @@ export function ScriptSettings({
           )}
         </div>
       )}
+      <AddSpeakers
+        close={() => setIsAdding(false)}
+        getPlugins={getPlugins}
+        isOnline={isOnline}
+        isOpen={isAdding}
+        workspace={workspace}
+      />
     </Dialog>
   );
 }

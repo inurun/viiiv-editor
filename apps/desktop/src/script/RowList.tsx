@@ -251,7 +251,11 @@ const InsertButton = ({
 
 export function useSpeakers(): Speakers {
   const plugins = usePluginsAt("speaker-picker");
-  return useMemo(() => plugins?.map(({ id }) => id), [plugins]);
+  // The others only have voices.
+  return useMemo(
+    () => plugins?.flatMap(({ id, surfaces }) => (surfaces.includes("line-form") ? [id] : [])),
+    [plugins],
+  );
 }
 
 // Where a row is in the Script, or was when it was loaded last. -1 if it never was.

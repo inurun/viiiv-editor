@@ -36,6 +36,7 @@ const enter = (input: HTMLInputElement) =>
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 20));
   });
+const submit = (input: HTMLInputElement) => act(async () => input.form!.requestSubmit());
 const dialog = () => document.querySelector<HTMLElement>("[role=dialog]")!;
 const close = () => press("Close", dialog());
 const field = (label: string) =>
@@ -146,6 +147,34 @@ test("several lines are pasted only after a look, and undone together", async ()
   expect(lines()).toEqual([...before, "三", "四"]);
   await press("Undo");
   expect(lines()).toEqual(before);
+});
+
+test("pasted names get speakers, and a missing one is added", async () => {
+  const before = lines();
+  await paste("Speaker A: 五\n先生: 六\n先生「七」");
+  await act(() => vi.waitFor(() => expect(dialog().querySelector(".names")).not.toBeNull()));
+  expect(dialog().querySelector(".names")!.textContent).toContain("New speaker");
+  await press("Add 3", dialog());
+  await wait();
+  expect(lines()).toEqual([...before, "五", "六", "七"]);
+  const names = [...container.querySelectorAll(".entry.line .avatar [aria-label]")];
+  const own = names.flatMap(({ ariaLabel }) => (/^(Pick|Ex)/.test(ariaLabel!) ? [] : [ariaLabel]));
+  expect(own).toEqual(["Speaker A", "先生", "先生"]);
+  for (let step = 0; step < 4; step++) await press("Undo");
+  expect(lines()).toEqual(before);
+});
+
+test("speakers are searched among the voices, or added by a name", async () => {
+  await press("Add speaker", form());
+  await shows("No voices yet");
+  const search = () => dialog().querySelector<HTMLInputElement>("input")!;
+  await type(search(), "語り手");
+  await submit(search());
+  await press("Add 1", dialog());
+  await act(() =>
+    vi.waitFor(() => expect(form().querySelector('[aria-label="語り手"]')).not.toBeNull()),
+  );
+  await press("Undo");
 });
 
 const next = () => field("Next line");

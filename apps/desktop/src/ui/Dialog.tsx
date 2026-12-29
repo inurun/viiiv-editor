@@ -9,8 +9,8 @@ type DialogProps = {
   trigger?: ReactElement;
   isOpen?: boolean;
   onOpenChange?: (isOpen: boolean) => void;
-  // Panes hold vertical tabs, and a sheet comes from below.
-  shape?: "small" | "panes" | "sheet";
+  // Panes hold vertical tabs, a sheet comes from below, and a wide one has a list to choose from.
+  shape?: "small" | "medium" | "wide" | "panes" | "sheet";
   // Stands next to the title.
   head?: ReactNode;
   children: ReactNode;
@@ -28,7 +28,8 @@ export function Dialog({
   const popup = useRef<HTMLDivElement>(null);
   // A small one that asks for something is ready for it.
   const findField = () =>
-    (shape === "small" && popup.current?.querySelector<HTMLInputElement>(".body input.input")) ||
+    ((shape === "small" || shape === "wide") &&
+      popup.current?.querySelector<HTMLInputElement>(".body input.input")) ||
     true;
   return (
     <BaseDialog.Root onOpenChange={onOpenChange} open={isOpen}>

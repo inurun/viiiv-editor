@@ -35,6 +35,10 @@ interface api {
   enum surface {
     // About the script.
     /// The speakers to choose from. If the plugin keeps them in the ext of the script as `{"speakers": [{"name": …}]}`, the list of scripts shows their names.
+    /// The app adds speakers from here if a plugin follows these conventions:
+    /// - A plugin that has voices shows each as a `text` with the id `voice:<value>`.
+    /// - The plugin that keeps the speakers also has a `line-form`, where the slot `speaker` takes the id of one. Here it has a `text-field` with the slot `name:<id>` for each, and a `button` with the action `add`.
+    ///   Its slot `add` takes texts of the form `{"id": …, "name": …, "voices": {"<plugin>": "<value>"}}`. It keeps `id` and `voices` in `speakers`, where the plugin of the voice reads them with `read-ext`.
     speaker-picker,
 
     // About a line.

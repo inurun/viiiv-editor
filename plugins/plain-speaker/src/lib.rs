@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
     Choice, Context, Direction, Event, Ext, ExtWrite, Guest, Manifest, Request, Row, RowKind,
@@ -19,11 +21,15 @@ const DEFAULTS: [(&str, &str); 4] = [
 ];
 /// The picker shows three nodes for each within the limit of a tree.
 const MAX_SPEAKERS: usize = 100;
+const MAX_ID_BYTES: usize = 64;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Speaker {
     id: String,
     name: String,
+    /// By the plugin that has the voice.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    voices: BTreeMap<String, String>,
 }
 
 /// The speakers of a script.
@@ -70,19 +76,28 @@ impl Cast {
         Ok(())
     }
 
-    fn add(&mut self) -> Result<(), String> {
+    fn add(&mut self, mut speaker: Speaker) -> Result<(), String> {
         if self.speakers.len() == MAX_SPEAKERS {
             return Err(format!("No more than {MAX_SPEAKERS} speakers"));
         }
+        speaker.name = speaker.name.trim().into();
+        if speaker.name.is_empty() {
+            return Err("Enter a name".into());
+        }
+        if !(1..=MAX_ID_BYTES).contains(&speaker.id.len()) || self.find(&speaker.id).is_some() {
+            return Err("This speaker is there already".into());
+        }
+        self.speakers.push(speaker);
+        Ok(())
+    }
+
+    fn add_unnamed(&mut self) -> Result<(), String> {
         let is_used = |number: &u32| self.find(&format!("s{number}")).is_some();
         let number = { self.next.. }.find(|number| !is_used(number));
         let number = number.ok_or("No more speakers can be added")?;
         self.next = number.saturating_add(1);
-        self.speakers.push(Speaker {
-            id: format!("s{number}"),
-            name: format!("Speaker {}", self.speakers.len() + 1),
-        });
-        Ok(())
+        let name = format!("Speaker {}", self.speakers.len() + 1);
+        self.add((format!("s{number}").as_str(), name.as_str()).into())
     }
 }
 
@@ -91,12 +106,13 @@ impl From<(&str, &str)> for Speaker {
         Self {
             id: id.into(),
             name: name.into(),
+            voices: BTreeMap::new(),
         }
     }
 }
 
 impl From<&Speaker> for Choice {
-    fn from(Speaker { id, name }: &Speaker) -> Self {
+    fn from(Speaker { id, name, .. }: &Speaker) -> Self {
         Self {
             value: id.clone(),
             label: name.clone(),
@@ -138,7 +154,7 @@ impl Guest for PlainSpeaker {
         match event {
             Event::Action(event) => {
                 if event.action == ADD {
-                    cast.add()?;
+                    cast.add_unnamed()?;
                 } else {
                     let id = event.action.strip_prefix(REMOVE);
                     let id = id.ok_or_else(|| unknown(&event.action))?;
@@ -159,6 +175,13 @@ impl Guest for PlainSpeaker {
                     };
                     let assignment = speaker.map(|speaker| Assignment { speaker });
                     return write(Some(row.id), assignment.as_ref());
+                }
+                if let (ADD, SlotValue::Texts(added)) = (slot.as_str(), &value) {
+                    for speaker in added {
+                        let speaker = serde_json::from_str(speaker);
+                        cast.add(speaker.map_err(|error| error.to_string())?)?;
+                    }
+                    return write(None, Some(&cast));
                 }
                 let (Some(id), SlotValue::Text(name)) = (slot.strip_prefix(NAME), value) else {
                     return Err(unknown(&slot));
@@ -208,7 +231,7 @@ fn assign(row: &Row, cast: &Cast) -> Vec<UiNode> {
 
 fn pick(cast: &Cast) -> Vec<UiNode> {
     let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Column))];
-    for Speaker { id, name } in &cast.speakers {
+    for Speaker { id, name, .. } in &cast.speakers {
         let line = format!("speaker:{id}");
         nodes.push(node(&line, Some("root"), UiKind::Stack(Direction::Row)));
         let slot = format!("{NAME}{id}");
@@ -397,6 +420,37 @@ mod tests {
         );
         assert_eq!(names, ["s0"]);
         assert_eq!(actions, ["Speaker A", "Speaker B", "Speaker C", "ずんだ"]);
+    }
+
+    #[test]
+    fn speakers_are_added_with_their_voices() {
+        let add = |added: &[&str]| {
+            let event = Event::SlotChanged(SlotChange {
+                view: script(),
+                slot: ADD.into(),
+                value: SlotValue::Texts(added.iter().map(|&one| one.into()).collect()),
+            });
+            written(PlainSpeaker::update(event, context(None))?)
+        };
+        let voiced = r#"{"id":"x","name":"ずんだ","voices":{"viiiv.voicevox":"3"}}"#;
+        let cast = add(&[voiced, r#"{"id":"y","name":" 先生 "}"#]);
+        let cast = cast.unwrap().unwrap();
+        assert!(cast.contains(voiced));
+        let (names, _) = shown(script(), Some(&cast));
+        assert_eq!(names[DEFAULTS.len()..], ["ずんだ", "先生"]);
+        let refused = [
+            r#"{"id":"a","name":"used"}"#,
+            r#"{"id":"","name":"x"}"#,
+            r#"{"id":"x","name":" "}"#,
+            "{",
+        ];
+        for one in refused {
+            assert!(add(&[one]).is_err(), "{one}");
+        }
+        let many: Vec<_> = (0..MAX_SPEAKERS)
+            .map(|at| format!(r#"{{"id":"n{at}","name":"x"}}"#))
+            .collect();
+        assert!(add(&many.iter().map(String::as_str).collect::<Vec<_>>()).is_err());
     }
 
     #[test]

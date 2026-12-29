@@ -3,13 +3,13 @@ mod voice;
 
 use serde_json::Value;
 use viiiv_plugin::{
-    Audio, Canvas, Capability, Choice, Context, Direction, Endpoint, Event, ExtWrite, Guest,
+    Audio, Canvas, Capability, Choice, Context, Direction, Endpoint, Event, Ext, ExtWrite, Guest,
     HttpCall, Job, JobResult, Manifest, Method, Request, Route, Row, RowKind, Select, SlotChange,
     SlotValue, Subject, Surface, Task, Tier, UiKind, UiNode, View, button, node,
 };
 
-use speakers::{Speaker, styles};
-use voice::{MAX_PITCH, MIN_PITCH, NAMESPACE, Reading, Voice, is_query};
+use speakers::{Speaker, styles, voices};
+use voice::{ID, MAX_PITCH, MIN_PITCH, NAMESPACE, Reading, SPEAKER_NAMESPACE, Voice, is_query};
 
 const ENGINE: &str = "engine";
 const DEFAULT_ORIGIN: &str = "http://127.0.0.1:50021";
@@ -20,12 +20,13 @@ const SYNTHESIZE: &str = "synthesize";
 const RESET: &str = "reset";
 const STYLE: &str = "style";
 const PITCH: &str = "pitch";
+const NOT_READ: &str = "Get the reading first";
 /// Never made, so the line counts as one whose voice is missing.
 const UNREAD: &str = "unread";
 
 /// Together within the limit of a tree.
 const MAX_BARS: usize = 1_000;
-const MAX_STYLES: usize = 999;
+const MAX_STYLES: usize = 998;
 
 struct Voicevox;
 
@@ -37,41 +38,54 @@ impl Guest for Voicevox {
             route(Method::Post, "/synthesis"),
         ];
         Manifest {
-            id: "viiiv.voicevox".into(),
+            id: ID.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             tier: Tier::Official,
             namespace: NAMESPACE.into(),
-            surfaces: vec![Surface::LineRow, Surface::Inspector],
-            capabilities: vec![Capability::ConnectHttp(Endpoint {
-                name: ENGINE.into(),
-                origin: DEFAULT_ORIGIN.into(),
-                routes,
-            })],
+            surfaces: vec![Surface::SpeakerPicker, Surface::LineRow, Surface::Inspector],
+            capabilities: vec![
+                Capability::ReadExt(SPEAKER_NAMESPACE.into()),
+                Capability::ConnectHttp(Endpoint {
+                    name: ENGINE.into(),
+                    origin: DEFAULT_ORIGIN.into(),
+                    routes,
+                }),
+            ],
         }
     }
 
     fn render(view: View, context: Context) -> Vec<UiNode> {
         let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Column))];
-        let Subject::Row(row) = view.subject else {
-            return nodes;
-        };
-        if row.kind == RowKind::Section {
-            return nodes;
-        }
-        if view.surface == Surface::LineRow {
-            nodes.extend(mark(&row));
-            return nodes;
-        }
-        nodes.push(node("voice", Some("root"), UiKind::Stack(Direction::Row)));
-        let voice = Voice::of(&row);
         let speakers = context.data.and_then(|data| Speaker::parse(&data).ok());
         let list_label = if speakers.is_some() {
             "Refresh voices"
         } else {
             "Load voices"
         };
+        let row = match view.subject {
+            Subject::Row(row) => row,
+            Subject::Script(_) => {
+                let mut voices = voices(&speakers.unwrap_or_default());
+                voices.truncate(MAX_STYLES);
+                nodes.extend(voices.into_iter().map(|(id, label)| {
+                    node(&format!("voice:{id}"), Some("root"), UiKind::Text(label))
+                }));
+                nodes.push(button(LIST_SPEAKERS, "root", list_label));
+                return nodes;
+            }
+            Subject::None => return nodes,
+        };
+        if row.kind == RowKind::Section {
+            return nodes;
+        }
+        if view.surface == Surface::LineRow {
+            nodes.extend(mark(&row, &context.settings));
+            return nodes;
+        }
+        nodes.push(node("voice", Some("root"), UiKind::Stack(Direction::Row)));
+        let voice = Voice::of(&row, &context.settings);
         if speakers.is_some() || voice.is_some() {
-            let style = voice.as_ref().map(|voice| voice.style);
+            let style = voice.as_ref().map(Voice::style);
             let select = select(&speakers.unwrap_or_default(), style);
             nodes.push(node(STYLE, Some("voice"), select));
         }
@@ -85,28 +99,28 @@ impl Guest for Voicevox {
             nodes.push(node("outdated", Some("root"), UiKind::Text(note.into())));
         }
         match voice.current(&row.text) {
-            Some(reading) => nodes.extend(show(&reading)),
+            Some(reading) => nodes.extend(show(reading)),
             None => nodes.push(button(READ, "root", "Get reading")),
         }
         nodes
     }
 
-    fn update(event: Event, _context: Context) -> Result<Vec<Request>, String> {
+    fn update(event: Event, context: Context) -> Result<Vec<Request>, String> {
         match event {
+            Event::Action(event) if event.action == LIST_SPEAKERS => Ok(vec![list_speakers()]),
             Event::Action(event) => {
                 let row = &row(event.view)?;
+                let voice = Voice::of(row, &context.settings).ok_or("Choose a voice")?;
                 match event.action.as_str() {
-                    LIST_SPEAKERS => Ok(vec![list_speakers()]),
-                    READ => {
-                        let voice = Voice::of(row).ok_or("Choose a voice")?;
-                        Ok(vec![read(row, voice.style)])
+                    READ => Ok(vec![read(row, voice.style())]),
+                    SYNTHESIZE => {
+                        let reading = voice.current(&row.text).ok_or(NOT_READ)?;
+                        Ok(vec![synthesize(row, reading)])
                     }
-                    SYNTHESIZE => Ok(vec![synthesize(row, &current(row)?)]),
-                    RESET => {
-                        let mut reading = current(row)?;
+                    RESET => adjust(row, voice, |reading| {
                         reading.reset();
-                        Ok(vec![write(row, Some(&reading.into()))?])
-                    }
+                        Ok(())
+                    }),
                     action => Err(format!("unknown action: {action}")),
                 }
             }
@@ -114,11 +128,14 @@ impl Guest for Voicevox {
                 let row = &row(view)?;
                 match slot.as_str() {
                     STYLE => assign(row, &value),
-                    PITCH => edit(row, &value),
+                    PITCH => {
+                        let voice = Voice::of(row, &context.settings).ok_or("Choose a voice")?;
+                        adjust(row, voice, |reading| edit(reading, &value))
+                    }
                     slot => Err(format!("unknown input: {slot}")),
                 }
             }
-            Event::JobFinished(result) => finish(result),
+            Event::JobFinished(result) => finish(result, &context.settings),
             Event::Rows(_) | Event::Export(_) => Ok(Vec::new()),
         }
     }
@@ -132,8 +149,8 @@ fn row(view: View) -> Result<Row, String> {
 }
 
 /// The voice of the line, once a speaker is chosen for it.
-fn mark(row: &Row) -> Option<UiNode> {
-    let voice = Voice::of(row).filter(|_| !row.text.trim().is_empty())?;
+fn mark(row: &Row, settings: &[Ext]) -> Option<UiNode> {
+    let voice = Voice::of(row, settings).filter(|_| !row.text.trim().is_empty())?;
     let reading = voice.current(&row.text);
     let action = if reading.is_some() { SYNTHESIZE } else { READ };
     let audio = UiKind::Audio(Audio {
@@ -216,8 +233,16 @@ fn assign(row: &Row, value: &SlotValue) -> Result<Vec<Request>, String> {
     Ok(requests)
 }
 
-fn edit(row: &Row, value: &SlotValue) -> Result<Vec<Request>, String> {
-    let mut reading = current(row)?;
+fn adjust(
+    row: &Row,
+    mut voice: Voice,
+    change: impl FnOnce(&mut Reading) -> Result<(), String>,
+) -> Result<Vec<Request>, String> {
+    change(voice.current_mut(&row.text).ok_or(NOT_READ)?)?;
+    Ok(vec![write(row, Some(&voice))?])
+}
+
+fn edit(reading: &mut Reading, value: &SlotValue) -> Result<(), String> {
     match value {
         SlotValue::Unset => reading.reset(),
         SlotValue::Numbers(values) if values.len() == reading.labels().len().min(MAX_BARS) => {
@@ -225,10 +250,13 @@ fn edit(row: &Row, value: &SlotValue) -> Result<Vec<Request>, String> {
         }
         _ => return Err("The intonation does not fit the reading".into()),
     }
-    Ok(vec![write(row, Some(&reading.into()))?])
+    Ok(())
 }
 
-fn finish(JobResult { id, row, output }: JobResult) -> Result<Vec<Request>, String> {
+fn finish(
+    JobResult { id, row, output }: JobResult,
+    settings: &[Ext],
+) -> Result<Vec<Request>, String> {
     let output = output.map_err(|reason| format!("Can’t connect to VOICEVOX Engine: {reason}"))?;
     let unexpected = || "Can’t read the answer of VOICEVOX Engine".to_owned();
     match (id.as_str(), row) {
@@ -239,17 +267,12 @@ fn finish(JobResult { id, row, output }: JobResult) -> Result<Vec<Request>, Stri
         }
         (READ, Some(row)) => {
             let query: Value = serde_json::from_str(&output).map_err(|_| unexpected())?;
-            let voice = Voice::of(&row).filter(|_| is_query(&query));
+            let voice = Voice::of(&row, settings).filter(|_| is_query(&query));
             let voice = voice.ok_or_else(unexpected)?.read(row.text.clone(), query);
             Ok(vec![write(&row, Some(&voice))?])
         }
         _ => Ok(Vec::new()),
     }
-}
-
-fn current(row: &Row) -> Result<Reading, String> {
-    let reading = Voice::of(row).and_then(|voice| voice.current(&row.text));
-    reading.ok_or_else(|| "Get the reading first".to_owned())
 }
 
 fn list_speakers() -> Request {

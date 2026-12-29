@@ -1,28 +1,37 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useValue, useView, type Kind, type Workspace } from "@viiiv/client";
+import type { SlotValue } from "@viiiv/ui-tree";
 import { useLayoutEffect, useState, type RefObject } from "react";
 
-import { useAction } from "../action";
 import { isComposing } from "../keys";
 import { ShortNames } from "../plugin/TreeView";
 import { Button, IconButton } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
-import { ErrorText } from "../ui/Notice";
 import { Choice } from "../ui/ToggleGroup";
 import { DraftSpeakers } from "./DraftSpeakers";
-import { modelOf, type Draft } from "./draft";
+import { modelOf, type Draft, type Voice } from "./draft";
+import { parsePasted, type Entry, type Pasted } from "./paste";
+import { PasteDialog } from "./PasteDialog";
 import type { Speakers } from "./RowList";
+import type { Cast } from "./speakers";
 
 const KINDS: { value: Kind; label: string }[] = [
   { value: "line", label: "Line" },
   { value: "section", label: "Section" },
 ];
 
-const linesOf = (text: string) =>
-  text
-    .split(/\r\n|\r|\n/)
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
+// The Host sets no more rows at once.
+const MAX_ROWS = 1_000;
+
+function runsOf(entries: readonly Entry[]) {
+  const runs: { kind: Kind; texts: string[]; speakers: (string | undefined)[] }[] = [];
+  for (const { kind, text, speaker } of entries) {
+    if (runs.at(-1)?.kind !== kind) runs.push({ kind, texts: [], speakers: [] });
+    const run = runs.at(-1)!;
+    run.texts.push(text);
+    run.speakers.push(speaker);
+  }
+  return runs;
+}
 
 // Writes the next line where it will be.
 export function DraftForm({
@@ -48,27 +57,48 @@ export function DraftForm({
   useView(rows);
   const text = useValue(draft.text);
   const kind = useValue(draft.kind);
-  const [pasted, setPasted] = useState<readonly string[]>([]);
-  const { mutate, error: refusal, isPending, reset } = useAction();
+  const [pasted, setPasted] = useState<readonly Pasted[] | null>(null);
 
   useLayoutEffect(() => {
     if (draft.hasFocus.get() && document.activeElement === document.body) ref.current?.focus();
   }, [draft, ref]);
 
-  async function put(texts: readonly string[], as: Kind) {
-    const voice = as === "line" ? draft.voice.get() : null;
+  async function assign(at: Omit<Voice, "value">, to: readonly number[], value: SlotValue) {
+    for (let from = 0; from < to.length; from += MAX_ROWS) {
+      const part = to.slice(from, from + MAX_ROWS);
+      if (!(await setSlots({ ...at, surface: "line-form" }, part, value))) return;
+    }
+  }
+
+  // Puts each run of lines or sections as one, and tells whether all of them are there.
+  async function put(entries: readonly Entry[], cast: Cast | null = null) {
+    const voice = draft.voice.get();
     const insertAt = async (place: number | null) => {
-      const model = as === "line" ? modelOf(place, rows) : undefined;
-      if (!voice) return insert(place, as, texts, model);
-      // The others get the speaker of the first one, which a person has chosen.
-      const [first, ...others] = texts;
-      const added = await insert(place, as, [first!], model);
-      if (added === null) return null;
-      const { value, ...slot } = voice;
-      await setSlots({ ...slot, surface: "line-form" }, [added], value);
-      return others.length > 0 ? insert(added, as, others, added) : added;
+      let last = place;
+      const speaking = new Map<string, number[]>();
+      const unnamed: number[] = [];
+      for (const { kind: as, texts, speakers: ids } of runsOf(entries)) {
+        const model = as === "line" ? modelOf(last, rows) : undefined;
+        const added = await insert(last, as, texts, model);
+        if (added === null) return null;
+        last = added;
+        if (as === "section") continue;
+        // The Host numbers the rows of one insertion without a gap.
+        ids.forEach((id, at) => {
+          const row = added - ids.length + 1 + at;
+          if (id === undefined) unnamed.push(row);
+          else speaking.set(id, [...(speaking.get(id) ?? []), row]);
+        });
+      }
+      if (voice) await assign({ plugin: voice.plugin, slot: voice.slot }, unnamed, voice.value);
+      if (cast) {
+        for (const [id, to] of speaking) {
+          await assign({ plugin: cast.plugin, slot: "speaker" }, to, [id]);
+        }
+      }
+      return last;
     };
-    const isDone = await draft.put(texts.length, insertAt, rows.view);
+    const isDone = await draft.put(entries.length, insertAt, rows.view);
     if (isDone) onAdded();
     return isDone;
   }
@@ -77,23 +107,15 @@ export function DraftForm({
     if (text.trim() === "") return;
     draft.text.set("");
     draft.kind.set("line");
-    if (await put([text], kind)) return;
+    if (await put([{ kind, text }])) return;
     // Whatever was typed meanwhile is worth more than a second try.
     if (draft.text.get() === "") draft.text.set(text);
     draft.kind.set(kind);
   }
 
-  function close() {
-    setPasted([]);
-    reset();
+  async function putPasted(entries: readonly Entry[], cast: Cast | null) {
+    if (!(await put(entries, cast))) throw error.get();
   }
-
-  // What was pasted stays there if it is refused, since nothing else has it.
-  const addPasted = () =>
-    mutate(async () => {
-      if (!(await put(pasted, "line"))) throw error.get();
-      setPasted([]);
-    });
 
   return (
     <div className="entry draft">
@@ -116,7 +138,7 @@ export function DraftForm({
             if (event.key === "Escape") draft.move(null, rows.view());
           }}
           onPaste={(event) => {
-            const lines = linesOf(event.clipboardData.getData("text/plain"));
+            const lines = parsePasted(event.clipboardData.getData("text/plain"));
             if (lines.length < 2) return;
             event.preventDefault();
             setPasted(lines);
@@ -151,28 +173,12 @@ export function DraftForm({
           </Button>
         </span>
       </div>
-      <Dialog
-        isOpen={pasted.length > 0}
-        onOpenChange={(isOpen) => !isOpen && close()}
-        title="Paste"
-      >
-        <ol className="preview">
-          {pasted.slice(0, 20).map((line, at) => (
-            // The list never changes while it is shown.
-            // oxlint-disable-next-line react/no-array-index-key
-            <li key={at}>{line}</li>
-          ))}
-        </ol>
-        {pasted.length > 20 && <p className="note">{pasted.length - 20} more</p>}
-        <p className="note">Lines are added exactly as written.</p>
-        <ErrorText error={refusal} />
-        <div className="actions">
-          <Button onClick={close}>Cancel</Button>
-          <Button disabled={isPending} look="strong" onClick={addPasted}>
-            Add {pasted.length}
-          </Button>
-        </div>
-      </Dialog>
+      <PasteDialog
+        close={() => setPasted(null)}
+        pasted={pasted}
+        put={putPasted}
+        workspace={workspace}
+      />
     </div>
   );
 }

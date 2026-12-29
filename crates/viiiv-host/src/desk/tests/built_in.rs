@@ -250,6 +250,37 @@ fn a_subtitle_is_the_same_after_an_export_and_an_import() {
 }
 
 #[test]
+fn a_line_is_read_in_the_voice_of_its_speaker() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::start();
+    let (voicevox, row) = Client::ready(dir.path(), &engine);
+    let picker = view(Surface::SpeakerPicker);
+    voicevox.press(picker, "speakers").unwrap();
+    voicevox.settle(picker);
+    let voice = voicevox.node(picker, "text");
+    assert_eq!(
+        (&voice["id"], &voice["text"]),
+        (&json!("voice:3"), &json!("ずんだもん"))
+    );
+
+    let speakers = voicevox.using("viiiv.plain-speaker");
+    let added = r#"{"id":"z","name":"ずんだもん","voices":{"viiiv.voicevox":"3"}}"#;
+    let added = SlotValue::Texts(vec![added.to_owned()]);
+    speakers.set(picker, "add", added).unwrap();
+    let chosen = SlotValue::Texts(vec!["z".to_owned()]);
+    speakers.set(row, "speaker", chosen).unwrap();
+    voicevox.press(row, "read").unwrap();
+    voicevox.settle(row);
+    voicevox.press(row, "synthesize").unwrap();
+    voicevox.settle(row);
+    assert!(!voicevox.sound(row).is_empty());
+
+    let kept = voicevox.seat.speaker_namespaces().unwrap();
+    let kept: Vec<_> = kept.iter().map(|ns| ns.as_str()).collect();
+    assert_eq!(kept, ["speaker"], "a new line takes over no reading");
+}
+
+#[test]
 fn voices_become_one_file_at_their_times() {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::start();
