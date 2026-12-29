@@ -67,7 +67,7 @@ export function ScriptsScreen({
   const asked = useSettled(query);
   const { data, error } = useQuery({
     queryKey: ["scripts", project, scripts, asked],
-    queryFn: async () => describe && { views: await describe(asked), query: asked },
+    queryFn: async () => (describe ? { views: await describe(asked), query: asked } : null),
     // The Scripts change while this is not on the screen.
     gcTime: 0,
     placeholderData: (previous) => previous,

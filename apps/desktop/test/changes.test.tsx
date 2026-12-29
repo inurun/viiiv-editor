@@ -93,3 +93,26 @@ test("the Scripts are read once for a query that is typed quickly", async () => 
   expect(describe.mock.calls).toEqual([[""], ["hel"]]);
   expect(container.textContent).toContain("Nothing found");
 });
+
+test("a Host that tells only the names of the Scripts is no error", async () => {
+  const { container, show } = mount();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await show(
+    <QueryClientProvider client={client}>
+      <ScriptsScreen
+        create={undefined}
+        describe={undefined}
+        open={() => {}}
+        project="default"
+        query="on"
+        scripts={["one", "two"]}
+        workspace={null}
+      />
+    </QueryClientProvider>,
+  );
+  await act(() => vi.waitFor(() => expect(client.isFetching()).toBe(0)));
+  expect(client.getQueryCache().getAll()[0]!.state.status).toBe("success");
+  expect(container.querySelector("[role=alert]")).toBeNull();
+  expect(container.querySelector("tbody")!.textContent).toContain("one");
+  expect(container.querySelector("tbody")!.textContent).not.toContain("two");
+});
