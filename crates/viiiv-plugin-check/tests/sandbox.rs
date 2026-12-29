@@ -281,7 +281,9 @@ fn damaged_code_is_compiled_again() {
         plugin_data: f.dir.path().to_owned(),
         work: f.dir.path().to_owned(),
     };
-    let error = f.runtime.load(&installed, Grant::default(), folders);
+    let error = f
+        .runtime
+        .load(&installed, Grant::default(), folders, "script".into());
     assert!(matches!(error, Err(Error::InvalidComponent(_))));
 }
 

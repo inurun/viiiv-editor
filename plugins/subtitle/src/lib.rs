@@ -113,10 +113,10 @@ impl Guest for Subtitle {
         };
         let Data { draft, result } = Data::of(&context);
         nodes.extend(show_options(&Options::of(&context)));
-        if let Some(result) = result.filter(|result| result.script == script.name) {
+        if let Some(result) = result.filter(|result| result.script == script.id) {
             nodes.push(node("result", Some("root"), UiKind::Text(result.text)));
         }
-        match draft.filter(|draft| draft.script == script.name) {
+        match draft.filter(|draft| draft.script == script.id) {
             Some(draft) => nodes.extend(show_draft(&parse(&draft.text))),
             None => {
                 let field = UiKind::TextField(TextField {
@@ -140,15 +140,12 @@ impl Guest for Subtitle {
                 match action.as_str() {
                     EXPORT => start(script, Options::of(&context)),
                     IMPORT => {
-                        let draft = data
-                            .draft
-                            .take()
-                            .filter(|draft| draft.script == script.name);
+                        let draft = data.draft.take().filter(|draft| draft.script == script.id);
                         let draft = draft.ok_or("字幕を貼り付けてください")?;
-                        Ok(vec![import(parse(&draft.text))?, data.write()?])
+                        Ok(vec![import(parse(&draft.text)), data.write()?])
                     }
                     DISCARD => {
-                        data.draft = None;
+                        data.draft = data.draft.filter(|draft| draft.script != script.id);
                         Ok(vec![data.write()?])
                     }
                     action => Err(format!("不明な操作です：{action}")),
@@ -219,7 +216,9 @@ fn show_options(options: &Options) -> [UiNode; 3] {
 fn show_draft(Parsed { cues, unread }: &Parsed) -> Vec<UiNode> {
     let mut note = format!("{} 行を取り込めます", cues.len());
     if *unread > 0 {
-        note.push_str(&format!("。時刻を読めない {unread} 件は取り込みません"));
+        note.push_str(&format!(
+            "。時刻がないか読めない {unread} 件は取り込みません"
+        ));
     }
     let mut nodes = vec![
         node("draft", Some("root"), UiKind::Text(note)),
@@ -242,18 +241,21 @@ fn paste(script: Script, text: String, mut data: Data) -> Result<Vec<Request>, S
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
-    if parse(&text).cues.is_empty() {
-        return Err("SRT か VTT の字幕が見つかりませんでした".into());
+    match parse(&text).cues.len() {
+        0 => return Err("SRT か VTT の字幕が見つかりませんでした".into()),
+        count if count > MAX_CUES => {
+            return Err(format!(
+                "{count} 行あります。一度に取り込めるのは {MAX_CUES} 行までなので、分けて貼り付けてください"
+            ));
+        }
+        _ => {}
     }
-    let script = script.name;
+    let script = script.id;
     data.draft = Some(Note { script, text });
     Ok(vec![data.write()?])
 }
 
-fn import(Parsed { cues, .. }: Parsed) -> Result<Request, String> {
-    if cues.len() > MAX_CUES {
-        return Err(format!("一度に取り込めるのは {MAX_CUES} 行までです"));
-    }
+fn import(Parsed { cues, .. }: Parsed) -> Request {
     let row = |Cue { start, end, text }| NewRow {
         kind: RowKind::Line,
         text,
@@ -262,15 +264,15 @@ fn import(Parsed { cues, .. }: Parsed) -> Result<Request, String> {
             end_ms: Some(end),
         },
     };
-    Ok(Request::InsertRows(RowInsert {
+    Request::InsertRows(RowInsert {
         after: None,
         rows: cues.into_iter().map(row).collect(),
-    }))
+    })
 }
 
 fn start(script: Script, options: Options) -> Result<Vec<Request>, String> {
     let file = format!("{}.{}", script.name, options.format.extension());
-    let script = script.name;
+    let script = script.id;
     let options = serde_json::to_string(&ExportOptions { script, options });
     Ok(vec![Request::StartJob(Job {
         // The result names no file otherwise.

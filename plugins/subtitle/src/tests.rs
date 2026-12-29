@@ -6,6 +6,7 @@ fn view() -> View {
     View {
         surface: Surface::ExportTarget,
         subject: Subject::Script(Script {
+            id: "script-1".into(),
             name: "main".into(),
             total: 0,
             rows: Vec::new(),
@@ -180,6 +181,9 @@ fn a_pasted_file_is_imported_after_a_confirmation() {
     assert!(change(PASTE, SlotValue::Text("台詞".into())).is_err());
     let large = format!("{srt}\n{}", "あ".repeat(MAX_DATA_BYTES / 3));
     assert!(change(PASTE, SlotValue::Text(large)).is_err());
+    let many = "00:01.0 --> 00:02.0\na\n\n".repeat(MAX_CUES + 1);
+    let error = change(PASTE, SlotValue::Text(many)).unwrap_err();
+    assert!(error.contains("10001 行"), "{error}");
 }
 
 #[test]

@@ -123,7 +123,9 @@ impl Fixture {
             approved: approved.clone(),
             ..Grant::default()
         };
-        self.runtime.load(installed, grant, folders).unwrap()
+        self.runtime
+            .load(installed, grant, folders, "script".into())
+            .unwrap()
     }
 
     pub fn set_ext(&mut self, name: &str, json: &str) {

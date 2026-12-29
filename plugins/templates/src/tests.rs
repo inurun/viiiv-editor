@@ -5,6 +5,7 @@ use super::*;
 fn view(surface: Surface) -> View {
     let subject = match surface {
         Surface::SettingsPage => Subject::Script(Script {
+            id: "script-1".into(),
             name: "main".into(),
             total: 0,
             rows: Vec::new(),
@@ -92,7 +93,15 @@ fn settings_are_saved_listed_applied_and_removed() {
         ]
     );
 
-    let removed = data(press("remove:解説", &saved));
+    assert!(press("confirm:解説", &saved).is_err(), "not asked yet");
+    let asked = data(press("remove:解説", &saved));
+    assert_eq!(
+        actions(Surface::PluginPage, &asked),
+        ["confirm:解説", "keep"]
+    );
+    assert_eq!(actions(Surface::SettingsPage, &asked), ["apply:解説"]);
+    assert_eq!(data(press("keep", &asked)), saved);
+    let removed = data(press("confirm:解説", &asked));
     assert!(actions(Surface::PluginPage, &removed).is_empty());
     assert!(press("apply:解説", &removed).is_err());
 }

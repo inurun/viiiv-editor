@@ -151,8 +151,15 @@ impl Runtime {
         })
     }
 
-    /// Compiles the plugin again if the cache does not have it.
-    pub fn load(&self, installed: &Installed, grant: Grant, folders: Folders) -> Result<Plugin> {
+    /// Compiles the plugin again if the cache does not have it. The plugin sees `script_id`, so it
+    /// must hold no path. Plugin data is shared, so no two scripts of a PC may have the same one.
+    pub fn load(
+        &self,
+        installed: &Installed,
+        grant: Grant,
+        folders: Folders,
+        script_id: String,
+    ) -> Result<Plugin> {
         let component = self.component(installed.hash, || {
             let bytes = installed.wasm.read()?;
             if WasmHash::of(&bytes) == installed.hash {
@@ -169,6 +176,7 @@ impl Runtime {
             },
             manifest,
             folders,
+            script_id,
         };
         Plugin::start(self.machine.clone(), component, access)
     }

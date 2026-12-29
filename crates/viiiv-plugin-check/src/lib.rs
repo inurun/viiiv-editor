@@ -18,6 +18,8 @@ const TEXT_SAMPLES: [&str; 5] = [
     "1\n00:00:01,000 --> 00:00:02,000\n台詞\n",
     "WEBVTT\n\n99:99:99.999 --> x\n",
 ];
+/// In the form of those that the Host makes.
+const SCRIPT_ID: &str = "n4bQgYhMfWWaL-qgxVrQFaO_TxsrC4Is0V1sFbDwCgg";
 const JSON_SAMPLES: [&str; 6] = ["null", "0", "\"\"", "[]", "{}", r#"{"unknown":[{}]}"#];
 
 /// Turns the module that cargo builds for `wasm32-unknown-unknown` into a component.
@@ -60,7 +62,12 @@ pub fn check(component: &Path, source: Tier) -> Result<Report> {
         work: dir.join("work"),
     };
     let mut check = Check {
-        plugin: runtime.load(&installed, Grant::default(), folders.clone())?,
+        plugin: runtime.load(
+            &installed,
+            Grant::default(),
+            folders.clone(),
+            SCRIPT_ID.into(),
+        )?,
         runtime: &runtime,
         installed: &installed,
         folders,
@@ -234,9 +241,9 @@ impl Check<'_> {
         };
         if matches!(error, Error::Failed(_)) {
             let folders = self.folders.clone();
-            self.plugin = self
-                .runtime
-                .load(self.installed, Grant::default(), folders)?;
+            self.plugin =
+                self.runtime
+                    .load(self.installed, Grant::default(), folders, SCRIPT_ID.into())?;
         }
         let call = call();
         self.violations.push(Violation { call, error });

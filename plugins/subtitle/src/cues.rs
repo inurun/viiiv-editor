@@ -25,7 +25,7 @@ pub(crate) struct Cue {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Parsed {
     pub(crate) cues: Vec<Cue>,
-    /// Blocks with a time that cannot be read.
+    /// Blocks with a time that cannot be read, or with none, such as what stands after an empty line in a cue.
     pub(crate) unread: usize,
 }
 
@@ -86,7 +86,7 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// Reads SRT and VTT. What stands between the cues, such as numbers, notes and styles, is left out.
+/// Reads SRT and VTT. Numbers, names, and the notes and styles of VTT are left out.
 pub(crate) fn parse(text: &str) -> Parsed {
     let text = text
         .trim_start_matches('\u{feff}')
@@ -114,6 +114,7 @@ pub(crate) fn parse(text: &str) -> Parsed {
             text.push(line.trim());
         }
         let Some(time) = time else {
+            parsed.unread += usize::from(!(is_vtt && is_apart(line)));
             continue;
         };
         match read_times(time) {
@@ -127,6 +128,12 @@ pub(crate) fn parse(text: &str) -> Parsed {
         }
     }
     parsed
+}
+
+/// Whether a block of VTT without a time is no lost text.
+fn is_apart(line: &str) -> bool {
+    let word = line.split_whitespace().next().unwrap_or_default();
+    word == "NOTE" || word.starts_with(VTT_HEADER) || matches!(line.trim(), "STYLE" | "REGION")
 }
 
 fn read_times(line: &str) -> Option<(u32, u32)> {
@@ -165,8 +172,15 @@ fn plain(text: &str, is_vtt: bool) -> String {
     while let Some(at) = rest.find(['<', '{']) {
         plain.push_str(&rest[..at]);
         rest = &rest[at..];
-        let close = if rest.starts_with('<') { '>' } else { '}' };
-        let mark = rest.find(close).map(|end| &rest[1..end]);
+        let (open, close) = if rest.starts_with('<') {
+            ('<', '>')
+        } else {
+            ('{', '}')
+        };
+        // Stops at the next mark, so that many open ones do not each read all the rest.
+        let end = rest[1..].find([open, close]).map(|end| end + 1);
+        let end = end.filter(|end| rest[*end..].starts_with(close));
+        let mark = end.map(|end| &rest[1..end]);
         let mark = mark.filter(|mark| match close {
             '}' => mark.starts_with('\\'),
             _ => is_tag(mark, is_vtt),
@@ -241,9 +255,34 @@ mod tests {
             assert_eq!(parse(&text).unread, 1, "{time}");
             assert!(parse(&text).cues.is_empty(), "{time}");
         }
-        for text in ["", "WEBVTT", "ただの文章\n\n二段落目", "<", "{\\"] {
+        for text in ["", "\n \n", "WEBVTT", "WEBVTT\n\nREGION\nid:a\n\nNOTE a\n"] {
             assert_eq!(parse(text), Parsed::default(), "{text}");
         }
+    }
+
+    #[test]
+    fn blocks_without_a_time_are_counted() {
+        let cue_with_gap = "1\n00:00:01,000 --> 00:00:02,000\n一\n\n二\n三\n\n四";
+        for (text, cues, unread) in [
+            (cue_with_gap.to_owned(), 1, 2),
+            (format!("WEBVTT\n\nSTYLE\na\n\n{cue_with_gap}"), 1, 2),
+            ("ただの文章\n\n二段落目".to_owned(), 0, 2),
+            ("NOTE\n\n<".to_owned(), 0, 2),
+        ] {
+            let parsed = parse(&text);
+            assert_eq!((parsed.cues.len(), parsed.unread), (cues, unread), "{text}");
+        }
+    }
+
+    #[test]
+    fn many_open_marks_take_no_longer_than_other_text() {
+        for (open, close) in [("<", ""), ("<", ">"), ("{", "}"), ("<{", ">}")] {
+            let text = open.repeat(300_000 / open.len()) + close;
+            let start = std::time::Instant::now();
+            assert!(plain(&text, true) == text);
+            assert!(start.elapsed().as_secs() < 1, "{open}{close}");
+        }
+        assert_eq!(plain("<<i>a</i>{{\\an8}b", false), "<a{b");
     }
 
     #[test]

@@ -54,7 +54,7 @@ fn an_unresponsive_plugin_delays_neither_the_host_nor_the_others() {
                 work: dir.clone(),
             };
             f.runtime
-                .load(installed, Grant::default(), folders)
+                .load(installed, Grant::default(), folders, "script".into())
                 .unwrap()
         });
         let failures = unhealthy

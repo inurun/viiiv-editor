@@ -10,6 +10,8 @@ const NAMESPACE: &str = "templates";
 const SAVE: &str = "save";
 const APPLY: &str = "apply:";
 const REMOVE: &str = "remove:";
+const CONFIRM: &str = "confirm:";
+const KEEP: &str = "keep";
 const MAX_TEMPLATES: usize = 100;
 const MAX_NAME_CHARS: usize = 100;
 
@@ -17,6 +19,9 @@ const MAX_NAME_CHARS: usize = 100;
 #[derive(Default, Serialize, Deserialize)]
 struct Data {
     templates: BTreeMap<String, BTreeMap<String, String>>,
+    /// The template whose removal waits for a confirmation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removing: Option<String>,
 }
 
 impl Data {
@@ -73,7 +78,12 @@ impl Guest for Templates {
                 Some(&line),
                 UiKind::Text(text),
             ));
-            nodes.push(button(&format!("{action}{name}"), &line, label));
+            if action == REMOVE && data.removing.as_ref() == Some(name) {
+                nodes.push(button(&format!("{CONFIRM}{name}"), &line, "削除する"));
+                nodes.push(button(KEEP, &line, "やめる"));
+            } else {
+                nodes.push(button(&format!("{action}{name}"), &line, label));
+            }
         }
         if view.surface == Surface::SettingsPage {
             let field = UiKind::TextField(TextField {
@@ -98,7 +108,21 @@ impl Guest for Templates {
                     return Ok(vec![apply(template, context)]);
                 }
                 if let Some(name) = action.strip_prefix(REMOVE) {
+                    if !data.templates.contains_key(name) {
+                        return Err(gone.into());
+                    }
+                    data.removing = Some(name.into());
+                    return Ok(vec![data.write()?]);
+                }
+                if let Some(name) = action.strip_prefix(CONFIRM) {
+                    if data.removing.take().as_deref() != Some(name) {
+                        return Err("削除するテンプレートを選び直してください".into());
+                    }
                     data.templates.remove(name).ok_or(gone)?;
+                    return Ok(vec![data.write()?]);
+                }
+                if action == KEEP {
+                    data.removing = None;
                     return Ok(vec![data.write()?]);
                 }
                 Err(format!("不明な操作です：{action}"))
@@ -144,6 +168,7 @@ fn save(mut data: Data, name: &str, context: Context) -> Result<Vec<Request>, St
     // Without the approval most settings are missing. This makes the Host ask for it.
     let approval = Request::WriteSettings(Vec::new());
     data.templates.insert(name.into(), settings);
+    data.removing = None;
     Ok(vec![approval, data.write()?])
 }
 

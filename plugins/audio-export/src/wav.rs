@@ -3,11 +3,13 @@ use serde::{Deserialize, Serialize};
 const PCM: u16 = 1;
 const FLOAT: u16 = 3;
 const EXTENSIBLE: u16 = 0xfffe;
+/// Where an extensible format has its real tag.
+const SUBFORMAT_AT: usize = 24;
 /// Zeros are silence only from this depth on.
 const MIN_BITS: u16 = 16;
 const CHUNK_HEAD_BYTES: usize = 8;
 
-/// The format of the samples, exactly as a `fmt ` chunk names it.
+/// The format of the samples, exactly as a `fmt ` chunk names it. Two chunks can differ and still fit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Format(Vec<u8>);
 
@@ -22,9 +24,29 @@ pub(crate) struct Wav {
 impl Format {
     fn new(chunk: &[u8]) -> Option<Self> {
         let format = Self(chunk.to_vec());
-        let (tag, bits) = (format.u16_at(0)?, format.u16_at(14)?);
-        let is_known = matches!(tag, PCM | FLOAT | EXTENSIBLE) && bits >= MIN_BITS;
+        let is_known = matches!(format.tag()?, PCM | FLOAT) && format.bits()? >= MIN_BITS;
         (is_known && format.rate() > 0 && format.frame() > 0).then_some(format)
+    }
+
+    /// Whether the samples of both can stand in one file.
+    pub(crate) fn fits(&self, other: &Self) -> bool {
+        let key = |format: &Self| {
+            let channels = format.u16_at(2);
+            let (tag, bits) = (format.tag(), format.bits());
+            (tag, channels, format.rate(), bits, format.frame())
+        };
+        key(self) == key(other)
+    }
+
+    fn tag(&self) -> Option<u16> {
+        match self.u16_at(0)? {
+            EXTENSIBLE => self.u16_at(SUBFORMAT_AT),
+            tag => Some(tag),
+        }
+    }
+
+    fn bits(&self) -> Option<u16> {
+        self.u16_at(14)
     }
 
     fn u16_at(&self, at: usize) -> Option<u16> {
@@ -42,8 +64,9 @@ impl Format {
     }
 
     /// Bytes from the start until `ms`, always at a whole frame.
-    pub(crate) fn bytes_until(&self, ms: u32) -> u64 {
-        u64::from(ms) * u64::from(self.rate()) / 1_000 * self.frame()
+    pub(crate) fn bytes_until(&self, ms: u32) -> Option<u64> {
+        let frames = u64::from(ms).checked_mul(self.rate().into())? / 1_000;
+        frames.checked_mul(self.frame())
     }
 }
 
@@ -131,7 +154,7 @@ pub(crate) mod tests {
         let parsed = parse(&file[..44], 244).unwrap();
         assert_eq!((parsed.offset, parsed.length), (44, 200));
         assert_eq!(parsed.format, Format(format(24_000, 16)));
-        assert_eq!(parsed.format.bytes_until(1_500), 72_000);
+        assert_eq!(parsed.format.bytes_until(1_500), Some(72_000));
         assert_eq!(header(&parsed.format, u32::MAX.into()), None);
     }
 
@@ -156,5 +179,41 @@ pub(crate) mod tests {
             assert_eq!(Format::new(&chunk), None);
         }
         assert_eq!(parse(b"OggS", 4), None);
+    }
+
+    #[test]
+    fn chunks_of_different_lengths_fit_if_the_samples_are_alike() {
+        let chunk = |bytes: Vec<u8>| Format::new(&bytes).unwrap();
+        let extensible = |tag: u16| {
+            let mut bytes = format(24_000, 16);
+            bytes[..2].copy_from_slice(&EXTENSIBLE.to_le_bytes());
+            bytes.extend([22, 0, 16, 0, 0, 0, 0, 0]);
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend([0; 14]);
+            bytes
+        };
+        let plain = chunk(format(24_000, 16));
+        let mut long = format(24_000, 16);
+        long.extend([0, 0]);
+        assert!(plain.fits(&chunk(long)));
+        assert!(plain.fits(&chunk(extensible(PCM))));
+        assert!(!plain.fits(&chunk(extensible(FLOAT))));
+        assert_eq!(Format::new(&extensible(7)), None);
+
+        for (at, value) in [(0, 3), (2, 2), (4, 1), (12, 4), (14, 24)] {
+            let mut other = format(24_000, 16);
+            other[at] = value;
+            assert!(!plain.fits(&chunk(other)), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_place_beyond_all_files_does_not_overflow() {
+        let mut bytes = format(1, 16);
+        bytes[4..8].fill(0xff);
+        bytes[12..14].fill(0xff);
+        let format = Format::new(&bytes).unwrap();
+        assert_eq!(format.bytes_until(u32::MAX), None);
+        assert_eq!(format.bytes_until(0), Some(0));
     }
 }

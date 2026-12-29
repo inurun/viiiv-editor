@@ -143,7 +143,9 @@ interface api {
   }
 
   record script {
-    /// The name of its folder. No two scripts of a project share one.
+    /// The same whenever this script is open on this PC, and different for every other script. The key for what `context.data` keeps about a script.
+    id: string,
+    /// The name of its folder, to show and to name files. A script of another project can have the same one.
     name: string,
     /// How many rows there are.
     total: u32,

@@ -143,6 +143,7 @@ pub(crate) struct Access {
     pub(crate) manifest: Manifest,
     pub(crate) grant: Grant,
     pub(crate) folders: Folders,
+    pub(crate) script_id: String,
 }
 
 impl Access {
@@ -201,6 +202,7 @@ impl Access {
         let near = ids.into_iter().map(|id| self.row(budget, script, id));
         let name = script.dir().file_name().unwrap_or_default();
         Ok(api::Script {
+            id: self.script_id.clone(),
             name: name.to_string_lossy().into_owned(),
             total: u32::try_from(rows.len()).unwrap_or(u32::MAX),
             rows: near.collect::<Result<_>>()?,

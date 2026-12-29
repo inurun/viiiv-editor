@@ -4,7 +4,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 use viiiv_plugin_host::{is_portable_name, is_shown};
 
@@ -114,6 +117,15 @@ pub struct ScriptKey {
     pub project: ProjectId,
     #[serde(rename = "scriptId")]
     pub script: ScriptId,
+}
+
+impl ScriptKey {
+    /// Tells the script apart from all others of this PC without naming its project.
+    pub(crate) fn opaque_id(&self) -> String {
+        // No ID of a project contains the separator.
+        let key = format!("{}/{}", self.project.as_str(), self.script.as_str());
+        URL_SAFE_NO_PAD.encode(Sha256::digest(key))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

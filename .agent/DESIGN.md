@@ -50,7 +50,7 @@
 | HTTP 通信       | 接続先・メソッド・パスを Manifest で宣言し、Host が代理で送る。宣言できる接続先はこの PC の中だけで、ほかの PC へは人だけが変えられる。リダイレクトとプロキシには従わない。`https` は必要になったときに加える。Plugin の取得は Host 自身の通信で、ほかの PC への `https` だけを使う。開発用に Catalog をこの PC に置いたときだけ、この PC の `http` も使える |
 | Plugin の承認    | Capability の宣言 1 つごとに承認し、PC ごとに保存する。聞き直すのは、宣言が増えたか変わったときだけ。ID と配布元の区分が一致しない Plugin と、ストア外から入れた Plugin には引き継がない |
 | Plugin の識別    | ID と名前空間は、入っている Plugin の間で重ならない。`viiiv.` で始まる ID は公式の Plugin だけが使える |
-| Plugin の設定と一覧 | 接続先は人の設定として Host が承認と一緒に持つ。話者一覧など取り直せるものは Plugin Data に置く。どちらも Project に含めない |
+| Plugin の設定と一覧 | 接続先は人の設定として Host が承認と一緒に持つ。話者一覧など取り直せるものは Plugin Data に置く。どちらも Project に含めない。Plugin Data は PC の全 Project で共有するので、Script ごとのものは、Host が Project と Script から作る ID を鍵にする。Script の名前は別の Project と重なるので、表示とファイル名だけに使う |
 | Job の結果      | 始めたときから行が変わっていれば捨てる。同じ行の同じ Job は新しいほうだけを使う。Artifact の名前は入力から決め、同じ名前があれば作り直さない。接続先を変えたら Artifact と Plugin Data を分ける |
 | 元に戻せない作用      | 人の操作だけで始め、自動でやり直さない                                                                    |
 | UI の責任        | Declarative UI は Core、Custom UI は Plugin が PC・モバイル両方の可用性を担保する                          |

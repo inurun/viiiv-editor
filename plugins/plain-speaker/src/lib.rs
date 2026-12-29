@@ -253,6 +253,7 @@ mod tests {
         View {
             surface: Surface::SpeakerPicker,
             subject: Subject::Script(Script {
+                id: "script-1".into(),
                 name: "main".into(),
                 total: 0,
                 rows: Vec::new(),

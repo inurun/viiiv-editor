@@ -635,14 +635,16 @@ impl Seat {
         }
         let (opening, project) = self.with_open(|open| (open.number, project_of(&open.session)))?;
         let start = Instant::now();
-        let plugin = shelf.load(&state, id, project).map_err(|error| {
-            warn!(
-                plugin = id.as_str(),
-                error = error.kind(),
-                "plugin not loaded"
-            );
-            error.to_string()
-        })?;
+        let plugin = shelf
+            .load(&state, id, project, self.key())
+            .map_err(|error| {
+                warn!(
+                    plugin = id.as_str(),
+                    error = error.kind(),
+                    "plugin not loaded"
+                );
+                error.to_string()
+            })?;
         let plugin = Arc::new(plugin);
         let version = &plugin.manifest().version;
         let ms = start.elapsed().as_millis();

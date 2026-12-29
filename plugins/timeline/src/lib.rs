@@ -21,7 +21,7 @@ const MARGIN_MS: u32 = 10_000;
 const MAX_LABEL_CHARS: usize = 24;
 const MAX_POSITIONS: usize = 100;
 
-/// Where the person has stopped in each script.
+/// Where the person has stopped in each script, by its id.
 #[derive(Default, Serialize, Deserialize)]
 struct Data {
     positions: BTreeMap<String, u32>,
@@ -35,7 +35,7 @@ impl Data {
     }
 
     fn position(&self, script: &Script) -> u32 {
-        self.positions.get(&script.name).copied().unwrap_or(0)
+        self.positions.get(&script.id).copied().unwrap_or(0)
     }
 }
 
@@ -140,16 +140,16 @@ fn set(row: &Row, start_ms: Option<u32>, end_ms: Option<u32>) -> Result<Vec<Requ
 }
 
 fn seek(script: &Script, value: &SlotValue, mut data: Data) -> Result<Vec<Request>, String> {
-    data.positions.remove(&script.name);
+    data.positions.remove(&script.id);
     if let SlotValue::Number(position) = value {
         if data.positions.len() >= MAX_POSITIONS {
             data.positions.clear();
         }
         // Rounds NaN and what is out of range to the nearest valid position.
         let position = position.round() as u32;
-        data.positions.insert(script.name.clone(), position);
+        data.positions.insert(script.id.clone(), position);
     } else if !matches!(value, SlotValue::Unset) {
-        return Err("再生位置が正しくありません".into());
+        return Err("現在位置が正しくありません".into());
     }
     let data = serde_json::to_string(&data).map_err(|error| error.to_string())?;
     Ok(vec![Request::WriteData(Some(data))])
@@ -160,7 +160,7 @@ fn show_position(script: &Script, position: u32) -> [UiNode; 3] {
     let ends = times.filter_map(|time| time.end_ms.or(time.start_ms));
     let last = ends.max().unwrap_or(0).max(position);
     let max = last.saturating_add(MARGIN_MS).max(MIN_LENGTH_MS);
-    let label = format!("再生位置 {}", clock::format(position));
+    let label = format!("現在位置 {}", clock::format(position));
     let slider = UiKind::Slider(Slider {
         slot: POSITION.into(),
         value: position.into(),

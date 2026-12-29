@@ -14,6 +14,7 @@ fn view() -> View {
     View {
         surface: Surface::BottomPanel,
         subject: Subject::Script(Script {
+            id: "script-1".into(),
             name: "main".into(),
             total: 9,
             rows: vec![
@@ -64,7 +65,7 @@ fn time(requests: Result<Vec<Request>, String>) -> (u64, Option<u32>, Option<u32
 
 #[test]
 fn lines_show_their_time_and_the_position() {
-    let nodes = Timeline::render(view(), context(Some(r#"{"positions":{"main":1500}}"#)));
+    let nodes = Timeline::render(view(), context(Some(r#"{"positions":{"script-1":1500}}"#)));
     let find = |id: &str| nodes.iter().find(|node| node.id == id).map(|n| &n.kind);
     assert!(matches!(find("start:2"), Some(UiKind::TextField(f)) if f.value == "0:01.000"));
     assert!(matches!(find("end:3"), Some(UiKind::TextField(f)) if f.value.is_empty()));
@@ -81,7 +82,7 @@ fn lines_show_their_time_and_the_position() {
 fn a_time_can_be_typed_cleared_and_taken_from_the_position() {
     assert_eq!(time(text("start:2", "0.5")), (2, Some(500), Some(2_000)));
     assert_eq!(time(text("end:2", " ")), (2, Some(1_000), None));
-    let data = Some(r#"{"positions":{"main":1500}}"#);
+    let data = Some(r#"{"positions":{"script-1":1500}}"#);
     assert_eq!(time(press("start-here:3", data)), (3, Some(1_500), None));
     assert_eq!(
         time(press("end-here:2", data)),
@@ -106,9 +107,9 @@ fn the_position_of_each_script_is_kept_apart() {
         other => panic!("{other:?}"),
     };
     let moved = data(change(POSITION, SlotValue::Number(1_234.4)).unwrap());
-    assert_eq!(moved, r#"{"positions":{"main":1234}}"#);
+    assert_eq!(moved, r#"{"positions":{"script-1":1234}}"#);
     for value in [f64::NAN, -1.0] {
         let moved = data(change(POSITION, SlotValue::Number(value)).unwrap());
-        assert_eq!(moved, r#"{"positions":{"main":0}}"#);
+        assert_eq!(moved, r#"{"positions":{"script-1":0}}"#);
     }
 }

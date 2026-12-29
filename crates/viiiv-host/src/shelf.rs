@@ -13,6 +13,8 @@ use viiiv_plugin_host::{
     Tier, Wasm, WasmHash, download, read_wasm, stage,
 };
 
+use crate::projects::ScriptKey;
+
 macro_rules! embedded {
     ($name:literal) => {
         Wasm::Embedded(include_bytes!(concat!(
@@ -439,7 +441,13 @@ impl Shelf {
     }
 
     /// While `state` is locked no decision can change, so a plugin never runs with a revoked one.
-    pub(crate) fn load(&self, state: &State, id: &PluginId, project: PathBuf) -> Result<Plugin> {
+    pub(crate) fn load(
+        &self,
+        state: &State,
+        id: &PluginId,
+        project: PathBuf,
+        script: &ScriptKey,
+    ) -> Result<Plugin> {
         let installed = state.installed(id)?;
         let manifest = installed.manifest();
         if !state.settings.is_enabled(manifest) {
@@ -451,7 +459,8 @@ impl Shelf {
             work: self.dir.join("work"),
         };
         let grant = state.settings.grant(manifest);
-        self.runtime.load(installed, grant, folders)
+        self.runtime
+            .load(installed, grant, folders, script.opaque_id())
     }
 
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {

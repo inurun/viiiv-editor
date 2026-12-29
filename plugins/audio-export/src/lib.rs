@@ -17,6 +17,7 @@ const SKIP: &str = "skip";
 const DEFAULT_GAP_SECONDS: f64 = 0.3;
 const MAX_GAP_SECONDS: f64 = 5.0;
 const MAX_SHOWN_CHARS: usize = 20;
+const TOO_LONG: &str = "4 GB を超えるので WAV にできません";
 
 /// How this script is exported.
 #[derive(Clone, Serialize, Deserialize)]
@@ -114,7 +115,7 @@ impl Guest for AudioExport {
         ]);
         let data = context.data.as_deref();
         let result: Option<Data> = data.and_then(|data| serde_json::from_str(data).ok());
-        if let Some(result) = result.filter(|result| result.script == script.name) {
+        if let Some(result) = result.filter(|result| result.script == script.id) {
             nodes.push(node("result", Some("root"), UiKind::Text(result.text)));
         }
         nodes
@@ -146,8 +147,8 @@ impl Guest for AudioExport {
 }
 
 fn start(script: Script, options: Options) -> Result<Vec<Request>, String> {
-    let script = script.name;
-    let file = format!("{script}.wav");
+    let file = format!("{}.wav", script.name);
+    let script = script.id;
     let options = serde_json::to_string(&ExportOptions { script, options });
     Ok(vec![Request::StartJob(Job {
         // The result names no file otherwise.
@@ -218,7 +219,7 @@ impl Progress {
         let wav = wav::parse(&file.head, file.size)
             .ok_or_else(|| format!("「{}」の声は、つなげられる WAV ではありません", shown()))?;
         let format = self.format.get_or_insert_with(|| wav.format.clone());
-        if *format != wav.format {
+        if !format.fits(&wav.format) {
             return Err(format!(
                 "「{}」の声は、ほかの行と音声の形式（サンプリング周波数など）が違うのでつなげられません",
                 shown()
@@ -226,9 +227,12 @@ impl Progress {
         }
         let start = match row.time.start_ms {
             Some(start) => format.bytes_until(start),
-            None if self.written == 0 => self.length,
-            None => self.length + format.bytes_until(options.gap_ms),
+            None if self.written == 0 => Some(self.length),
+            None => format
+                .bytes_until(options.gap_ms)
+                .and_then(|gap| self.length.checked_add(gap)),
         };
+        let start = start.ok_or(TOO_LONG)?;
         self.shifted += u64::from(start < self.length);
         let silence = start.saturating_sub(self.length);
         if silence > 0 {
@@ -239,7 +243,8 @@ impl Progress {
             offset: wav.offset,
             length: wav.length,
         }));
-        self.length += silence + wav.length;
+        let end = self.length.max(start).checked_add(wav.length);
+        self.length = end.ok_or(TOO_LONG)?;
         self.written += 1;
         Ok(())
     }
@@ -255,7 +260,7 @@ impl Progress {
         let format = self.format.as_ref();
         let format = format.ok_or("書き出せる声がありません。先に行の声を作ってください")?;
         let head = header(format, self.length);
-        head.ok_or_else(|| "4 GB を超えるので WAV にできません".into())
+        head.ok_or_else(|| TOO_LONG.into())
     }
 }
 

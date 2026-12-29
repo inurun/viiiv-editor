@@ -23,6 +23,15 @@ impl Client {
         )
     }
 
+    /// A client of the script with the same name in a new project, for the same plugin.
+    fn elsewhere(&self) -> Self {
+        let elsewhere = ScriptKey {
+            project: self.desk.create_project("another").unwrap(),
+            script: self.seat.key().script.clone(),
+        };
+        Self::at(&self.desk, &elsewhere).using(self.plugin.as_str())
+    }
+
     fn append(&self, text: &str) -> RowId {
         let after = self.lines().last().map(|(id, ..)| *id);
         let insert = |session: &mut Session| session.insert(&author(), after, Kind::Line, text);
@@ -120,8 +129,63 @@ fn a_template_carries_the_settings_of_a_script_to_another() {
     templates
         .press(view(Surface::PluginPage), "remove:対談")
         .unwrap();
+    templates.press(settings, "apply:対談").unwrap();
+    templates
+        .press(view(Surface::PluginPage), "confirm:対談")
+        .unwrap();
     assert!(templates.press(settings, "apply:対談").is_err());
     assert_eq!(speakers.panel(cast)["tree"], after, "it was a copy");
+}
+
+#[test]
+fn scripts_of_the_same_name_in_two_projects_share_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Client::start(dir.path()).using("viiiv.subtitle");
+    let second = first.elsewhere();
+    let target = view(Surface::ExportTarget);
+    let before = second.panel(target)["tree"].clone();
+    let paste = |text_of_cue: &str| {
+        let cue = format!("1\n00:00:01,000 --> 00:00:02,000\n{text_of_cue}\n");
+        first.set(target, "paste", text(&cue)).unwrap();
+    };
+
+    paste("秘密");
+    let draft = first.panel(target)["tree"].clone();
+    assert_ne!(draft, before);
+    assert_eq!(second.panel(target)["tree"], before);
+    assert!(second.press(target, "import").is_err());
+    assert!(second.lines().is_empty());
+    let _ = second.press(target, "discard");
+    assert_eq!(first.panel(target)["tree"], draft);
+
+    first.press(target, "import").unwrap();
+    first.press(target, "export").unwrap();
+    first.settle(target);
+    assert!(first.texts(target).contains("default.srt"));
+    assert_eq!(second.panel(target)["tree"], before);
+
+    let [first, second] = [&first, &second].map(|client| client.using("viiiv.timeline"));
+    let timeline = view(Surface::BottomPanel);
+    let position = SlotValue::Number(1_500.0);
+    first.set(timeline, "position", position).unwrap();
+    assert!(first.texts(timeline).contains("0:01.500"));
+    assert!(!second.texts(timeline).contains("0:01.500"));
+    let position = SlotValue::Number(2_500.0);
+    second.set(timeline, "position", position).unwrap();
+    assert!(first.texts(timeline).contains("0:01.500"));
+    assert!(second.texts(timeline).contains("0:02.500"));
+}
+
+#[test]
+fn a_file_full_of_open_marks_is_read_in_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::start(dir.path()).using("viiiv.subtitle");
+    let target = view(Surface::ExportTarget);
+    let marks = "<".repeat(60_000);
+    let cue = format!("1\n00:00:01,000 --> 00:00:02,000\n{marks}>\n");
+    client.set(target, "paste", text(&cue)).unwrap();
+    client.press(target, "import").unwrap();
+    assert_eq!(client.lines()[0].1.len(), marks.len() + 1);
 }
 
 #[test]
@@ -233,6 +297,9 @@ fn voices_become_one_file_at_their_times() {
         "{}",
         export.panel(target)
     );
+
+    let elsewhere = export.elsewhere();
+    assert!(!elsewhere.texts(target).contains("2 行"));
 
     let sound = |row| voicevox.sound(row).split_off(WAV_HEAD_BYTES);
     let (one, other) = (sound(first), sound(second));
