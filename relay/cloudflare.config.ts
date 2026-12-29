@@ -5,11 +5,11 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 // `cf deploy` names no mode by itself, and a Worker of these modes cannot replace a deployed Relay.
 const LOCAL_MODES = ["development", "test"];
 
-// The constants of the clients are in crates/viiiv-host/src/account.rs and crates/viiiv-remote/src/remote.rs.
+// The constants of the clients are in crates/viiiv-host/src/account and crates/viiiv-remote/src/remote.rs.
 const OFFICIAL = {
-  AUTH_JWKS_URL: "https://api.viiiv.inurun.work/.well-known/jwks.json",
-  AUTH_ISSUER: "https://api.viiiv.inurun.work",
-  AUTH_AUDIENCE: "viiiv-relay",
+  AUTH_JWKS_URL: "https://auth.viiiv.inurun.work/.well-known/jwks.json",
+  AUTH_ISSUER: "https://auth.viiiv.inurun.work",
+  AUTH_AUDIENCE: "https://relay.viiiv.inurun.work",
   RELAY_DOMAIN: "relay.viiiv.inurun.work",
 };
 

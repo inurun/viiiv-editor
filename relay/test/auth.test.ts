@@ -46,6 +46,8 @@ test("every flaw makes a token worthless", async () => {
     "with a start that is a text": issue(key, { nbf: `${now}` }),
     "of another issuer": issue(key, { iss: "https://other.example" }),
     "for another audience": issue(key, { aud: "other" }),
+    "for the API": issue(key, { aud: "https://api.viiiv.inurun.work", plan: "pro" }),
+    "for the audience of before": issue(key, { aud: "viiiv-relay" }),
     "without a user": issue(key, { sub: undefined }),
     "with an empty user": issue(key, { sub: "" }),
     "with a user that breaks a header": issue(key, { sub: "a\r\nb" }),

@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:cryp
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 
-export const AUDIENCE = "viiiv-relay";
+export const AUDIENCE = "https://relay.viiiv.inurun.work";
 export const ISSUER = "https://issuer.example";
 
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -19,10 +19,21 @@ export function createKey(kid: string = randomUUID()) {
 
 export type Key = { kid: string; privateKey: KeyObject };
 
+// A token for the Relay like the sign-in server of viiiv makes them.
 export function issue(key: Key, claims: Record<string, unknown> = {}, header = {}) {
   const now = seconds();
-  const common = { iss: ISSUER, aud: AUDIENCE, sub: "user", plan: "free" };
-  const head = encode({ alg: "EdDSA", typ: "JWT", kid: key.kid, ...header });
+  const client = "viiiv-desktop";
+  const common = {
+    iss: ISSUER,
+    aud: AUDIENCE,
+    sub: "user",
+    client_id: client,
+    azp: client,
+    scope: "offline_access",
+    sid: "session",
+    jti: randomUUID(),
+  };
+  const head = encode({ alg: "EdDSA", typ: "at+jwt", kid: key.kid, ...header });
   const body = encode({ ...common, iat: now, exp: now + 900, ...claims });
   const seal = sign(null, Buffer.from(`${head}.${body}`), key.privateKey);
   return `${head}.${body}.${seal.toString("base64url")}`;
