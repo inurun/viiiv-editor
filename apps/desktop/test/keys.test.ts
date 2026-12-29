@@ -50,10 +50,22 @@ test("keys are shown as the system writes them", () => {
 });
 
 test("a text field keeps the keys that type or move in it", () => {
-  for (const keys of ["Backspace", "Escape", "S", "Shift+S", "Alt+S", "Alt+Space"]) {
+  const typing = ["Backspace", "Escape", "S", "Shift+S", "Alt+S", "Alt+Space"];
+  const editing = [
+    "Mod+ArrowLeft",
+    "Mod+Shift+ArrowUp",
+    "Ctrl+ArrowRight",
+    "Mod+Backspace",
+    "Ctrl+Delete",
+    "Mod+Home",
+    "Mod+Shift+End",
+    "Alt+Backspace",
+    "Alt+ArrowLeft",
+  ];
+  for (const keys of [...typing, ...editing]) {
     expect(belongToText(keys), keys).toBe(true);
   }
-  for (const keys of ["Mod+S", "Ctrl+S", "F5", "Alt+ArrowUp"]) {
+  for (const keys of ["Mod+S", "Ctrl+S", "F5", "Alt+ArrowUp", "Mod+Enter"]) {
     expect(belongToText(keys), keys).toBe(false);
   }
 });

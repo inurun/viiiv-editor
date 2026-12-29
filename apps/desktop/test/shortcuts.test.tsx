@@ -6,6 +6,20 @@ import { beforeAll, expect, test, vi } from "vitest";
 import { App } from "../src/App";
 import { invoke } from "../src/devHost";
 
+const asked = vi.hoisted((): { command: string; args?: Record<string, unknown> }[] => []);
+const refused = vi.hoisted(() => new Set<string>());
+vi.mock("../src/devHost", async (load) => {
+  const host = await load<typeof import("../src/devHost")>();
+  return {
+    ...host,
+    invoke(command: string, args?: Record<string, unknown>) {
+      asked.push({ command, args });
+      if (refused.has(command)) return Promise.reject("refused");
+      return host.invoke(command, args);
+    },
+  };
+});
+
 const container = document.body.appendChild(document.createElement("div"));
 const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
 const wait = () => act(() => new Promise((resolve) => setTimeout(resolve, 40)));
@@ -71,6 +85,19 @@ test("rows are added, moved and taken back from the keyboard", async () => {
   expect(entries.findIndex((it) => it.matches(".draft"))).toBe(1);
 });
 
+test("lines stay where they are while a person writes elsewhere", async () => {
+  const before = lines();
+  const move = { ctrlKey: false, altKey: true };
+  await press("Pick row 2");
+  await press("Find and replace");
+  const search = found("Find")! as HTMLInputElement;
+  for (const key of ["ArrowDown", "ArrowUp"]) expect(await keys(key, move, search)).toBe(false);
+  expect(await keys("d", {}, search)).toBe(false);
+  expect(lines()).toEqual(before);
+  await press("Close find");
+  await press("Clear selection");
+});
+
 test("nothing runs while text is composed, a dialog or a menu is open", async () => {
   const before = lines();
   await act(async () => row(2).focus());
@@ -94,12 +121,40 @@ test("nothing runs while text is composed, a dialog or a menu is open", async ()
   await keys("b");
 });
 
+test("a shortcut of a plugin works on the text that is still being typed", async () => {
+  const [, before] = lines();
+  await act(async () => row(2).focus());
+  await type(row(2), "typed just now");
+  asked.length = 0;
+  // Exporting needs no row, and the text is not sent by leaving the field.
+  await keys("s", { shiftKey: true }, row(2));
+  const done = asked.filter(({ command }) => ["set_text", "plugin_action"].includes(command));
+  expect(done).toMatchObject([
+    { command: "set_text", args: { id: 2, text: "typed just now" } },
+    { command: "plugin_action", args: { action: "export" } },
+  ]);
+
+  // Nothing is exported without what the person sees.
+  refused.add("set_text");
+  await type(row(2), "typed too late");
+  asked.length = 0;
+  await keys("s", { shiftKey: true }, row(2));
+  refused.clear();
+  expect(asked.map(({ command }) => command)).not.toContain("plugin_action");
+  expect(notices()).toContain("could not be saved");
+  await type(row(2), before!);
+  await act(async () => row(2).blur());
+  await wait();
+  expect(lines()[1]).toBe(before);
+});
+
 test("a shortcut of a plugin runs only while the plugin may", async () => {
   // The development Host cannot write the file, and says so.
   expect(await keys("s", { shiftKey: true })).toBe(true);
   expect(notices()).toContain("Export subtitles");
   expect(notices()).toContain("writes no files");
-  expect(await keys("s", { shiftKey: true, repeat: true })).toBe(false);
+  // Held keys mean nothing else to the browser.
+  expect(await keys("s", { shiftKey: true, repeat: true })).toBe(true);
 
   // It still waits for access.
   expect(await keys("a", { shiftKey: true })).toBe(false);

@@ -162,6 +162,7 @@ export function ScriptScreen(props: Props) {
   // What a person has picked, or else the row where they are.
   function chosen(event: KeyboardEvent): readonly number[] {
     const own = ownRow(event);
+    if (own === null && isTextField(event.target)) return [];
     return picks.all().length > 0 ? picks.all() : own === null ? [] : [own];
   }
   function onRows(event: KeyboardEvent, run: (ids: readonly number[]) => unknown) {
@@ -185,8 +186,8 @@ export function ScriptScreen(props: Props) {
     "editor.duplicateLines": (event) => onRows(event, (ids) => actions.duplicate(ids)),
     "editor.moveLinesUp": (event) => onRows(event, (ids) => actions.shift(ids, -1)),
     "editor.moveLinesDown": (event) => onRows(event, (ids) => actions.shift(ids, 1)),
-    "editor.mergeLines"() {
-      const picked = picks.all();
+    "editor.mergeLines"(event) {
+      const picked = chosen(event);
       const canMerge = picked.length > 1 && picked.every((id) => rows.get(id)?.kind !== "section");
       if (!isOnline || !canMerge) return false;
       void actions.merge(picked);

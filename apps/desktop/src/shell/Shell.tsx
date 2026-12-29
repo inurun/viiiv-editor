@@ -1,4 +1,4 @@
-import { textSlot, useValue, type ScriptKey } from "@viiiv/client";
+import { useValue, type ScriptKey, type SurfaceView } from "@viiiv/client";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 
 import { commandsOf, resolve, type Command } from "../commands/commands";
@@ -77,24 +77,32 @@ export function Shell({ model }: { model: Model }) {
   );
   useShortcuts(resolved);
 
+  // The focus stays in the field, so nothing else sends what is being typed there.
+  async function act(title: string, view: SurfaceView, plugin: string, action: string) {
+    if (!workspace) return;
+    if (!(await workspace.slots.commitAll())) {
+      tell(title, "Not started, because what you typed could not be saved.");
+      return;
+    }
+    workspace.act(view, plugin, action);
+    if (view.surface === "export-target" && screen !== "export") {
+      tell(title, "Started. Export shows how it goes.");
+    }
+  }
+
   // The Host does it as for a press of a button, so it checks the same.
   function runPlugin({ title, when, target }: Command) {
     if (!workspace || !isOnline || !target || isPlace(screen) || screen === "projects")
       return false;
     const { plugin, surface, action } = target;
     if (when === "script") {
-      workspace.act({ surface, row: null }, plugin, action);
-      if (surface === "export-target" && screen !== "export") {
-        tell(title, "Started. Export shows how it goes.");
-      }
+      void act(title, { surface, row: null }, plugin, action);
       return;
     }
     const row = workspace.selection.get();
     if (screen !== "script" || row === null) return false;
     if (when === "line" && workspace.rows.get(row)?.kind !== "line") return false;
-    // The text that is being typed goes ahead.
-    void workspace.slots.commit(textSlot(row));
-    workspace.act({ surface, row }, plugin, action);
+    void act(title, { surface, row }, plugin, action);
   }
 
   const inScript = workspace !== null && !isPlace(screen);

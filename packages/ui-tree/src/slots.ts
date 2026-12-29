@@ -34,6 +34,7 @@ export function createSlots(send: (key: string, value: SlotValue) => Promise<voi
   const listeners = createListeners<string>();
   const inFlight = new Set<string>();
   const queued = new Set<string>();
+  const running = new Set<Promise<void>>();
 
   function set(key: string, slot: Slot | undefined) {
     if (slot) slots.set(key, slot);
@@ -41,7 +42,7 @@ export function createSlots(send: (key: string, value: SlotValue) => Promise<voi
     listeners.notify(key);
   }
 
-  async function commit(key: string): Promise<void> {
+  async function run(key: string): Promise<void> {
     const slot = slots.get(key);
     if (slot?.state !== "editing") return;
     if (inFlight.has(key)) {
@@ -57,7 +58,7 @@ export function createSlots(send: (key: string, value: SlotValue) => Promise<voi
       const isSuperseded = slots.get(key)?.value !== sent;
       const isQueued = queued.delete(key);
       if (!isSuperseded) set(key, { state: "rejected", value: sent, reason: String(error) });
-      else if (isQueued) await commit(key);
+      else if (isQueued) await run(key);
       return;
     }
     inFlight.delete(key);
@@ -65,8 +66,14 @@ export function createSlots(send: (key: string, value: SlotValue) => Promise<voi
       queued.delete(key);
       set(key, undefined);
     } else if (queued.delete(key)) {
-      await commit(key);
+      await run(key);
     }
+  }
+
+  function commit(key: string) {
+    const commitment = run(key);
+    running.add(commitment);
+    return commitment.finally(() => running.delete(commitment));
   }
 
   return {
@@ -75,6 +82,14 @@ export function createSlots(send: (key: string, value: SlotValue) => Promise<voi
       set(key, { state: "editing", value });
     },
     commit,
+    // Sends all that is being typed and waits for it, also for what was sent before.
+    // Tells whether the Host took it.
+    async commitAll() {
+      const keys = [...slots].flatMap(([key, { state }]) => (state === "editing" ? [key] : []));
+      for (const key of keys) void commit(key);
+      await Promise.all(running);
+      return keys.every((key) => slots.get(key)?.state !== "rejected");
+    },
     discard(key: string) {
       if (slots.get(key)?.state === "rejected") set(key, undefined);
     },

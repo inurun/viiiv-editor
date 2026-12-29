@@ -44,6 +44,7 @@ interface api {
     description: option<string>,
     /// Only a suggestion, such as `Mod+Shift+S`. The keys of a person, of the app and of a more trusted plugin come first.
     /// The modifiers are `Mod` (Command on macOS, Ctrl elsewhere), `Alt` and `Shift`, in this order. It has `Mod` or is one of `F1` to `F12`.
+    /// In a text field, arrows, `Backspace`, `Delete`, `Home` and `End` always stay with the field.
     keys: option<string>,
     when: when,
     /// One of `surfaces`. It must be able to show what `when` promises.

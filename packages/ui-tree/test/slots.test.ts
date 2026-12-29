@@ -122,3 +122,34 @@ test("a press on an option turns it on or off", () => {
   assert.deepEqual(toggled(many, ["b", "c"], "c"), ["b"]);
   assert.equal(toggled(one, ["a"], "a"), null);
 });
+
+test("all that is being typed is sent, and waited for with what was sent before", async () => {
+  const { slots, sent } = harness();
+  slots.input("a", 1);
+  void slots.commit("a");
+  slots.input("a", 2);
+  slots.input("b", "x");
+  let isDone: boolean | null = null;
+  const all = slots.commitAll().then((done) => (isDone = done));
+  assert.deepEqual(
+    sent.map(({ value }) => value),
+    [1, "x"],
+  );
+  sent[0]!.accept();
+  sent[1]!.accept();
+  await new Promise(setImmediate);
+  assert.equal(isDone, null);
+  assert.equal(sent[2]?.value, 2);
+  sent[2]!.accept();
+  await all;
+  assert.equal(isDone, true);
+});
+
+test("a value that is refused is told, but not again for the next ones", async () => {
+  const { slots, sent } = harness();
+  slots.input("a", 1);
+  const refused = slots.commitAll();
+  sent[0]!.reject("conflict");
+  assert.equal(await refused, false);
+  assert.equal(await slots.commitAll(), true);
+});

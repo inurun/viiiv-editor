@@ -23,6 +23,11 @@ export function createEdits(
       await slots.commit(key);
       if (!slots.get(key)) bases.delete(key);
     },
+    async commitAll() {
+      const isDone = await slots.commitAll();
+      for (const key of bases.keys()) if (!slots.get(key)) bases.delete(key);
+      return isDone;
+    },
   };
 }
 

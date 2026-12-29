@@ -88,9 +88,15 @@ export function showKeys(keys: string, isMac = IS_MAC) {
   return `${symbols.map(([, symbol]) => symbol).join("")}${shown}`;
 }
 
+// With any modifier they move in a text or change it.
+const EDITING = /^(Arrow(Down|Left|Right|Up)|Backspace|Delete|End|Home)$/;
+
 // Whether a text field needs these keys itself.
 export function belongToText(keys: string) {
   const { name, modifiers } = split(keys);
+  // A field of one line has Home and End for what these do.
+  const movesLines = /^Alt\+(Shift\+)?Arrow(Down|Up)$/.test(keys);
+  if (EDITING.test(name)) return !movesLines;
   if (modifiers.includes("Mod") || modifiers.includes("Ctrl") || FUNCTION_KEY.test(name)) {
     return false;
   }
