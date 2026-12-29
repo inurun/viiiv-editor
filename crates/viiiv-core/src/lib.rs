@@ -18,7 +18,7 @@ pub use journal::Outcome;
 pub use message::{Body, ClientMessage, HostMessage, Request};
 pub use model::{
     ClientId, Edit, Ext, ExtValue, Field, FieldEdit, Key, Kind, Namespace, NewRow, Op, Row, RowId,
-    Ver,
+    Time, Ver,
 };
 pub use replica::{Replica, Slot};
 pub use request::Handled;

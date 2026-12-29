@@ -25,6 +25,8 @@
 | ----------------------- | --------------------------------------------------- |
 | **Ext**（Extension Data） | Line・Script・Project にぶら下がる名前空間付きデータ                 |
 | **Shared Schema**       | 複数の Plugin で共有するデータの型定義（話者・読み・音声・尺など）               |
+| **時刻** | Line の始まりと終わり。Script の先頭からのミリ秒 |
+| **Script の設定** | Script に付く Ext。話者構成や Plugin の既定値 |
 | **Persisted**           | Project に保存する正本データ                                  |
 | **Artifact**            | 入力から Plugin が生成する、再計算可能な成果物・キャッシュ（合成音声、チェック結果、提案など） |
 | **Input Hash**          | Artifact の新旧判定に使う入力のハッシュ                            |

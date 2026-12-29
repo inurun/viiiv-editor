@@ -6,7 +6,8 @@ use std::io::Write;
 
 use common::*;
 use viiiv_core::{
-    ClientId, Durability, Edit, Error, Ext, ExtValue, FieldEdit, Namespace, RowId, Script,
+    ClientId, Durability, Edit, Error, Ext, ExtValue, FieldEdit, Kind, Namespace, RowId, Script,
+    Time,
 };
 
 const FIRST: RowId = RowId(1);
@@ -132,7 +133,7 @@ impl Fixture {
 
 #[derive(Debug, PartialEq)]
 struct Content {
-    rows: Vec<(RowId, String)>,
+    rows: Vec<(RowId, String, Time)>,
     ext: BTreeMap<(Namespace, RowId), Ext>,
 }
 
@@ -140,7 +141,7 @@ fn content(script: &Script) -> Content {
     let rows = script
         .rows()
         .iter()
-        .map(|row| (row.id, row.text.to_string()))
+        .map(|row| (row.id, row.text.to_string(), row.time))
         .collect();
     let cells = |ns: &Namespace| {
         let ns = ns.clone();
@@ -604,18 +605,110 @@ fn journal_grows_with_the_edit_and_not_with_the_script() {
     assert_eq!(growth(10), growth(3000));
 }
 
+#[test]
+fn scripts_written_before_lines_had_time_can_be_opened() {
+    let mut f = Fixture::new();
+    assert!(!f.read("script.jsonl").contains("time"));
+    f.edit("me", Edit::Field(set_time(FIRST, time(1000))));
+    f.script().flush().unwrap();
+    assert!(
+        f.read("script.jsonl")
+            .contains(r#""time":{"startMs":1000,"endMs":1500}"#)
+    );
+}
+
+#[test]
+fn undo_and_redo_restore_time() {
+    let mut f = Fixture::new();
+    let row_time = |f: &mut Fixture| f.script().rows().get(FIRST).unwrap().time;
+    f.edit("me", Edit::Field(set_time(FIRST, time(1000))));
+    f.edit("me", Edit::Field(set_time(FIRST, Time::default())));
+    f.undo();
+    assert_eq!(row_time(&mut f), time(1000));
+    f.undo();
+    assert_eq!(row_time(&mut f), Time::default());
+    f.redo();
+    f.crash();
+    assert_eq!(row_time(&mut f), time(1000));
+}
+
+#[test]
+fn line_cannot_end_before_it_starts() {
+    assert!(Time::new(Some(2), Some(1)).is_err());
+    assert!(serde_json::from_str::<Time>(r#"{"startMs":2,"endMs":1}"#).is_err());
+    assert!(Time::new(Some(2), Some(2)).is_ok());
+}
+
+#[test]
+fn section_has_no_time() {
+    let mut f = Fixture::new();
+    let mut section = new_row("scene", Vec::new());
+    section.kind = Kind::Section;
+    let insert = |row| Edit::Insert {
+        after: None,
+        rows: vec![row],
+    };
+    f.edit("me", insert(section.clone()));
+    let id = f.script().rows().iter().next().unwrap().id;
+    section.time = time(1);
+    for edit in [insert(section), Edit::Field(set_time(id, time(1)))] {
+        let error = f.script().edit(&client("me"), vec![edit]).unwrap_err();
+        assert!(matches!(error, Error::NotALine(_)));
+        f.check();
+    }
+}
+
+#[test]
+fn settings_of_the_script_survive_crash_compaction_and_undo() {
+    let mut f = Fixture::new();
+    let set = |f: &mut Fixture, value| f.ext("me", RowId::SCRIPT, "a", heavy(value));
+    for value in [5, 6] {
+        set(&mut f, value);
+        f.script().flush().unwrap();
+    }
+    f.crash();
+    f.compact("a");
+    f.crash();
+    let value = |f: &mut Fixture| f.script().ext(RowId::SCRIPT, &ns("a")).unwrap();
+    assert_eq!(value(&mut f).unwrap().value, heavy(6));
+    set(&mut f, 7);
+    f.undo();
+    assert_eq!(value(&mut f).unwrap().value, heavy(6));
+}
+
+#[test]
+fn script_itself_is_not_a_row() {
+    let mut f = Fixture::new();
+    for edit in [
+        Edit::Field(set_text(RowId::SCRIPT, "x")),
+        Edit::Field(set_time(RowId::SCRIPT, time(1))),
+        Edit::Duplicate { id: RowId::SCRIPT },
+        Edit::Delete { id: RowId::SCRIPT },
+        insert(Some(RowId::SCRIPT), "x"),
+    ] {
+        let error = f.script().edit(&client("me"), vec![edit]).unwrap_err();
+        assert!(matches!(error, Error::MissingRow(RowId::SCRIPT)));
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Expected {
     Row {
         id: RowId,
         after: Option<RowId>,
         text: String,
+        time: Time,
         is_insert: bool,
     },
     Text {
         id: RowId,
         before: String,
         after: String,
+    },
+    Time {
+        id: RowId,
+        before: Time,
+        after: Time,
     },
     Ext {
         key: (Namespace, RowId),
@@ -631,14 +724,21 @@ impl Expected {
                 id,
                 after,
                 text,
+                time,
                 is_insert,
             } => Self::Row {
                 id,
                 after,
                 text,
+                time,
                 is_insert: !is_insert,
             },
             Self::Text { id, before, after } => Self::Text {
+                id,
+                before: after,
+                after: before,
+            },
+            Self::Time { id, before, after } => Self::Time {
                 id,
                 before: after,
                 after: before,
@@ -653,7 +753,7 @@ impl Expected {
 
     fn row_id(&self) -> RowId {
         match self {
-            Self::Row { id, .. } | Self::Text { id, .. } => *id,
+            Self::Row { id, .. } | Self::Text { id, .. } | Self::Time { id, .. } => *id,
             Self::Ext { key, .. } => key.1,
         }
     }
@@ -662,9 +762,10 @@ impl Expected {
         let is_same_field = match (self, other) {
             (Self::Row { .. }, _)
             | (_, Self::Row { .. })
-            | (Self::Text { .. }, Self::Text { .. }) => true,
+            | (Self::Text { .. }, Self::Text { .. })
+            | (Self::Time { .. }, Self::Time { .. }) => true,
             (Self::Ext { key, .. }, Self::Ext { key: other, .. }) => key == other,
-            (Self::Text { .. }, Self::Ext { .. }) | (Self::Ext { .. }, Self::Text { .. }) => false,
+            _ => false,
         };
         self.row_id() == other.row_id() && is_same_field
     }
@@ -678,7 +779,7 @@ struct ExpectedEntry {
 
 #[derive(Default)]
 struct Model {
-    rows: Vec<(RowId, String)>,
+    rows: Vec<(RowId, String, Time)>,
     ext: BTreeMap<(Namespace, RowId), Ext>,
     stacks: HashMap<ClientId, [Vec<ExpectedEntry>; 2]>,
     commits: Vec<(ClientId, ExpectedEntry)>,
@@ -686,7 +787,7 @@ struct Model {
 
 impl Model {
     fn content(&self) -> Content {
-        let exists = |id: RowId| self.rows.iter().any(|row| row.0 == id);
+        let exists = |id: RowId| id == RowId::SCRIPT || self.rows.iter().any(|row| row.0 == id);
         let ext = self
             .ext
             .iter()
@@ -704,17 +805,25 @@ impl Model {
                 id,
                 after,
                 text,
+                time,
                 is_insert: true,
             } => {
                 let index = after.and_then(|after| self.rows.iter().position(|row| row.0 == after));
-                self.rows
-                    .insert(index.map_or(0, |index| index + 1), (*id, text.clone()));
+                self.rows.insert(
+                    index.map_or(0, |index| index + 1),
+                    (*id, text.clone(), *time),
+                );
             }
             Expected::Row { id, .. } => self.rows.retain(|row| row.0 != *id),
             Expected::Text { id, before, after } => {
                 let row = self.rows.iter_mut().find(|row| row.0 == *id).unwrap();
                 assert_eq!(&row.1, before, "replaced a text nobody has seen");
                 row.1.clone_from(after);
+            }
+            Expected::Time { id, before, after } => {
+                let row = self.rows.iter_mut().find(|row| row.0 == *id).unwrap();
+                assert_eq!(&row.2, before, "replaced a time nobody has seen");
+                row.2 = *after;
             }
             Expected::Ext { key, before, after } => {
                 let old = match after {
@@ -852,17 +961,18 @@ impl Explorer {
         self.next_value += 1;
         let text = value.to_string();
         let script = self.script.as_mut().unwrap();
-        let Some((id, old_text)) = row.filter(|_| !self.random.chance(5)) else {
+        let Some((id, old_text, old_time)) = row.filter(|_| !self.random.chance(5)) else {
             let commit = script.edit(author, vec![insert(after, &text)]).unwrap();
             let change = Expected::Row {
                 id: next_id(&commit),
                 after,
                 text,
+                time: Time::default(),
                 is_insert: true,
             };
             return self.model.commit(author, vec![change], commit.ver);
         };
-        match self.random.below(6) {
+        match self.random.below(7) {
             0 => {
                 let commit = script.edit(author, vec![Edit::Duplicate { id }]).unwrap();
                 let copy = next_id(&commit);
@@ -870,6 +980,7 @@ impl Explorer {
                     id: copy,
                     after: Some(id),
                     text: old_text,
+                    time: old_time,
                     is_insert: true,
                 }];
                 changes.extend(self.model.ext.iter().filter(|(key, _)| key.1 == id).map(
@@ -889,6 +1000,7 @@ impl Explorer {
                     id,
                     after,
                     text: old_text,
+                    time: old_time,
                     is_insert: false,
                 };
                 self.model.commit(author, vec![change], commit.ver);
@@ -907,7 +1019,24 @@ impl Explorer {
                     commit.ver,
                 );
             }
+            3 => {
+                let time = time(u32::try_from(value).unwrap());
+                let commit = script
+                    .edit(author, vec![Edit::Field(set_time(id, time))])
+                    .unwrap();
+                let change = Expected::Time {
+                    id,
+                    before: old_time,
+                    after: time,
+                };
+                self.model.commit(author, vec![change], commit.ver);
+            }
             _ => {
+                let id = if self.random.chance(4) {
+                    RowId::SCRIPT
+                } else {
+                    id
+                };
                 let name = self.random.pick(&["a", "b"]).unwrap();
                 let key = (ns(name), id);
                 let before = self.model.ext.get(&key).cloned();

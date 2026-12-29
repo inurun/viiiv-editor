@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use viiiv_core::{ClientId, Durability, Edit, Kind, NewRow, RowId, Script, Ver};
+use viiiv_core::{ClientId, Durability, Edit, Kind, NewRow, RowId, Script, Time, Ver};
 use viiiv_host::{Account, Desk, Place, Role, ScriptKey, Servers, default_script};
 use viiiv_plugin_host::{Origin, PluginId};
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote};
@@ -102,6 +102,7 @@ fn fill(dir: &Path, rows: usize) -> Result<()> {
     let rows = (1..=rows).map(|at| NewRow {
         kind: Kind::Line,
         text: format!("これは{at}行目の台詞です。").into(),
+        time: Time::default(),
         ext: Vec::new(),
     });
     let rows = rows.collect();

@@ -39,9 +39,12 @@ impl Script {
             Body::Edit(edits) => {
                 let edited = match self.edit_unless_changed(client, edits, base, Some(ticket())) {
                     Ok(commit) => commit,
-                    Err(Error::MissingRow(_) | Error::NothingToCommit | Error::Corrupt { .. }) => {
-                        None
-                    }
+                    Err(
+                        Error::MissingRow(_)
+                        | Error::NotALine(_)
+                        | Error::NothingToCommit
+                        | Error::Corrupt { .. },
+                    ) => None,
                     Err(error) => return Err(error),
                 };
                 if edited.is_none() {
@@ -103,6 +106,6 @@ impl Script {
     pub(crate) fn are_unchanged(&self, inputs: &[Key], since: Ver) -> bool {
         inputs
             .iter()
-            .all(|key| self.rows().contains(key.0) && self.field_ver(key) <= since)
+            .all(|key| self.has(key) && self.field_ver(key) <= since)
     }
 }

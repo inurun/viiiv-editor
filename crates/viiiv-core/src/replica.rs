@@ -94,7 +94,7 @@ impl Replica {
 
     pub fn is_fresh(&self, key: &Key) -> bool {
         match &key.1 {
-            Field::Row | Field::Text => true,
+            Field::Row | Field::Text | Field::Time => true,
             Field::Ext(ns) => {
                 self.received.contains(ns) || self.changed_since_snapshot.contains_key(key)
             }
@@ -111,7 +111,7 @@ impl Replica {
 
     pub fn type_in(&mut self, edit: FieldEdit) -> bool {
         let key = edit.key();
-        if self.link == Link::Offline || !self.rows.contains(key.0) || !self.is_fresh(&key) {
+        if self.link == Link::Offline || !self.has(&key) || !self.is_fresh(&key) {
             return false;
         }
         let base = match self.slots.get(&key) {
@@ -161,20 +161,21 @@ impl Replica {
     }
 
     pub fn request(&mut self, body: Body) -> Option<ClientMessage> {
-        let is_settled_row =
-            |id: RowId| self.rows.contains(id) && self.slots.keys().all(|key| key.0 != id);
+        let is_settled = |id: RowId| self.slots.keys().all(|key| key.0 != id);
+        let is_settled_row = |id: RowId| self.rows.contains(id) && is_settled(id);
+        let is_settled_key = |key: &Key| self.has(key) && is_settled(key.0);
         let is_ready = match &body {
             Body::Edit(edits) => edits.iter().all(|edit| match edit {
                 Edit::Insert { .. } => true,
                 Edit::Duplicate { id } | Edit::Delete { id } => is_settled_row(*id),
                 Edit::Field(edit) => {
                     let key = edit.key();
-                    is_settled_row(key.0) && self.is_fresh(&key) && !self.is_in_flight(&key)
+                    is_settled_key(&key) && self.is_fresh(&key) && !self.is_in_flight(&key)
                 }
             }),
             Body::Effect { inputs } => inputs
                 .iter()
-                .all(|key| is_settled_row(key.0) && self.is_fresh(key)),
+                .all(|key| is_settled_key(key) && self.is_fresh(key)),
             Body::Undo | Body::Redo => true,
         };
         (self.is_live() && is_ready).then(|| self.enqueue(body, self.ver, None))
@@ -239,6 +240,13 @@ impl Replica {
         }
     }
 
+    fn has(&self, key: &Key) -> bool {
+        match key.1 {
+            Field::Ext(_) => self.rows.can_hold_ext(key.0),
+            Field::Row | Field::Text | Field::Time => self.rows.contains(key.0),
+        }
+    }
+
     fn is_in_flight(&self, key: &Key) -> bool {
         self.pending().any(|request| match &request.body {
             Body::Edit(edits) => edits
@@ -258,7 +266,7 @@ impl Replica {
         merged.extend(
             cells
                 .into_iter()
-                .filter(|(id, _)| self.rows.contains(*id) && !is_newer(id)),
+                .filter(|(id, _)| self.rows.can_hold_ext(*id) && !is_newer(id)),
         );
         self.ext.insert(ns.clone(), merged);
         self.received.insert(ns);
@@ -292,7 +300,7 @@ impl Replica {
                         .for_each(|cells| drop(cells.remove(&id)));
                     self.rows.apply(op);
                 }
-                Op::Insert { .. } | Op::SetText { .. } => self.rows.apply(op),
+                Op::Insert { .. } | Op::SetText { .. } | Op::SetTime { .. } => self.rows.apply(op),
             }
         }
     }

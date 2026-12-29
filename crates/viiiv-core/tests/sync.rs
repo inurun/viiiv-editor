@@ -8,13 +8,14 @@ use common::*;
 use viiiv_core::{
     AutoWrite, Body, ClientId, ClientMessage, Connection, Durability, Edit, Ext, Field, FieldEdit,
     Host, HostMessage, Key, Namespace, Op, Outcome, Replica, Request, RowId, Rows, Script, Slot,
-    Ver,
+    Time, Ver,
 };
 
 const PC: usize = 0;
 const MOBILE: usize = 1;
 const FIRST: RowId = RowId(1);
 const TEXT: Key = (FIRST, Field::Text);
+const TIME: Key = (FIRST, Field::Time);
 
 fn expression() -> Key {
     (FIRST, Field::Ext(ns("expression")))
@@ -36,6 +37,7 @@ struct Peer {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Content {
     rows: Vec<(RowId, String)>,
+    times: Vec<(RowId, Time)>,
     ext: BTreeMap<Key, Ext>,
 }
 
@@ -50,12 +52,18 @@ impl Content {
         };
         Self {
             rows: texts(script.rows()),
+            times: times(script.rows()),
             ext: names.into_iter().flat_map(cells).collect(),
         }
     }
 
     fn has_row(&self, id: RowId) -> bool {
         self.rows.iter().any(|row| row.0 == id)
+    }
+
+    fn has(&self, key: &Key) -> bool {
+        let is_setting = key.0 == RowId::SCRIPT && matches!(key.1, Field::Ext(_));
+        is_setting || self.has_row(key.0)
     }
 
     fn value(&self, key: &Key) -> Option<String> {
@@ -66,6 +74,11 @@ impl Content {
                 .iter()
                 .find(|row| row.0 == key.0)
                 .map(|row| row.1.clone()),
+            Field::Time => self
+                .times
+                .iter()
+                .find(|row| row.0 == key.0)
+                .map(|row| format!("{:?}", row.1)),
             Field::Ext(_) => self.ext.get(key).map(|ext| ext.value.as_json().to_owned()),
         }
     }
@@ -75,6 +88,10 @@ fn texts(rows: &Rows) -> Vec<(RowId, String)> {
     rows.iter()
         .map(|row| (row.id, row.text.to_string()))
         .collect()
+}
+
+fn times(rows: &Rows) -> Vec<(RowId, Time)> {
+    rows.iter().map(|row| (row.id, row.time)).collect()
 }
 
 struct Change {
@@ -280,7 +297,7 @@ impl World {
         let is_conflict = match body {
             Body::Edit(edits) => match &edits[..] {
                 [Edit::Field(edit)] => {
-                    !self.now().has_row(edit.key().0)
+                    !self.now().has(&edit.key())
                         || self.is_changed_by_others(id, *base, |key| *key == edit.key())
                 }
                 _ => true,
@@ -290,7 +307,7 @@ impl World {
                     .changes
                     .iter()
                     .any(|change| change.ver > *base && change.key == *input);
-                !self.now().has_row(input.0) || is_changed
+                !self.now().has(input) || is_changed
             }),
             Body::Undo | Body::Redo => true,
         };
@@ -585,13 +602,15 @@ impl World {
 
     fn check_replica(&self, replica: &Replica, content: &Content) {
         assert_eq!(texts(replica.rows()), content.rows);
-        for (id, _) in &content.rows {
-            let key = (*id, Field::Ext(ns("expression")));
+        assert_eq!(times(replica.rows()), content.times);
+        let rows = content.rows.iter().map(|row| row.0);
+        for id in rows.chain([RowId::SCRIPT]) {
+            let key = (id, Field::Ext(ns("expression")));
             if replica.is_fresh(&key) {
                 let Field::Ext(ns) = &key.1 else {
                     unreachable!()
                 };
-                assert_eq!(replica.ext(*id, ns), content.ext.get(&key));
+                assert_eq!(replica.ext(id, ns), content.ext.get(&key));
             }
         }
     }
@@ -599,6 +618,7 @@ impl World {
     fn was_committed(&self, edit: &FieldEdit) -> bool {
         let value = match edit {
             FieldEdit::SetText { text, .. } => Some(text.to_string()),
+            FieldEdit::SetTime { time, .. } => Some(format!("{time:?}")),
             FieldEdit::SetExt { value, .. } => Some(value.as_json().to_owned()),
             FieldEdit::UnsetExt { .. } => None,
         };
@@ -612,6 +632,10 @@ fn shown(replica: &Replica, key: &Key) -> Option<String> {
     match &key.1 {
         Field::Row => replica.rows().contains(key.0).then(String::new),
         Field::Text => replica.rows().get(key.0).map(|row| row.text.to_string()),
+        Field::Time => replica
+            .rows()
+            .get(key.0)
+            .map(|row| format!("{:?}", row.time)),
         Field::Ext(ns) => replica
             .ext(key.0, ns)
             .map(|ext| ext.value.as_json().to_owned()),
@@ -632,6 +656,38 @@ fn edit_hiding_newer_change_is_rejected_visibly() {
         Some(&Slot::Rejected(set_text(FIRST, &mine)))
     );
     assert_eq!(w.confirmed(PC, &TEXT), Some(theirs));
+    w.check();
+}
+
+#[test]
+fn time_and_text_of_a_line_do_not_conflict() {
+    let mut w = World::start();
+    assert!(w.type_in(PC, set_time(FIRST, time(1000))));
+    let text = w.edit_text(MOBILE);
+    w.send(PC, &TIME);
+    w.settle(PC);
+    w.settle(MOBILE);
+    for c in [PC, MOBILE] {
+        assert_eq!(w.confirmed(c, &TEXT), Some(text.clone()));
+        assert_eq!(w.confirmed(c, &TIME), Some(format!("{:?}", time(1000))));
+    }
+    w.check();
+}
+
+#[test]
+fn settings_of_the_script_conflict_like_any_other_field() {
+    let mut w = World::new(true);
+    let key = (RowId::SCRIPT, Field::Ext(ns("expression")));
+    let set = |value| set_ext(RowId::SCRIPT, "expression", light(value));
+    assert!(w.type_in(PC, set(1)));
+    assert!(w.type_in(MOBILE, set(2)));
+    for c in [MOBILE, PC] {
+        w.send(c, &key);
+        w.host_receive(c);
+        w.settle(c);
+    }
+    assert_eq!(w.slot(PC, &key), Some(&Slot::Rejected(set(1))));
+    assert_eq!(w.confirmed(PC, &key), Some("2".into()));
     w.check();
 }
 
@@ -909,15 +965,10 @@ impl World {
                 .map(|row| row.id)
                 .collect::<Vec<_>>(),
         );
-        let key = |id: RowId, random: &mut Random| {
-            (
-                id,
-                if random.chance(2) {
-                    Field::Text
-                } else {
-                    Field::Ext(ns("expression"))
-                },
-            )
+        let key = |id: RowId, random: &mut Random| match random.below(4) {
+            0 | 1 => (id, Field::Text),
+            2 => (id, Field::Time),
+            _ => (id, Field::Ext(ns("expression"))),
         };
         match random.below(40) {
             0..=6 => {
@@ -996,7 +1047,11 @@ impl World {
 }
 
 fn random_edit(id: RowId, value: u64, random: &mut Random) -> FieldEdit {
-    match random.below(8) {
+    if random.chance(8) {
+        return set_ext(RowId::SCRIPT, "expression", light(value));
+    }
+    match random.below(10) {
+        8 | 9 => set_time(id, time(u32::try_from(value).unwrap())),
         0..=3 => set_text(id, &value.to_string()),
         4 | 5 => set_ext(id, "expression", light(value)),
         6 => set_ext(id, "expression", heavy(value)),

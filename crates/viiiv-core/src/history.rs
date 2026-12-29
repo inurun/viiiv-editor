@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::cells::Cell;
-use crate::model::{ClientId, Field, Key, Namespace, Row, RowId, Ver};
+use crate::model::{ClientId, Field, Key, Namespace, Row, RowId, Time, Ver};
 
 #[derive(Clone)]
 pub(crate) enum Change {
@@ -18,6 +18,11 @@ pub(crate) enum Change {
         before: Box<str>,
         after: Box<str>,
     },
+    Time {
+        id: RowId,
+        before: Time,
+        after: Time,
+    },
     Ext {
         id: RowId,
         ns: Namespace,
@@ -32,6 +37,11 @@ impl Change {
             Self::Insert { after, row } => Self::Delete { after, row },
             Self::Delete { after, row } => Self::Insert { after, row },
             Self::Text { id, before, after } => Self::Text {
+                id,
+                before: after,
+                after: before,
+            },
+            Self::Time { id, before, after } => Self::Time {
                 id,
                 before: after,
                 after: before,
@@ -53,7 +63,7 @@ impl Change {
     pub(crate) fn row_id(&self) -> RowId {
         match self {
             Self::Insert { row, .. } | Self::Delete { row, .. } => row.id,
-            Self::Text { id, .. } | Self::Ext { id, .. } => *id,
+            Self::Text { id, .. } | Self::Time { id, .. } | Self::Ext { id, .. } => *id,
         }
     }
 
@@ -74,7 +84,9 @@ impl Change {
     fn cell_before(&self) -> Option<&Cell> {
         match self {
             Self::Ext { before, .. } => before.as_ref(),
-            Self::Insert { .. } | Self::Delete { .. } | Self::Text { .. } => None,
+            Self::Insert { .. } | Self::Delete { .. } | Self::Text { .. } | Self::Time { .. } => {
+                None
+            }
         }
     }
 
@@ -82,6 +94,7 @@ impl Change {
         let field = match self {
             Self::Insert { .. } | Self::Delete { .. } => Field::Row,
             Self::Text { .. } => Field::Text,
+            Self::Time { .. } => Field::Time,
             Self::Ext { ns, .. } => Field::Ext(ns.clone()),
         };
         (self.row_id(), field)

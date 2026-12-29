@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use viiiv_core::{
-    ClientId, Durability, Edit, Error, ExtValue, FieldEdit, Kind, NewRow, RowId, Script,
+    ClientId, Durability, Edit, Error, ExtValue, FieldEdit, Kind, NewRow, RowId, Script, Time,
 };
 
 const CHUNK: usize = 5_000;
@@ -32,6 +32,7 @@ pub(crate) fn run(dir: &Path, rows: usize) -> super::Result<()> {
                     Kind::Line
                 },
                 text: format!("これは{i}行目の台詞です。").into(),
+                time: Time::default(),
                 ext: vec![(reading.clone(), light(i)?), (voice.clone(), heavy(i)?)],
             });
         }
@@ -65,6 +66,7 @@ pub(crate) fn run(dir: &Path, rows: usize) -> super::Result<()> {
         let row = NewRow {
             kind: Kind::Line,
             text: "追加".into(),
+            time: Time::default(),
             ext: Vec::new(),
         };
         Ok(Edit::Insert {

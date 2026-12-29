@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use tempfile::TempDir;
 use viiiv_core::{
-    ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Script,
+    ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Script, Time,
 };
 use viiiv_plugin_host::{Capability, Folders, Grant, Installed, Limits, Plugin, Runtime, Tier};
 
@@ -58,6 +58,7 @@ impl Fixture {
         let row = |text: &str| NewRow {
             kind: Kind::Line,
             text: text.into(),
+            time: Time::default(),
             ext: Vec::new(),
         };
         let rows = ["一", "二", "三", "四"].map(row).into();

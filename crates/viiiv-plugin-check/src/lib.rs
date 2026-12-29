@@ -1,7 +1,9 @@
 use std::fmt;
 use std::path::Path;
 
-use viiiv_core::{ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, NewRow, RowId, Script};
+use viiiv_core::{
+    ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, NewRow, RowId, Script, Time,
+};
 use viiiv_plugin_host::{
     Answer, Audio, Error, Event, Failure, Folders, Grant, Installed, Limits, Manifest, Plugin,
     Reply, Result, Runtime, SlotValue, Tier, UiKind, UiTree,
@@ -82,6 +84,7 @@ impl Check<'_> {
         let row = |kind, text: &str, ext: Option<&str>| NewRow {
             kind,
             text: text.into(),
+            time: Time::default(),
             ext: ext
                 .map(|json| ExtValue::parse(json.to_owned()).map(|value| (ns.clone(), value)))
                 .into_iter()

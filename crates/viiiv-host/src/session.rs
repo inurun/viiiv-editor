@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use viiiv_core::{
     Body, ClientId, Commit, Durability, Edit, Error, FieldEdit, Handled, Kind, Namespace, NewRow,
-    Op, Request, Result, RowId, Script, Ver,
+    Op, Request, Result, RowId, Script, Time, Ver,
 };
 
 use crate::desk::Reported;
@@ -31,6 +31,8 @@ pub struct RowView {
     pub id: RowId,
     pub kind: Kind,
     pub text: Box<str>,
+    #[serde(skip_serializing_if = "Time::is_unset")]
+    pub time: Time,
 }
 
 #[derive(Default, Serialize)]
@@ -100,6 +102,7 @@ impl Session {
             id,
             kind: row.kind,
             text: row.text.clone(),
+            time: row.time,
         })
     }
 
@@ -123,10 +126,10 @@ impl Session {
         kind: Kind,
         text: &str,
     ) -> Reported<RowId> {
-        let after = after.or_else(|| self.order.last().copied());
         let row = NewRow {
             kind,
             text: text.into(),
+            time: Time::default(),
             ext: Vec::new(),
         };
         let rows = vec![row];
@@ -158,6 +161,11 @@ impl Session {
         base: Ver,
     ) -> Reported<()> {
         let edits = edits.into_iter().map(Edit::Field).collect();
+        self.commit(author, edits, base)
+    }
+
+    /// Undo takes all of `edits` back at once. Rows without a place go to the end.
+    pub fn commit(&mut self, author: &ClientId, edits: Vec<Edit>, base: Ver) -> Reported<()> {
         self.edit(author, edits, base).map(drop)
     }
 
@@ -180,11 +188,7 @@ impl Session {
     /// Handles a request that may arrive more than once. Rows without a place go to the end.
     pub fn receive(&mut self, client: &ClientId, mut request: Request) -> Result<Handled> {
         if let Body::Edit(edits) = &mut request.body {
-            for edit in edits {
-                if let Edit::Insert { after, .. } = edit {
-                    *after = after.or_else(|| self.order.last().copied());
-                }
-            }
+            self.place(edits);
         }
         let handled = self.script.receive(client, request)?;
         if let Handled::Committed(commit) = &handled {
@@ -193,8 +197,17 @@ impl Session {
         Ok(handled)
     }
 
+    fn place(&self, edits: &mut [Edit]) {
+        for edit in edits {
+            if let Edit::Insert { after, .. } = edit {
+                *after = after.or_else(|| self.order.last().copied());
+            }
+        }
+    }
+
     /// `base` is the version that `author` saw when starting to edit.
-    fn edit(&mut self, author: &ClientId, edits: Vec<Edit>, base: Ver) -> Reported<Commit> {
+    fn edit(&mut self, author: &ClientId, mut edits: Vec<Edit>, base: Ver) -> Reported<Commit> {
+        self.place(&mut edits);
         let commit = self.script.edit_since(author, edits, base);
         let commit = commit.map_err(|error| describe(&error))?;
         let commit = commit.ok_or(CONFLICT)?;
@@ -203,18 +216,26 @@ impl Session {
     }
 
     fn reindex(&mut self, commit: &Commit) {
+        let mut last = None;
         for op in &commit.ops {
             match op {
                 Op::Insert { after, row } => {
-                    let at = after.and_then(|after| self.position(after));
-                    self.order.insert(at.map_or(0, |at| at + 1), row.id);
+                    // Many rows in a row, such as an import, are found without a search.
+                    let at = last.filter(|at| self.order.get(*at).copied() == *after);
+                    let at = at.or_else(|| after.and_then(|after| self.position(after)));
+                    let at = at.map_or(0, |at| at + 1);
+                    self.order.insert(at, row.id);
+                    last = Some(at);
                 }
                 Op::Delete { id } => {
                     if let Some(at) = self.position(*id) {
                         self.order.remove(at);
                     }
                 }
-                Op::SetText { .. } | Op::SetExt { .. } | Op::UnsetExt { .. } => {}
+                Op::SetText { .. }
+                | Op::SetTime { .. }
+                | Op::SetExt { .. }
+                | Op::UnsetExt { .. } => {}
             }
         }
     }

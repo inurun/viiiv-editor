@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use viiiv_core::{Body, Edit, FieldEdit, Kind, NewRow, RowId, Ver};
+use viiiv_core::{Body, Edit, FieldEdit, Kind, NewRow, RowId, Time, Ver};
 use viiiv_host::{
     AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Store,
 };
@@ -171,7 +171,12 @@ impl From<Action> for Work {
             }
             Action::Insert { after, kind, text } => {
                 let ext = Vec::new();
-                let rows = vec![NewRow { kind, text, ext }];
+                let rows = vec![NewRow {
+                    kind,
+                    text,
+                    time: Time::default(),
+                    ext,
+                }];
                 Body::Edit(vec![Edit::Insert { after, rows }])
             }
             Action::Delete { row: id } => Body::Edit(vec![Edit::Delete { id }]),

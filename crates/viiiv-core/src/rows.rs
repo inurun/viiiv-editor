@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use crate::model::{Op, Row, RowId};
+use crate::model::{Op, Row, RowId, Time};
 
 struct Node {
     row: Row,
@@ -27,6 +27,11 @@ impl Rows {
 
     pub fn contains(&self, id: RowId) -> bool {
         self.nodes.contains_key(&id)
+    }
+
+    /// Whether ext can be attached to `id`, which is a row or the script itself.
+    pub fn can_hold_ext(&self, id: RowId) -> bool {
+        id == RowId::SCRIPT || self.contains(id)
     }
 
     pub fn get(&self, id: RowId) -> Option<&Row> {
@@ -85,11 +90,19 @@ impl Rows {
             .is_some()
     }
 
+    pub(crate) fn set_time(&mut self, id: RowId, time: Time) -> bool {
+        self.nodes
+            .get_mut(&id)
+            .map(|node| node.row.time = time)
+            .is_some()
+    }
+
     pub(crate) fn apply(&mut self, op: Op) {
         match op {
             Op::Insert { after, row } => self.insert(after, row),
             Op::Delete { id } => self.remove(id),
             Op::SetText { id, text } => self.set_text(id, text),
+            Op::SetTime { id, time } => self.set_time(id, time),
             Op::SetExt { .. } | Op::UnsetExt { .. } => false,
         };
     }

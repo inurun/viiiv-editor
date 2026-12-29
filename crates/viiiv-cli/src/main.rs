@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use viiiv_core::{
-    ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Script,
+    ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Script, Time,
 };
 use viiiv_plugin_host::Tier;
 
@@ -126,6 +126,7 @@ fn add(mut script: Script, kind: &str, text: &str, after: Option<RowId>) -> Resu
     let row = NewRow {
         kind,
         text: text.into(),
+        time: Time::default(),
         ext: Vec::new(),
     };
     let commit = script.edit(

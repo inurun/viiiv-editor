@@ -30,7 +30,9 @@
 | ------------- | -------------------------------------------------------------------------------------- |
 | Project       | 設定・Plugin・Script をまとめた 1 フォルダ。一覧はアプリのデータに `projects.json` として持ち、Project の中には置かない。viiiv が作る Project は `projects/<ID>/` に置き、PC の画面でだけ、ほかのフォルダも登録できる。秘密情報と Plugin の承認は含めず PC ごとに持つ                            |
 | Script        | フラットな Line と Section の並び。行 ID は再利用しない。1 つの Script は Host の中に 1 つだけ開き、Plugin の状態と Job も含めて全 Client で共有する。同時に開くのは 8 本までで、誰も使わない Script は 5 分後か、枠が要るときに古い順で閉じる。全部使用中ならエラーを返す |
-| 話者              | Core に入れない。「プレーン話者」は Built-in Plugin にする                                                          |
+| Line の時刻        | 始まりと終わりを、Script の先頭からのミリ秒で Line に持つ。どちらも省略でき、終わりは始まりより前にならない。複数の Plugin が使うので Ext にしない。Section は持たない |
+| 話者              | Core に入れない。「プレーン話者」は Built-in Plugin にする。話者構成は Script ごとに持つ                                                          |
+| Script の設定      | 話者構成や Plugin の既定値は、Project ではなく Script に付く Ext に置く。 |
 | 保存形式          | 正本は JSONL。台本と名前空間ごとの Ext をファイルで分け、重い Ext は Pack に置く                                    |
 | 保存と検索         | Commit は Journal への追記。JSONL へは後でまとめて書き戻す。検索はメモリ内で行う                                    |
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |
@@ -89,4 +91,4 @@
 
 - `Q-P7` Custom UI を端末へ届ける方式。第一候補は抽象 UI ツリー。実機のモバイルで描画して確定する。
 - `Q-M3` Client の実装。第一候補は PC が Tauri と React、モバイルが Expo（React Native）。
-- 試作を始めてから決める：Script と Project に付く Ext の置き場所、Built-in Plugin の顔ぶれ、Undo 履歴を再起動後も残すか、停電時に許す損失、Shared Schema を固定する時期、署名鍵の管理とリリースの自動化、Catalog の署名、Verified Plugin のチェック基準、公式 Relay のプランごとの差、アプリを閉じている間の通知、性能の基準機。
+- 試作を始めてから決める：Project に付く Ext の置き場所、Built-in Plugin の顔ぶれ、Undo 履歴を再起動後も残すか、停電時に許す損失、Shared Schema を固定する時期、署名鍵の管理とリリースの自動化、Catalog の署名、Verified Plugin のチェック基準、公式 Relay のプランごとの差、アプリを閉じている間の通知、性能の基準機。

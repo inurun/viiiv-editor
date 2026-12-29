@@ -2,10 +2,10 @@ module sync {
   pure val CLIENTS = Set("pc", "mobile")
   pure val MAX_DROPS = 2
 
-  // 1 行だけの Script を扱う。"expression" は自動処理が "text" から計算して書く Ext、"row" は行の存在（1 か 0）
-  pure val FIELDS = Set("text", "expression", "row")
-  pure val EDITABLE = Set("text", "expression")
-  pure val SENT_FIRST = Set("text", "row")
+  // 1 行だけの Script を扱う。"expression" は自動処理が "text" から計算して書く Ext、"time" は行の時刻、"row" は行の存在（1 か 0）
+  pure val FIELDS = Set("text", "time", "expression", "row")
+  pure val EDITABLE = Set("text", "time", "expression")
+  pure val SENT_FIRST = Set("text", "time", "row")
   pure val SENT_LATER = Set("expression")
   // 人が消した Ext の値
   pure val ABSENT = -1
@@ -362,7 +362,7 @@ module sync {
   action become(x: State, name: str): bool = all { s' = x, last' = name }
 
   action initWith(mobileView: Set[str]): bool = {
-    val initial = Map("text" -> 0, "expression" -> 0, "row" -> 1)
+    val initial = Map("text" -> 0, "time" -> 0, "expression" -> 0, "row" -> 1)
     become({
       host: {
         ver: 0, restartVer: 0, results: Map(), settled: CLIENTS.mapBy(_ => 0), undo: CLIENTS.mapBy(_ => List()), sentVer: CLIENTS.mapBy(_ => 0),
@@ -614,4 +614,7 @@ module sync {
     start.then(autoWrite).then(runEffect("pc")).then(hostReceive("pc")).expect(safe and s.timesApplied.keys() == Set(("pc", 1)))
   run deleteDoesNotDestroyUnseenEditTest =
     start.then(edit("pc", "text")).then(deleteRow("mobile")).then(hostReceive("mobile")).expect(safe and rowExists(s.host))
+  run timeAndTextDoNotConflictTest =
+    start.then(typeInto("pc", "time")).then(edit("mobile", "text")).then(send("pc", "time")).then(hostReceive("pc"))
+      .expect(safe and hostValue("time") == 1 and hostValue("text") == 2)
 }

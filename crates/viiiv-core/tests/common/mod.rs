@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use viiiv_core::{ClientId, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId};
+use viiiv_core::{ClientId, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Time};
 
 pub struct TempDir(PathBuf);
 
@@ -110,6 +110,7 @@ pub fn new_row(text: &str, ext: Vec<(Namespace, ExtValue)>) -> NewRow {
     NewRow {
         kind: Kind::Line,
         text: text.into(),
+        time: Time::default(),
         ext,
     }
 }
@@ -126,6 +127,14 @@ pub fn set_text(id: RowId, text: &str) -> FieldEdit {
         id,
         text: text.into(),
     }
+}
+
+pub fn time(start_ms: u32) -> Time {
+    Time::new(Some(start_ms), Some(start_ms + 500)).unwrap()
+}
+
+pub fn set_time(id: RowId, time: Time) -> FieldEdit {
+    FieldEdit::SetTime { id, time }
 }
 
 pub fn set_ext(id: RowId, name: &str, value: ExtValue) -> FieldEdit {

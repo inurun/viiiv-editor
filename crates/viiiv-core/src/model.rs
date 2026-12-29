@@ -12,6 +12,12 @@ pub type Ver = u64;
 #[serde(transparent)]
 pub struct RowId(pub u64);
 
+impl RowId {
+    /// Stands for the script itself where ext is attached. No row has this id.
+    pub const SCRIPT: Self = Self(0);
+    pub(crate) const FIRST: Self = Self(1);
+}
+
 impl fmt::Display for RowId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -25,12 +31,71 @@ pub enum Kind {
     Section,
 }
 
+/// When a line is heard, in milliseconds from the start of the script. It never ends before it starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Bounds", rename_all = "camelCase")]
+pub struct Time {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_ms: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Bounds {
+    #[serde(default)]
+    start_ms: Option<u32>,
+    #[serde(default)]
+    end_ms: Option<u32>,
+}
+
+impl TryFrom<Bounds> for Time {
+    type Error = Error;
+
+    fn try_from(Bounds { start_ms, end_ms }: Bounds) -> Result<Self, Error> {
+        Self::new(start_ms, end_ms)
+    }
+}
+
+impl Time {
+    pub fn new(start_ms: Option<u32>, end_ms: Option<u32>) -> Result<Self, Error> {
+        if let (Some(start), Some(end)) = (start_ms, end_ms)
+            && end < start
+        {
+            return Err(Error::InvalidTime { start, end });
+        }
+        Ok(Self { start_ms, end_ms })
+    }
+
+    pub fn start_ms(&self) -> Option<u32> {
+        self.start_ms
+    }
+
+    pub fn end_ms(&self) -> Option<u32> {
+        self.end_ms
+    }
+
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Row {
     pub id: RowId,
     pub kind: Kind,
     pub text: Box<str>,
+    /// Only a line has one.
+    #[serde(default, skip_serializing_if = "Time::is_unset")]
+    pub time: Time,
+}
+
+impl Row {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.id != RowId::SCRIPT && (self.kind == Kind::Line || self.time.is_unset())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -148,6 +213,7 @@ pub struct Ext {
 pub enum Field {
     Row,
     Text,
+    Time,
     Ext(Namespace),
 }
 
@@ -167,6 +233,11 @@ pub enum Op {
         id: RowId,
         text: Box<str>,
     },
+    SetTime {
+        id: RowId,
+        time: Time,
+    },
+    /// `id` may be `RowId::SCRIPT`.
     SetExt {
         id: RowId,
         ns: Namespace,
@@ -186,6 +257,7 @@ impl Op {
             Self::Insert { row, .. } => (row.id, Field::Row),
             Self::Delete { id } => (*id, Field::Row),
             Self::SetText { id, .. } => (*id, Field::Text),
+            Self::SetTime { id, .. } => (*id, Field::Time),
             Self::SetExt { id, ns, .. } | Self::UnsetExt { id, ns } => {
                 (*id, Field::Ext(ns.clone()))
             }
@@ -195,7 +267,10 @@ impl Op {
     pub fn namespace(&self) -> Option<&Namespace> {
         match self {
             Self::SetExt { ns, .. } | Self::UnsetExt { ns, .. } => Some(ns),
-            Self::Insert { .. } | Self::Delete { .. } | Self::SetText { .. } => None,
+            Self::Insert { .. }
+            | Self::Delete { .. }
+            | Self::SetText { .. }
+            | Self::SetTime { .. } => None,
         }
     }
 }
@@ -206,6 +281,11 @@ pub enum FieldEdit {
         id: RowId,
         text: Box<str>,
     },
+    SetTime {
+        id: RowId,
+        time: Time,
+    },
+    /// `id` may be `RowId::SCRIPT`.
     SetExt {
         id: RowId,
         ns: Namespace,
@@ -221,6 +301,7 @@ impl FieldEdit {
     pub fn key(&self) -> Key {
         match self {
             Self::SetText { id, .. } => (*id, Field::Text),
+            Self::SetTime { id, .. } => (*id, Field::Time),
             Self::SetExt { id, ns, .. } | Self::UnsetExt { id, ns } => {
                 (*id, Field::Ext(ns.clone()))
             }
@@ -232,6 +313,7 @@ impl From<FieldEdit> for Op {
     fn from(edit: FieldEdit) -> Self {
         match edit {
             FieldEdit::SetText { id, text } => Self::SetText { id, text },
+            FieldEdit::SetTime { id, time } => Self::SetTime { id, time },
             FieldEdit::SetExt { id, ns, value } => Self::SetExt {
                 id,
                 ns,
@@ -247,6 +329,7 @@ impl From<FieldEdit> for Op {
 pub struct NewRow {
     pub kind: Kind,
     pub text: Box<str>,
+    pub time: Time,
     pub ext: Vec<(Namespace, ExtValue)>,
 }
 

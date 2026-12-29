@@ -127,7 +127,7 @@ impl Host {
         } in writes
         {
             if self.script.are_unchanged(&inputs, inputs_ver)
-                && self.script.rows().contains(id)
+                && self.script.rows().can_hold_ext(id)
                 && self.script.can_write_auto(id, &ns)?
             {
                 accepted.push((id, ns, value));

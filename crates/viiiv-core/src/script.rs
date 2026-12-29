@@ -11,7 +11,8 @@ use crate::files::{self, Durability, Format};
 use crate::history::{Change, Direction, Entry, History, Touches};
 use crate::journal::{Journal, JournalCommit, Outcome, Receipt, Seen};
 use crate::model::{
-    ClientId, Edit, Ext, ExtValue, Field, FieldEdit, Key, Namespace, NewRow, Op, Row, RowId, Ver,
+    ClientId, Edit, Ext, ExtValue, Field, FieldEdit, Key, Kind, Namespace, NewRow, Op, Row, RowId,
+    Ver,
 };
 use crate::rows::Rows;
 
@@ -104,7 +105,7 @@ impl Script {
             Header {
                 format: Format,
                 ver: 0,
-                next_id: RowId(1),
+                next_id: RowId::FIRST,
             },
             &Rows::default(),
         )?;
@@ -144,7 +145,10 @@ impl Script {
                         value,
                     } => (id, ns, Some(Cell::inline(auto, value))),
                     Op::UnsetExt { id, ns } => (id, ns, None),
-                    Op::Insert { .. } | Op::Delete { .. } | Op::SetText { .. } => {
+                    Op::Insert { .. }
+                    | Op::Delete { .. }
+                    | Op::SetText { .. }
+                    | Op::SetTime { .. } => {
                         if commit.ver > header.ver {
                             rows.apply(op);
                             has_unwritten_rows = true;
@@ -174,6 +178,10 @@ impl Script {
         })
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn ver(&self) -> Ver {
         self.ver
     }
@@ -200,8 +208,13 @@ impl Script {
         self.namespaces.get(ns).is_some_and(Cells::is_loaded)
     }
 
+    /// `id` may be `RowId::SCRIPT`.
     pub fn ext(&self, id: RowId, ns: &Namespace) -> Result<Option<Ext>> {
-        let Some(cells) = self.namespaces.get(ns).filter(|_| self.rows.contains(id)) else {
+        let Some(cells) = self
+            .namespaces
+            .get(ns)
+            .filter(|_| self.rows.can_hold_ext(id))
+        else {
             return Ok(None);
         };
         cells.get(id)?.map(|cell| cells.resolve(&cell)).transpose()
@@ -215,7 +228,7 @@ impl Script {
         let existing = cells
             .all()?
             .into_iter()
-            .filter(|(id, _)| self.rows.contains(*id));
+            .filter(|(id, _)| self.rows.can_hold_ext(*id));
         existing
             .map(|(id, cell)| Ok((id, reader.read(&cell)?)))
             .collect()
@@ -371,7 +384,7 @@ impl Script {
         let ver = match (self.touches.ver_by_others(key, client), &key.1) {
             (Some(ver), _) => ver,
             (None, Field::Ext(ns)) => self.touches.untouched_ver(self.cell(key.0, ns)?.as_ref()),
-            (None, Field::Row | Field::Text) => self.touches.untouched_ver(None),
+            (None, Field::Row | Field::Text | Field::Time) => self.touches.untouched_ver(None),
         };
         Ok(ver <= since)
     }
@@ -383,6 +396,13 @@ impl Script {
         client: &ClientId,
     ) -> bool {
         self.touches.row_ver_by_others(id, client) <= since
+    }
+
+    pub(crate) fn has(&self, (id, field): &Key) -> bool {
+        match field {
+            Field::Ext(_) => self.rows.can_hold_ext(*id),
+            Field::Row | Field::Text | Field::Time => self.rows.contains(*id),
+        }
     }
 
     pub(crate) fn can_write_auto(&self, id: RowId, ns: &Namespace) -> Result<bool> {
@@ -415,7 +435,7 @@ impl Script {
             .flat_map(History::changes)
             .map(Change::row_id)
             .collect();
-        let keep = |id| self.rows.contains(id) || undoable.contains(&id);
+        let keep = |id| self.rows.can_hold_ext(id) || undoable.contains(&id);
         let history_packs = histories()
             .flat_map(|history| history.cells(ns))
             .filter_map(Cell::pack_ref);
@@ -518,15 +538,24 @@ impl Script {
                 if let Some(missing) = after.filter(|id| !self.rows.contains(*id)) {
                     return Err(Error::MissingRow(missing));
                 }
-                for NewRow { kind, text, ext } in rows {
+                for new in rows {
+                    let NewRow {
+                        kind,
+                        text,
+                        time,
+                        ext,
+                    } = new;
                     let id = self.take_id();
-                    self.apply_new(
-                        Change::Insert {
-                            after,
-                            row: Row { id, kind, text },
-                        },
-                        changes,
-                    )?;
+                    let row = Row {
+                        id,
+                        kind,
+                        text,
+                        time,
+                    };
+                    if !row.is_valid() {
+                        return Err(Error::NotALine(id));
+                    }
+                    self.apply_new(Change::Insert { after, row }, changes)?;
                     for (ns, value) in ext {
                         let after = Some(Cell::inline(false, value));
                         self.apply_new(
@@ -590,6 +619,21 @@ impl Script {
                     changes,
                 )
             }
+            Edit::Field(FieldEdit::SetTime { id, time }) => {
+                let row = self.row(id)?;
+                if row.kind != Kind::Line {
+                    return Err(Error::NotALine(id));
+                }
+                let before = row.time;
+                self.apply_new(
+                    Change::Time {
+                        id,
+                        before,
+                        after: time,
+                    },
+                    changes,
+                )
+            }
             Edit::Field(FieldEdit::SetExt { id, ns, value }) => {
                 let before = self.cell(id, &ns)?;
                 self.apply_new(
@@ -640,8 +684,9 @@ impl Script {
             Change::Insert { after, row } => self.rows.insert(*after, row.clone()),
             Change::Delete { row, .. } => self.rows.remove(row.id),
             Change::Text { id, after, .. } => self.rows.set_text(*id, after.clone()),
+            Change::Time { id, after, .. } => self.rows.set_time(*id, *after),
             Change::Ext { id, ns, after, .. } => {
-                let exists = self.rows.contains(*id);
+                let exists = self.rows.can_hold_ext(*id);
                 if exists {
                     namespace(&mut self.namespaces, &self.dir, ns).set(
                         *id,
@@ -696,6 +741,10 @@ impl Script {
             Change::Text { id, after, .. } => Op::SetText {
                 id: *id,
                 text: after.clone(),
+            },
+            Change::Time { id, after, .. } => Op::SetTime {
+                id: *id,
+                time: *after,
             },
             Change::Ext {
                 id,
@@ -786,6 +835,9 @@ fn read_script(path: &Path) -> Result<(Header, Rows)> {
     for line in files::lines(&files::read_body(&mut reader)?) {
         let row: Row = files::parse(path, line)?;
         let id = row.id;
+        if !row.is_valid() {
+            return Err(Error::corrupt(path, format!("row {id} is not valid")));
+        }
         if !rows.insert(rows.last(), row) {
             return Err(Error::corrupt(path, format!("row {id} appears twice")));
         }
