@@ -152,6 +152,23 @@ struct State {
     problem: Option<String>,
 }
 
+impl State {
+    /// Whoever comes first with a valid return uses it, since a code that is used twice ends the session.
+    fn take(&mut self, url: &Url, issuer: &str) -> Option<Taken> {
+        let attempt = self.attempt;
+        let sign_in = self.sign_in.as_mut()?;
+        let returned = sign_in.pending.read(url, issuer)?;
+        if std::mem::replace(&mut sign_in.is_finishing, true) {
+            return Some(Taken::Again);
+        }
+        Some(Taken::First {
+            attempt,
+            pending: sign_in.pending.clone(),
+            returned,
+        })
+    }
+}
+
 type Watcher = Box<dyn Fn() + Send>;
 
 /// The account of the person on this PC. Only this holds the tokens, and only this uses them.
@@ -264,29 +281,21 @@ impl Account {
     /// `url` is where the browser went back to, even if a person had to copy it.
     /// The same one may come twice, such as after a lost connection.
     pub fn finish_sign_in(&self, url: &str) -> Reported<()> {
-        self.refuse_second_sign_in()?;
-        if self.state().sign_in.is_none() {
+        let mut state = self.state();
+        if state.session.is_some() {
+            return Err(ALREADY_SIGNED_IN.to_owned());
+        }
+        if state.sign_in.is_none() {
             return Err(CANCELED.to_owned());
         }
         let url = Url::parse(url.trim()).map_err(|_| WRONG_RETURN)?;
-        let taken = self.take(&url).ok_or(WRONG_RETURN)?;
+        let taken = state.take(&url, self.cloud.issuer()).ok_or(WRONG_RETURN)?;
+        drop(state);
         self.finish(taken)
     }
 
-    /// Whoever comes first with a valid return uses it, since a code that is used twice ends the session.
     fn take(&self, url: &Url) -> Option<Taken> {
-        let mut state = self.state();
-        let attempt = state.attempt;
-        let sign_in = state.sign_in.as_mut()?;
-        let returned = sign_in.pending.read(url, self.cloud.issuer())?;
-        if std::mem::replace(&mut sign_in.is_finishing, true) {
-            return Some(Taken::Again);
-        }
-        Some(Taken::First {
-            attempt,
-            pending: sign_in.pending.clone(),
-            returned,
-        })
+        self.state().take(url, self.cloud.issuer())
     }
 
     fn finish(&self, taken: Taken) -> Reported<()> {
