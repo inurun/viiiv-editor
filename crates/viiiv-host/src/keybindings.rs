@@ -1,15 +1,18 @@
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use serde_json::Value;
 use tracing::warn;
 use viiiv_plugin_host::Keys;
 
 use crate::desk::{Reported, Watchers};
 use crate::private::save_private;
 
+/// More than `MAX_COMMANDS` need.
+const MAX_BYTES: u64 = 1 << 20;
 const MAX_COMMANDS: usize = 2_000;
 const MAX_COMMAND_BYTES: usize = 201;
 
@@ -82,16 +85,33 @@ impl Keybindings {
     }
 
     fn read(&self) -> Reported<Chosen> {
-        match fs::read(&self.path) {
-            Ok(json) => serde_json::from_slice(&json).or_else(|_| {
-                warn!("damaged keybindings set aside");
-                let aside = self.path.with_added_extension("damaged");
-                fs::rename(&self.path, aside).map_err(|error| error.to_string())?;
-                Ok(Chosen::new())
-            }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Chosen::new()),
-            Err(error) => Err(error.to_string()),
+        let mut json = Vec::new();
+        let read =
+            File::open(&self.path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut json));
+        match read {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Chosen::new()),
+            Err(error) => return Err(error.to_string()),
         }
+        let is_whole = json.len() as u64 <= MAX_BYTES;
+        let entries = is_whole.then(|| serde_json::from_slice(&json).ok());
+        let Some(entries): Option<BTreeMap<String, Value>> = entries.flatten() else {
+            warn!("damaged keybindings set aside");
+            let aside = self.path.with_added_extension("damaged");
+            fs::rename(&self.path, aside).map_err(|error| error.to_string())?;
+            return Ok(Chosen::new());
+        };
+        let count = entries.len();
+        let entries = entries.into_iter().filter(|(id, _)| is_command(id));
+        let valid = entries.filter_map(|(id, keys)| Some((id, serde_json::from_value(keys).ok()?)));
+        let chosen: Chosen = valid.collect();
+        if chosen.len() < count {
+            warn!(
+                skipped = count - chosen.len(),
+                "invalid keybindings skipped"
+            );
+        }
+        Ok(chosen)
     }
 
     fn turn(&self) -> MutexGuard<'_, ()> {
@@ -154,13 +174,32 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_file_is_set_aside() {
+    fn one_invalid_entry_does_not_cost_the_others() {
         let dir = tempfile::tempdir().unwrap();
         let bindings = Keybindings::new(dir.path());
-        let damaged = r#"{"core.undo":"mod+z"}"#;
-        fs::write(dir.path().join("keybindings.json"), damaged).unwrap();
-        assert!(bindings.chosen().unwrap().is_empty());
-        let aside = dir.path().join("keybindings.json.damaged");
-        assert_eq!(fs::read_to_string(aside).unwrap(), damaged);
+        let path = dir.path().join("keybindings.json");
+        let json =
+            r#"{"core.undo":"Mod+U","core.redo":"mod+z","editor.find":7,"undo":null,"a.b":null}"#;
+        fs::write(&path, json).unwrap();
+        let chosen = bindings.chosen().unwrap();
+        assert_eq!(chosen.len(), 2);
+        assert_eq!(chosen["core.undo"], keys("Mod+U"));
+        assert_eq!(chosen["a.b"], None);
+        assert_eq!(fs::read_to_string(path).unwrap(), json);
+    }
+
+    #[test]
+    fn a_file_that_is_damaged_or_too_large_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let bindings = Keybindings::new(dir.path());
+        let path = dir.path().join("keybindings.json");
+        let spaces = " ".repeat(usize::try_from(MAX_BYTES).unwrap());
+        for damaged in ["{", "[]", &format!("{{}}{spaces}")] {
+            fs::write(&path, damaged).unwrap();
+            assert!(bindings.chosen().unwrap().is_empty());
+            assert!(!path.exists());
+            let aside = dir.path().join("keybindings.json.damaged");
+            assert_eq!(fs::read_to_string(aside).unwrap(), damaged);
+        }
     }
 }
