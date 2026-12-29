@@ -1,5 +1,6 @@
 mod account;
 mod app;
+mod assets;
 mod desk;
 mod people;
 mod permit;
@@ -11,6 +12,7 @@ mod shelf;
 
 pub use account::{Account, AccountView, Browser, NoToken, Servers, Token};
 pub use app::{App, AppState, AppView, Release, Updates};
+pub use assets::{Asset, Assets};
 pub use desk::{Desk, MAX_OPEN_SCRIPTS, Reported, Store};
 pub use people::{Change, Person, Place, Role};
 pub use permit::Permit;

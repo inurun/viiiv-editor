@@ -402,6 +402,21 @@ test("a Script is renamed and deleted from the list, also while it is open", asy
   expect(document.body.textContent).not.toContain("went wrong");
 });
 
+test("the files of the Project are listed, filtered and searched", async () => {
+  const files = () => [...container.querySelectorAll(".assets strong")].map((it) => it.textContent);
+  await press("Assets");
+  await shows("Door.wav");
+  expect(files()).toEqual(["Door.wav", "Rain.wav", "Test face.png"]);
+  await press("Images");
+  expect(files()).toEqual(["Test face.png"]);
+  await press("Video");
+  await shows("Nothing found");
+  await press("All");
+  await type(container.querySelector<HTMLInputElement>("[type=search]")!, "rain");
+  expect(files()).toEqual(["Rain.wav"]);
+  await press("Scripts");
+});
+
 test("a Project is renamed", async () => {
   await press("Projects");
   await press("More about Test Project");

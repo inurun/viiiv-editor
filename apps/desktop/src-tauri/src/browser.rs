@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io;
 use std::process::Command;
 
@@ -9,13 +10,13 @@ const OPENER: &[&str] = &["rundll32.exe", "url.dll,FileProtocolHandler"];
 #[cfg(not(any(target_os = "macos", windows)))]
 const OPENER: &[&str] = &["xdg-open"];
 
-/// Opens a web page in the browser that the person has chosen.
-pub(crate) fn open(url: &str) -> io::Result<()> {
+/// Opens a web page or a folder with what the person has chosen for it.
+pub(crate) fn open(target: impl AsRef<OsStr>) -> io::Result<()> {
     let mut child = Command::new(OPENER[0])
         .args(&OPENER[1..])
-        .arg(url)
+        .arg(target)
         .spawn()?;
-    // Some openers run as long as the browser does.
+    // Some openers run as long as what they open.
     std::thread::spawn(move || child.wait());
     Ok(())
 }

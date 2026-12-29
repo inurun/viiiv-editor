@@ -1,7 +1,7 @@
 import type { Workspace } from "@viiiv/client";
 import { createContext, type ReactNode } from "react";
 
-import type { Project, ScriptView } from "../ipc";
+import type { ipc, Project, ScriptView } from "../ipc";
 import type { Session } from "../session";
 
 const PLACES = ["scripts", "assets", "plugins", "store"] as const;
@@ -34,6 +34,8 @@ export type Model = {
   };
   // What is in the Scripts, where `query` is looked for too. Missing if the Host is on another PC.
   describeScripts?: (query: string) => Promise<ScriptView[]>;
+  // The files in the folder of the Project. Missing if it is on another PC.
+  assets?: Pick<typeof ipc, "assets" | "asset" | "openProjectFolder">;
   // Only while something is wrong.
   banner: ReactNode;
   // Goes back to the Project of this window through `StayContext`.

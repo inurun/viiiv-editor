@@ -34,6 +34,7 @@
 | 話者              | Core に入れない。「プレーン話者」は Built-in Plugin にする。話者構成は Script ごとに持つ。Script の一覧は、話者の Plugin が Script の Ext に置いた `speakers` の `name` だけを読み、Plugin は動かさない                                                          |
 | Script の設定      | 話者構成や Plugin の既定値は、Project ではなく Script に付く Ext に置く。テンプレートはその写しで、Plugin Data に置き、適用した後は Script とつながらない |
 | Built-in Plugin | プレーン話者、タイムライン、テンプレート、音声の書き出し、字幕の 5 つ |
+| 素材            | Project のフォルダに人が置いた音声・画像・動画をそのまま一覧にし、取り込みもコピーもしない。隠しファイル、`scripts/`・`artifacts/`・`exports/`、リンクは一覧にも読み取りにも出さない。PC の画面だけが扱い、端末には見せない |
 | 保存形式          | 正本は JSONL。台本と名前空間ごとの Ext をファイルで分け、重い Ext は Pack に置く                                    |
 | 保存と検索         | Commit は Journal への追記。JSONL へは後でまとめて書き戻す。検索はメモリ内で行う                                    |
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |

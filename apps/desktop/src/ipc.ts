@@ -58,6 +58,12 @@ export type ScriptView = {
   found: string | null;
 };
 
+export type Media = "audio" | "image" | "video";
+// `path` is seen from the folder of the Project, with `/` between the folders.
+export type Asset = { path: string; media: Media; bytes: number; editedMs: number | null };
+// `isCut` says that the Project has more files than were looked at.
+export type Assets = { files: Asset[]; isCut: boolean };
+
 // A Host of another PC. `me` is what the others there call this PC.
 export type JoinedHost = {
   id: string;
@@ -193,6 +199,10 @@ export const ipc = {
   renameScript: (script: string, to: string) => write<void>("rename_script", { script, to }),
   deleteScript: (script: string) => write<void>("delete_script", { script }),
   scriptViews: (query: string) => read<ScriptView[]>("script_views", { query }),
+  // Large files take long, so they do not wait for edits.
+  assets: () => request<Assets>("assets"),
+  asset: (path: string) => request<ArrayBuffer>("asset", { path }),
+  openProjectFolder: () => request<void>("open_project_folder"),
   store: () => read<Store>("store"),
   watchStore: watch("watch_store"),
   remote: () => read<Remote>("remote"),

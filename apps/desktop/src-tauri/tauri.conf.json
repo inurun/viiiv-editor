@@ -11,7 +11,7 @@
   "app": {
     "windows": [{ "label": "main", "title": "viiiv", "width": 1000, "height": 600 }],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost ws: wss:; media-src blob:"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost ws: wss:; img-src 'self' blob:; media-src blob:"
     }
   },
   "plugins": {

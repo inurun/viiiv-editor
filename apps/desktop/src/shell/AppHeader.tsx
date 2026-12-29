@@ -34,6 +34,7 @@ type Props = {
 
 const SEARCHES: Partial<Record<Place, string>> = {
   scripts: "Search scripts",
+  assets: "Search assets",
   plugins: "Search Plugins",
   store: "Search Plugins",
 };

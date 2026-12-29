@@ -16,7 +16,7 @@ use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
-    Account, AccountView, App, Desk, Match, Panel, Permit, Person, ProjectId, ProjectView,
+    Account, AccountView, App, Assets, Desk, Match, Panel, Permit, Person, ProjectId, ProjectView,
     Reported, ScriptId, ScriptKey, ScriptView, Servers, SlotsChange, Store, Window,
 };
 use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, Surface, View, WasmHash};
@@ -79,6 +79,29 @@ fn rename_project(app: AppHandle, desk: Managed, project: ProjectId, name: Strin
 #[tauri::command(async)]
 fn script_views(window: WebviewWindow, desk: Managed, query: String) -> Reported<Vec<ScriptView>> {
     desk.script_views(&windows::project_of(window.label())?, &query)
+}
+
+/// The files in the project of this window.
+#[tauri::command(async)]
+fn assets(window: WebviewWindow, desk: Managed) -> Reported<Assets> {
+    desk.assets(&windows::project_of(window.label())?)
+}
+
+#[tauri::command(async)]
+fn asset(window: WebviewWindow, desk: Managed, path: String) -> Reported<Response> {
+    let file = desk.asset(&windows::project_of(window.label())?, &path)?;
+    let bytes = fs::read(file).map_err(|error| error.to_string())?;
+    Ok(Response::new(bytes))
+}
+
+/// Shows it in the file manager of this PC, where a person can add files.
+#[tauri::command(async)]
+fn open_project_folder(window: WebviewWindow, desk: Managed) -> Reported<()> {
+    let folder = desk.project_folder(&windows::project_of(window.label())?)?;
+    if !folder.is_dir() {
+        return Err("the folder of this Project is not there".to_owned());
+    }
+    browser::open(&folder).map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
@@ -716,6 +739,9 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         rename_project,
         rename_script,
         delete_script,
+        assets,
+        asset,
+        open_project_folder,
         unregister_project,
         open_project,
         create_script,
@@ -803,7 +829,7 @@ fn main() -> tauri::Result<()> {
                 auth: &server("VIIIV_AUTH_URL", Servers::OFFICIAL.auth),
                 api: &server("VIIIV_API_URL", Servers::OFFICIAL.api),
             };
-            let account = Account::open(&dir, servers, Box::new(browser::open))?;
+            let account = Account::open(&dir, servers, Box::new(|url: &str| browser::open(url)))?;
             let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
             app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
             app.manage(Joined::new(&dir));

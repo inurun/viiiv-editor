@@ -165,7 +165,14 @@ export function Shell({ model }: { model: Model }) {
                   workspace={workspace}
                 />
               )}
-              {screen === "assets" && <AssetsScreen />}
+              {screen === "assets" && (
+                <AssetsScreen
+                  assets={model.assets}
+                  key={project?.id}
+                  project={project?.id ?? ""}
+                  query={query}
+                />
+              )}
               {screen === "plugins" && (
                 <PluginsScreen isOnline={isOnline} query={query} workspace={workspace} />
               )}

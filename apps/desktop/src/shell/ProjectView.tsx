@@ -32,6 +32,7 @@ export function ProjectView({ id }: { id: string }) {
           rename: (script, to) => close(script, () => ipc.renameScript(script, to), to),
           remove: (script) => close(script, () => ipc.deleteScript(script), null),
         },
+        assets: ipc,
         describeScripts: ipc.scriptViews,
         banner: error && (
           <Banner>

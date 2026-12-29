@@ -9,6 +9,7 @@ use viiiv_core::Namespace;
 use viiiv_plugin_host::{Address, Manifest, PluginId, Settings, Surface, WasmHash};
 
 use crate::app::{App, AppView};
+use crate::assets::{self, Assets};
 use crate::people::Change;
 use crate::projects::{ProjectId, ProjectView, Projects, ScriptId, ScriptKey, ScriptView};
 use crate::seat::{Opened, Seat};
@@ -169,6 +170,20 @@ impl Desk {
             }
         }
         Ok(views)
+    }
+
+    /// The sound, images and video that a person has put into the project.
+    pub fn assets(&self, id: &ProjectId) -> Reported<Assets> {
+        Ok(assets::list(&self.project_folder(id)?))
+    }
+
+    /// The file of one of them, small enough to show.
+    pub fn asset(&self, id: &ProjectId, path: &str) -> Reported<PathBuf> {
+        assets::find(&self.project_folder(id)?, path)
+    }
+
+    pub fn project_folder(&self, id: &ProjectId) -> Reported<PathBuf> {
+        self.list()?.root(id)
     }
 
     /// Takes a registered folder off the list and closes its scripts. The files stay.

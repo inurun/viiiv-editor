@@ -14,6 +14,7 @@ use tracing::{info, warn};
 use viiiv_core::{Kind, Namespace, Row, RowId, Script};
 use viiiv_plugin_host::{is_portable_name, is_shown};
 
+use crate::assets::millis;
 use crate::desk::Reported;
 use crate::private::save_private;
 use crate::session::{Session, describe};
@@ -266,11 +267,6 @@ fn shorten(text: &str) -> Box<str> {
     text.chars().take(MAX_PREVIEW_CHARS).collect()
 }
 
-fn millis(time: SystemTime) -> Option<u64> {
-    let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-    since.as_millis().try_into().ok()
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     id: ProjectId,
@@ -444,10 +440,7 @@ impl Projects {
         speakers: &[Namespace],
         query: &str,
     ) -> Reported<Vec<ScriptView>> {
-        let entries = self.entries();
-        let entry = entries.iter().find(|entry| entry.id == *id);
-        let root = self.root_of(entry.ok_or(NO_PROJECT)?);
-        drop(entries);
+        let root = self.root(id)?;
         let folder = root.join(SCRIPTS);
         let view = |id: ScriptId| {
             let folder = folder.join(id.as_str());
@@ -610,6 +603,13 @@ impl Projects {
         } else {
             Err(NO_SCRIPT.to_owned())
         }
+    }
+
+    /// The folder of a project. No device may see its path.
+    pub(crate) fn root(&self, id: &ProjectId) -> Reported<PathBuf> {
+        let entries = self.entries();
+        let entry = entries.iter().find(|entry| entry.id == *id);
+        Ok(self.root_of(entry.ok_or(NO_PROJECT)?))
     }
 
     fn root_of(&self, entry: &Entry) -> PathBuf {

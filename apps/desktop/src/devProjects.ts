@@ -1,4 +1,4 @@
-import type { Project, Subject } from "./ipc";
+import type { Assets, Project, Subject } from "./ipc";
 
 const DEFAULT = "default";
 const DAY_MS = 86_400_000;
@@ -78,7 +78,36 @@ type Args = {
   changed: () => void;
 };
 
+// Sound of silence, and one pixel.
+const FILES: Record<string, string> = {
+  "assets/Door.wav": "UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQgAAAAAAAAAAAAAAA==",
+  "assets/Rain.wav": "UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQgAAAAAAAAAAAAAAA==",
+  "assets/faces/Test face.png":
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+};
+
+const decode = (base64: string) =>
+  Uint8Array.from(atob(base64), (byte) => byte.codePointAt(0)!).buffer;
+
+const assets = (): Assets => ({
+  isCut: false,
+  files: projectOf().isDefault
+    ? Object.entries(FILES).map(([path, base64]) => ({
+        path,
+        media: path.endsWith(".wav") ? "audio" : "image",
+        bytes: decode(base64).byteLength,
+        editedMs: Date.now() - DAY_MS,
+      }))
+    : [],
+});
+
 const commands: Record<string, (args: Args) => unknown> = {
+  assets,
+  asset({ path }) {
+    if (!FILES[path]) throw "this file does not exist";
+    return decode(FILES[path]);
+  },
+  open_project_folder() {},
   projects() {
     projectOf();
     return projects;
