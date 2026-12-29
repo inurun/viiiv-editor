@@ -165,6 +165,22 @@ describe("one Host", { concurrency: false }, () => {
     }
   });
 
+  test("more than the Host takes at once is refused, and the connection stays", () =>
+    withHost(1, async (host, start) => {
+      const phone = await start();
+      const { insert, error, waiting } = phone.workspace();
+      const states: string[] = [];
+      phone.host.state.subscribe(() => states.push(phone.host.state.get()));
+      assert.equal(await insert(1, "line", ["あ".repeat(350_000)]), null);
+      assert.match(error.get(), /分けて/);
+      assert.equal(waiting.get(), 0);
+      // Close to the limit.
+      assert.equal(await insert(1, "line", ["a".repeat(1_044_000), "b"]), 3);
+      assert.equal(await phone.edit(1, "after"), undefined);
+      assert.equal((await host.rows(0, 9)).rows[0]!.text, "after");
+      assert.deepEqual(states, []);
+    }));
+
   test("a phone sets a time on the timeline and imports lines", () =>
     withHost(3, async (_host, start) => {
       const phone = await start();

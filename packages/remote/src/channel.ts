@@ -11,6 +11,10 @@ const END_OF_JSON = 1;
 const END_OF_BYTES = 2;
 const FRAGMENT_BYTES = 16 * 1024;
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+// The Host ends the connection at 1 MiB. The rest is for what grows when a request is repeated.
+export const MAX_REQUEST_BYTES = 1024 * 1024 - 4 * 1024;
+
+export const encode = (message: unknown) => new TextEncoder().encode(JSON.stringify(message));
 
 export type Received = { json: unknown } | { bytes: Uint8Array };
 
@@ -34,7 +38,7 @@ function createChannel({ seal, open }: Transport) {
 
   return {
     seal(message: unknown) {
-      const bytes = new TextEncoder().encode(JSON.stringify(message));
+      const bytes = encode(message);
       const frames: Uint8Array<ArrayBuffer>[] = [];
       for (let at = 0; at < bytes.length; at += FRAGMENT_BYTES) {
         const isLast = at + FRAGMENT_BYTES >= bytes.length;
