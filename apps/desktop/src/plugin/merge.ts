@@ -5,12 +5,13 @@ type Control = Extract<UiNode, { slot: string }>;
 const valueOf = (node: Control): SlotValue => ("values" in node ? node.values : node.value);
 const isEqual = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-// One tree for several rows: what all of them have, and which slots differ. Null if they share no slot.
+// One tree for several rows: what all of them have, and which slots differ, with the options that some rows have.
+// Null if they share no slot.
 // What acts on one row, such as a button or the reading of its text, is left out.
 export function mergeTrees(trees: readonly (readonly UiNode[])[]) {
   const [first, ...others] = trees;
   if (!first) return null;
-  const mixed = new Set<string>();
+  const mixed = new Map<string, readonly string[]>();
   const known = others.map((nodes) => new Map(nodes.map((node) => [node.id, node])));
 
   const nodes = first.flatMap((node): UiNode[] => {
@@ -27,13 +28,14 @@ export function mergeTrees(trees: readonly (readonly UiNode[])[]) {
     );
     if (controls.length < same.length) return [];
     if (controls.every((other) => isEqual(valueOf(other), valueOf(node)))) return [node];
-    mixed.add(node.slot);
+    mixed.set(node.slot, []);
     switch (node.kind) {
       case "toggle-group": {
         const used = new Set([node, ...controls].flatMap((it) => valueOf(it) as string[]));
         const values = node.options.flatMap(({ value }) => (used.has(value) ? [value] : []));
-        // Those that some rows have, which may be more than one row can.
-        return [{ ...node, values, isMultiple: true }];
+        // They may be more than one row can have, so they are not the values of the group.
+        mixed.set(node.slot, values);
+        return [{ ...node, values: [] }];
       }
       case "select":
         return [{ ...node, value: null }];

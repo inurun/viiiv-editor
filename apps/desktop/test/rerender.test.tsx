@@ -334,7 +334,9 @@ test("a line goes between two rows, and before the first one, without rendering 
   expect(entry(5).nextElementSibling!.contains(labeled("Next line"))).toBe(true);
   expect(document.activeElement).toBe(labeled("Next line"));
   await pressAndWait("Insert a line at the start");
-  expect(labeled("Next line").closest(".entry")!.nextElementSibling).toBe(entry(1));
+  const form = labeled("Next line").closest(".entry")!;
+  expect(form.nextElementSibling).toBe(entry(1));
+  expect(form.parentElement!.style.transform).toBe("translateY(0px)");
   host.sent.length = 0;
   await settle(() => type(labeled("Next line"), "first"));
   await settle(() => enter(labeled("Next line")));

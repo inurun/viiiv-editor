@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import type { Workspace } from "@viiiv/client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { formatDay } from "../day";
 import type { ScriptView } from "../ipc";
@@ -31,6 +31,19 @@ const nameOnly = (id: string): ScriptView => ({
   found: null,
 });
 
+// The Host reads every Script for each query.
+const TYPING_MS = 250;
+
+function useSettled(query: string) {
+  const [settled, setSettled] = useState(query);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(query), TYPING_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+  // Nothing to search for needs no wait.
+  return query === "" ? "" : settled;
+}
+
 export function ScriptsScreen({
   project,
   scripts,
@@ -51,15 +64,17 @@ export function ScriptsScreen({
 }) {
   const starts = useStarts(workspace);
   const [order, setOrder] = useState<Order>("edited");
+  const asked = useSettled(query);
   const { data, error } = useQuery({
-    queryKey: ["scripts", project, scripts, query],
-    queryFn: () => describe?.(query) ?? null,
+    queryKey: ["scripts", project, scripts, asked],
+    queryFn: async () => describe && { views: await describe(asked), query: asked },
     // The Scripts change while this is not on the screen.
     gcTime: 0,
     placeholderData: (previous) => previous,
   });
-  const views = data ?? scripts.map(nameOnly);
-  const wanted = query.trim().toLowerCase();
+  // What is shown always belongs to one query, also while a person types the next one.
+  const { views, query: answered } = data ?? { views: scripts.map(nameOnly), query };
+  const wanted = answered.trim().toLowerCase();
   const found = views.filter(
     ({ id, found: text }) => text !== null || id.toLowerCase().includes(wanted),
   );

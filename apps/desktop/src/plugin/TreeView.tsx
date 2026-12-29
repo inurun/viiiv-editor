@@ -27,8 +27,8 @@ type Props<Kind extends UiNode["kind"]> = {
 // Tells that a name has to fit in a circle.
 export const ShortNames = createContext(false);
 
-// The slots of a tree that stands for several rows which do not agree.
-export const MixedSlots = createContext<ReadonlySet<string>>(new Set());
+// The slots of a tree that stands for several rows which do not agree, with the options that some of them have.
+export const MixedSlots = createContext<ReadonlyMap<string, readonly string[]>>(new Map());
 
 const Mixed = ({ slot }: { slot: string }) =>
   use(MixedSlots).has(slot) ? <span className="note">Mixed</span> : null;
@@ -138,18 +138,20 @@ function ToggleSlot({ node, slots }: Props<"toggle-group">) {
   const slot = useSlot(slots, node.slot);
   const values = slotValue<readonly string[]>(slot, node.values, []);
   const isShort = use(ShortNames);
-  const isMixed = use(MixedSlots).has(node.slot) && !slot;
+  // Only shown. What a person presses applies to all rows and starts from nothing.
+  const used = use(MixedSlots).get(node.slot);
+  const isMixed = used !== undefined && !slot;
   return (
     <div className={`inline${isMixed ? " mixed" : ""}`}>
       <span>{node.label}</span>
       <Toggles
         label={node.label}
         onPress={(value) => {
-          slots.input(node.slot, toggled(node, isMixed ? [] : values, value));
+          slots.input(node.slot, toggled(node, values, value));
           void slots.commit(node.slot);
         }}
         options={isShort ? node.options.map(shorten) : node.options}
-        values={values}
+        values={isMixed ? used : values}
       />
       {!isShort && <Mixed slot={node.slot} />}
       <Rejection slots={slots} slotKey={node.slot} />

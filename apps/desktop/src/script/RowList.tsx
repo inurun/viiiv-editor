@@ -101,10 +101,12 @@ export function RowList({
   // A section is as high as ever while it is selected.
   const isTall = useRow(rows, selected.id)?.kind !== "section" && selected.index >= 0;
 
+  const isDraftAbove =
+    after === TOP ? view.start > 0 : followed.index >= 0 && followed.index < view.start;
   // The forms above the loaded rows still take their place.
   const above =
     (isTall && selected.index < view.start ? FORM_HEIGHT - ROW_HEIGHT : 0) +
-    ((after === TOP || followed.index >= 0) && followed.index < view.start ? FORM_HEIGHT : 0);
+    (isDraftAbove ? FORM_HEIGHT : 0);
 
   // The list comes back to where it was, since only these rows are loaded.
   useLayoutEffect(() => {

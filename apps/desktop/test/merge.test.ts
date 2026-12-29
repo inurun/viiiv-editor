@@ -33,11 +33,14 @@ const tree = (speaker: string, speed: number, extra: UiNode[] = []): UiNode[] =>
 
 test("rows that agree are shown as one, and what differs is told", () => {
   const same = mergeTrees([tree("a", 0.5), tree("a", 0.5)])!;
-  expect([...same.mixed]).toEqual([]);
+  expect(same.mixed.size).toBe(0);
   expect(same.nodes).toEqual(tree("a", 0.5));
   const { nodes, mixed } = mergeTrees([tree("c", 0.5), tree("a", 2), tree("a", 2)])!;
-  expect([...mixed]).toEqual(["speaker", "speed"]);
-  expect(nodes).toMatchObject([{}, { values: ["a", "c"] }, { value: 1 }]);
+  expect([...mixed]).toEqual([
+    ["speaker", ["a", "c"]],
+    ["speed", []],
+  ]);
+  expect(nodes).toMatchObject([{}, { values: [], isMultiple: false }, { value: 1 }]);
 });
 
 test("what only some rows have, and what acts on one, is left out", () => {

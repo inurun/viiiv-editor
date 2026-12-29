@@ -128,7 +128,9 @@ function ManyBody({
   }, [workspace, surface, plugin, rows]);
   return (
     <div className="plugin">
-      <MixedSlots value={new Set([...mixed].map((slot) => pluginSlot(view, plugin, slot)))}>
+      <MixedSlots
+        value={new Map([...mixed].map(([slot, used]) => [pluginSlot(view, plugin, slot), used]))}
+      >
         <TreeView
           act={() => {}}
           play={() => {}}

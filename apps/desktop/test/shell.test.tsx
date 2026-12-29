@@ -353,7 +353,11 @@ test("the Scripts tell what is in them, and are found by their lines", async () 
   await act(() => vi.waitFor(() => expect(listed().join()).toContain("Hello")));
   const search = container.querySelector<HTMLInputElement>("[type=search]")!;
   await type(search, "LOVELY");
-  await act(() => vi.waitFor(() => expect(listed()).toHaveLength(1)));
+  await vi.waitFor(async () => {
+    // What the timer changes is rendered only at the end of an act.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(listed()).toHaveLength(1);
+  });
   expect(container.querySelector("tbody mark")!.textContent).toBe("lovely");
   await type(search, "");
 });
