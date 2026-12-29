@@ -686,10 +686,12 @@ fn only_the_cloud_ends_a_session() {
     let fixture = Fixture::signed_in();
     let nowhere = servers("http://127.0.0.1:1");
     let offline = Account::open(fixture.dir.path(), nowhere, Box::new(|_| Ok(()))).unwrap();
-    let start = Instant::now();
     let reason = NoToken::Unavailable("offline".to_owned());
     assert!(offline.token(Resource::Api).err() == Some(reason));
-    assert!(start.elapsed() < RESEND_LIMIT / 2, "nothing was sent");
+    // Not measured in time, because Windows takes seconds to refuse a connection.
+    let failure = offline.cloud.auth(TOKEN, &[]).unwrap_err();
+    assert_eq!(failure, Failure::Offline);
+    assert!(!failure.leaves_doubt(), "nothing was sent");
 }
 
 #[test]

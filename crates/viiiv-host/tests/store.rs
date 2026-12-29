@@ -147,6 +147,8 @@ impl Host {
     }
 
     fn start() -> Self {
+        // Builds the plugin first: a process that starts holds the lock of a script open for a moment.
+        wasm("none");
         let dir = tempfile::tempdir().unwrap();
         let server = Server::start();
         Self::open(dir, server)
