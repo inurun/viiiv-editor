@@ -6,6 +6,7 @@ import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
 import { useState } from "react";
 
 import type { Match } from "../ipc";
+import { isComposing } from "../keys";
 import { Button, CloseButton, IconButton } from "../ui/Button";
 import { TextField } from "../ui/Field";
 import { EmptyState, ErrorText } from "../ui/Notice";
@@ -49,7 +50,7 @@ export function FindBar({
     <form
       aria-label="検索と置換"
       className="find-bar"
-      onKeyDown={(event) => event.key === "Escape" && close()}
+      onKeyDown={(event) => !isComposing(event) && event.key === "Escape" && close()}
       onSubmit={(event) => {
         event.preventDefault();
         find.next();
@@ -93,7 +94,7 @@ export function FindBar({
           <div className="inline">
             <Replacement find={find} />
             <Button
-              disabled={!current || find.isPending}
+              disabled={!current || !find.canReplace}
               onClick={() => current && find.replace(current)}
             >
               置換
@@ -138,8 +139,8 @@ export function FindPanel({ find, jump }: { find: Find; jump: Jump }) {
       <ul className="matches">
         {matches?.map((match) => (
           <li key={match.id}>
-            <MatchButton jump={jump} match={match} query={query} />
-            <Button disabled={find.isPending} onClick={() => find.replace(match)}>
+            <MatchButton jump={jump} match={match} query={find.found} />
+            <Button disabled={!find.canReplace} onClick={() => find.replace(match)}>
               置換
             </Button>
           </li>

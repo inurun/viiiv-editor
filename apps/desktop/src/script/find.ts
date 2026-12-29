@@ -16,9 +16,9 @@ export function useFind(session: Session | null, jump: Jump) {
   const { mutate, error, isPending } = useAction();
   const matches = found?.matches ?? null;
 
-  async function search() {
-    const next = (await session?.search(query)) ?? [];
-    setFound({ query, matches: next });
+  async function search(wanted: string) {
+    const next = (await session?.search(wanted)) ?? [];
+    setFound({ query: wanted, matches: next });
     setAt((old) => Math.min(old, Math.max(next.length - 1, 0)));
     return next;
   }
@@ -37,6 +37,10 @@ export function useFind(session: Session | null, jump: Jump) {
     setReplacement,
     // Null until something was looked for.
     matches,
+    // What the matches are of. The person may have typed something else since.
+    found: found?.query ?? "",
+    // Whether the matches are of what is typed now.
+    canReplace: query !== "" && found?.query === query && !isPending,
     at,
     error,
     isPending,
@@ -47,26 +51,30 @@ export function useFind(session: Session | null, jump: Jump) {
       if (found?.query === query) return step(1);
       mutate(async () => {
         setAt(0);
-        const [first] = await search();
+        const [first] = await search(query);
         if (first) jump(first);
       });
     },
-    find: () => mutate(search),
-    replaceAll: () =>
+    find: () => mutate(() => search(query)),
+    replaceAll() {
+      if (query === "") return;
       mutate(async () => {
-        if (await session?.replace(query, replacement)) await search();
-      }),
-    replace: ({ id }: Match) =>
+        if (await session?.replace(query, replacement)) await search(query);
+      });
+    },
+    replace({ id }: Match) {
+      if (!session || !found || query === "" || query !== found.query) return;
+      const wanted = found.query;
       mutate(async () => {
-        if (!session) return;
         // Somebody may have changed the row since it was found.
-        const now = (await session.search(query)).find((match) => match.id === id);
+        const now = (await session.search(wanted)).find((match) => match.id === id);
         if (now) {
-          session.slots.input(textSlot(id), now.text.split(query).join(replacement));
+          session.slots.input(textSlot(id), now.text.split(wanted).join(replacement));
           await session.slots.commit(textSlot(id));
         }
-        await search();
-      }),
+        await search(wanted);
+      });
+    },
   };
 }
 

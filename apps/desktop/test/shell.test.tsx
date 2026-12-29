@@ -147,6 +147,48 @@ test("several lines are pasted only after a look, and undone together", async ()
   expect(lines()).toEqual(before);
 });
 
+test("replacing needs matches of what is typed now", async () => {
+  const before = lines();
+  await press("検索と置換");
+  await press("置換");
+  const bar = document.querySelector<HTMLFormElement>(".find-bar")!;
+  const replace = () =>
+    [...bar.querySelectorAll("button")].find(({ textContent }) => textContent === "置換")!;
+  const search = () =>
+    act(async () => {
+      bar.requestSubmit();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  await type(field("検索"), "一");
+  await type(field("置き換える文字"), "壱");
+  expect(replace().disabled).toBe(true);
+  await search();
+  expect(replace().disabled).toBe(false);
+  for (const query of ["", "二"]) {
+    await type(field("検索"), query);
+    expect(replace().disabled).toBe(true);
+    await act(async () => replace().click());
+    expect(lines()).toEqual(before);
+  }
+  await type(field("検索"), "一");
+  await act(async () => {
+    replace().click();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  });
+  expect(lines()).toEqual(["壱", ...before.slice(1)]);
+
+  const escape = (isComposing: boolean) =>
+    act(async () =>
+      field("検索").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, isComposing }),
+      ),
+    );
+  await escape(true);
+  expect(document.querySelector(".find-bar")).not.toBeNull();
+  await escape(false);
+  expect(document.querySelector(".find-bar")).toBeNull();
+});
+
 test("the Script stays where it was after a look at another screen", async () => {
   await press("demo-50000");
   await hasRows(50_000);
