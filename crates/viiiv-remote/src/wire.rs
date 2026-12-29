@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, Namespace, NewRow, RowId, Time, Ver};
 use viiiv_host::{
     AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Session,
-    SlotsChange, Store,
+    ShortcutsView, SlotsChange, Store,
 };
 use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, View, WasmHash};
 
@@ -58,6 +58,9 @@ pub(crate) enum FromDevice {
     /// Asks for the store and the account now and after every change.
     /// It is answered with `ToDevice::Store` and `ToDevice::Account`.
     WatchStore,
+    /// Asks for the shortcuts of plugins that the device may run, now and after every change. A device without keys never does.
+    /// It is answered with `ToDevice::Shortcuts`. The keys that people have chosen are never sent in any direction.
+    WatchShortcuts,
     /// It is answered with `ToDevice::Managed`. The device never sends it again by itself.
     Manage {
         id: u32,
@@ -411,6 +414,9 @@ pub(crate) enum ToDevice<'a> {
     },
     Account {
         account: AccountView,
+    },
+    Shortcuts {
+        plugins: Vec<ShortcutsView>,
     },
     /// Follows the store that the action changed.
     Managed {

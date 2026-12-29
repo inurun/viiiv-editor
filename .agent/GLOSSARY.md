@@ -55,7 +55,9 @@
 | **Manifest**         | Plugin が自分の識別子・区分・名前空間・Surface・Capability・ショートカットを申告する宣言。Host が保存し、使っていない Plugin はこれだけを持つ |
 | **Surface**          | Plugin が UI を表示する場所（`inspector`、`bottom-panel`、`export-target` など 13 種） |
 | **Capability**       | Host が Plugin に許可制で貸し出す外部アクセス手段                                                                                    |
+| **コマンド** | キーで始められる操作。ID は、本体が `core.` か `editor.` で始まる名前、Plugin が `<Plugin の ID>.<名前>` |
 | **ショートカット** | Plugin が Manifest で宣言するコマンド。どの Surface のどのアクションかと、使える場所、候補のキーを持つ |
+| **キー割り当て** | コマンドとキーの対応（Keybinding）。人が選んだものは PC ごとに Host が持つ |
 | **Plugin Data**      | Plugin・PC・接続先ごとに Host が持つ、取り直せるデータ（話者一覧など）。Project には含めない                                                          |
 | **Conformance Test** | Plugin が契約を満たすかを検証するテスト／チェッカー                                                                                      |
 | **Job**              | Plugin が頼み、Host が実行する非同期タスク（外部プログラムの実行、HTTP 通信、書き出し）                                                                                                 |

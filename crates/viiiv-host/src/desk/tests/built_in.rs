@@ -344,3 +344,47 @@ fn voices_become_one_file_at_their_times() {
     fs::remove_file(&file).unwrap();
     fails("明日");
 }
+
+#[test]
+fn a_shortcut_does_what_the_button_does_until_the_plugin_may_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::start(dir.path()).using("viiiv.timeline");
+    let row = client.insert("one");
+    let shortcuts = || {
+        let views = client.desk.shortcuts(|_| true).unwrap();
+        let views = serde_json::to_value(views).unwrap();
+        let mut views = views.as_array().unwrap().iter();
+        let view = views.find(|view| view["id"] == client.plugin.as_str());
+        view.map(|view| view["shortcuts"].clone())
+    };
+    let view = View {
+        surface: Surface::BottomPanel,
+        row: Some(row),
+    };
+    client
+        .set(view, "position", SlotValue::Number(1_500.0))
+        .unwrap();
+    let start = shortcuts().unwrap()[0]["action"].clone();
+    client.press(view, start.as_str().unwrap()).unwrap();
+    let time = client.seat.with(|session| session.row(row).unwrap().time);
+    assert_eq!(time.unwrap().start_ms(), Some(1_500));
+
+    client.set_enabled(false);
+    assert_eq!(shortcuts(), None);
+    assert!(client.press(view, start.as_str().unwrap()).is_err());
+}
+
+#[test]
+fn shortcuts_of_a_plugin_that_waits_for_approval_are_not_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::start(dir.path()).using("viiiv.audio-export");
+    let has_any = || {
+        let views = client.desk.shortcuts(|_| true).unwrap();
+        let views = serde_json::to_value(views).unwrap();
+        let mut views = views.as_array().unwrap().iter();
+        views.any(|view| view["id"] == client.plugin.as_str())
+    };
+    assert!(!has_any());
+    client.approve();
+    assert!(has_any());
+}

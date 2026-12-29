@@ -16,11 +16,13 @@ const PROJECT: &str = "project-";
 const JOINED: &str = "joined-";
 /// All that the page of a joined Host may ask of this PC, since it works on what another PC sends.
 /// The account page is the same for everybody, so nothing from there leads to another one.
-const OF_JOINED: [&str; 4] = [
+const OF_JOINED: [&str; 6] = [
     "subject",
     "joined_paired",
     "joined_opened",
     "open_account_page",
+    "keybindings",
+    "watch_keybindings",
 ];
 /// What the others at a script call this PC.
 const NAME: &str = "PC";
@@ -223,6 +225,9 @@ mod tests {
             "account",
             "start_sign_in",
             "finish_sign_in",
+            "choose_keys",
+            "reset_keys",
+            "reset_all_keys",
         ] {
             assert!(!may_call(&joined, command), "{command}");
             assert!(may_call(MAIN, command) && may_call("project-a", command));

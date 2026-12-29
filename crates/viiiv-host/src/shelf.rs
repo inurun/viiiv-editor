@@ -9,8 +9,8 @@ use tracing::{info, warn};
 use viiiv_core::Namespace;
 use viiiv_plugin_host::{
     Address, Capability, Catalog, Category, Entry, Error, Folders, Installed, Limits, Manifest,
-    Origin, Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Source,
-    Surface, Tier, Wasm, WasmHash, download, read_wasm, stage,
+    Origin, Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Shortcut,
+    Source, Surface, Tier, Wasm, WasmHash, download, read_wasm, stage,
 };
 
 use crate::projects::ScriptKey;
@@ -69,6 +69,7 @@ pub struct PluginView {
     category: Category,
     /// Where it shows something while it is enabled.
     surfaces: Vec<Surface>,
+    shortcuts: Vec<Shortcut>,
     version: String,
     tier: Tier,
     is_sideloaded: bool,
@@ -79,6 +80,15 @@ pub struct PluginView {
     update: Option<OfferView>,
     /// The store has this plugin in another tier, so it is no update.
     moved_to: Option<Tier>,
+}
+
+/// What a person can start with keys now.
+#[derive(Serialize)]
+pub struct ShortcutsView {
+    id: PluginId,
+    name: String,
+    tier: Tier,
+    shortcuts: Vec<Shortcut>,
 }
 
 #[derive(Serialize)]
@@ -252,6 +262,23 @@ impl Shelf {
             offers: offers.iter().filter(is_new).map(|o| (*o).into()).collect(),
             catalog: state.catalog_state.clone(),
         }
+    }
+
+    /// The shortcuts on the surfaces that `may_use` allows. Those of a disabled plugin, or of one that waits for approval, are left out.
+    pub(crate) fn shortcuts(&self, may_use: impl Fn(Surface) -> bool) -> Vec<ShortcutsView> {
+        let plugins = self.view().plugins.into_iter();
+        let ready = plugins.filter(|plugin| plugin.is_enabled && plugin.pending.is_empty());
+        let views = ready.map(|plugin| {
+            let mut shortcuts = plugin.shortcuts;
+            shortcuts.retain(|shortcut| may_use(shortcut.surface));
+            ShortcutsView {
+                id: plugin.id,
+                name: plugin.name,
+                tier: plugin.tier,
+                shortcuts,
+            }
+        });
+        views.filter(|view| !view.shortcuts.is_empty()).collect()
     }
 
     /// The newest offer of every plugin. Only this app can bring a new built-in plugin.
@@ -536,6 +563,7 @@ impl State {
             description: offer.map_or_else(String::new, |offer| offer.description.clone()),
             category: offer.map_or_else(|| Category::of(&surfaces), |offer| offer.category),
             surfaces,
+            shortcuts: manifest.shortcuts.clone(),
             version: manifest.version.to_string(),
             tier: manifest.tier,
             is_sideloaded: self.is_sideloaded(&manifest.id),

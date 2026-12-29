@@ -13,7 +13,7 @@ use crate::assets::{self, Assets};
 use crate::people::Change;
 use crate::projects::{ProjectId, ProjectView, Projects, ScriptId, ScriptKey, ScriptView};
 use crate::seat::{Opened, Seat};
-use crate::shelf::{Shelf, StoreView};
+use crate::shelf::{Shelf, ShortcutsView, StoreView};
 
 /// The catalog of the last release. Whoever can publish one there decides about the tiers of plugins.
 const CATALOG: &str =
@@ -66,16 +66,16 @@ pub struct Desk {
 }
 
 #[derive(Default)]
-struct Watchers(Mutex<HashMap<String, Watcher>>);
+pub(crate) struct Watchers(Mutex<HashMap<String, Watcher>>);
 
 type Watcher = Box<dyn Fn() + Send>;
 
 impl Watchers {
-    fn add(&self, name: &str, changed: impl Fn() + Send + 'static) {
+    pub(crate) fn add(&self, name: &str, changed: impl Fn() + Send + 'static) {
         self.lock().insert(name.to_owned(), Box::new(changed));
     }
 
-    fn tell(&self) {
+    pub(crate) fn tell(&self) {
         self.lock().values().for_each(|changed| changed());
     }
 
@@ -367,6 +367,11 @@ impl Desk {
             app: self.app.view(),
             plugins: self.shelf()?.view(),
         })
+    }
+
+    /// The shortcuts of plugins that can run now, on the surfaces that `may_use` allows.
+    pub fn shortcuts(&self, may_use: impl Fn(Surface) -> bool) -> Reported<Vec<ShortcutsView>> {
+        Ok(self.shelf()?.shortcuts(may_use))
     }
 
     /// Asks for new plugins and a new version of the app. The store shows what comes of it.

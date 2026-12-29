@@ -6,7 +6,7 @@ mod log;
 mod update;
 mod windows;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::sync::Arc;
 
@@ -16,10 +16,12 @@ use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
-    Account, AccountView, App, Assets, Desk, Match, Panel, Permit, Person, ProjectId, ProjectView,
-    Reported, ScriptId, ScriptKey, ScriptView, Servers, SlotsChange, Store, Window,
+    Account, AccountView, App, Assets, Desk, Keybindings, Match, Panel, Permit, Person, ProjectId,
+    ProjectView, Reported, ScriptId, ScriptKey, ScriptView, Servers, SlotsChange, Store, Window,
 };
-use viiiv_plugin_host::{Capability, Event, Origin, PluginId, SlotValue, Surface, View, WasmHash};
+use viiiv_plugin_host::{
+    Capability, Event, Keys, Origin, PluginId, SlotValue, Surface, View, WasmHash,
+};
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
 
 use crate::joined::{Joined, JoinedHost, JoinedName};
@@ -680,6 +682,35 @@ fn watch_account(window: WebviewWindow, account: SignedIn, changed: Channel<()>)
     });
 }
 
+/// The window of a joined Host uses them too, but cannot change them.
+#[tauri::command(async)]
+fn keybindings(bindings: State<Keybindings>) -> Reported<BTreeMap<String, Option<Keys>>> {
+    bindings.chosen()
+}
+
+#[tauri::command(async)]
+fn watch_keybindings(window: WebviewWindow, bindings: State<Keybindings>, changed: Channel<()>) {
+    bindings.watch(window.label(), move || {
+        let _ = changed.send(());
+    });
+}
+
+/// `keys` is null for a command that shall have none.
+#[tauri::command(async)]
+fn choose_keys(bindings: State<Keybindings>, command: String, keys: Option<Keys>) -> Reported<()> {
+    bindings.choose(command, keys)
+}
+
+#[tauri::command(async)]
+fn reset_keys(bindings: State<Keybindings>, command: String) -> Reported<()> {
+    bindings.reset(&command)
+}
+
+#[tauri::command(async)]
+fn reset_all_keys(bindings: State<Keybindings>) -> Reported<()> {
+    bindings.reset_all()
+}
+
 /// The cloud must not take the threads that answer the other commands.
 async fn ask(
     account: SignedIn<'_>,
@@ -800,7 +831,12 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         cancel_sign_in,
         refresh_account,
         sign_out,
-        open_account_page
+        open_account_page,
+        keybindings,
+        watch_keybindings,
+        choose_keys,
+        reset_keys,
+        reset_all_keys
     ]
 }
 
@@ -833,6 +869,7 @@ fn main() -> tauri::Result<()> {
             let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
             app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
             app.manage(Joined::new(&dir));
+            app.manage(Keybindings::new(&dir));
             app.manage(Windows::default());
             app.manage(account);
             app.manage(desk);

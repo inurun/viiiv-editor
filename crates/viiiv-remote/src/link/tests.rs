@@ -1582,3 +1582,38 @@ fn devices_at_different_scripts_work_apart_and_at_the_same_one_see_each_other() 
     host.send(second.connection, CLOSED, &[]);
     while host.hear_a(&first, "people")["people"] != json!([]) {}
 }
+
+#[test]
+fn a_device_hears_only_of_shortcuts_that_it_may_run() {
+    let mut host = Host::start(1);
+    let ids = |message: &Value| -> Vec<String> {
+        let plugins = message["plugins"].as_array().unwrap().iter();
+        plugins
+            .map(|plugin| plugin["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let phone = host.pair(&guest(Scope::AllProjects));
+    host.tell(&phone, &json!({ "type": "watchShortcuts" }));
+    // The other plugins with shortcuts wait for an approval or are not installed.
+    let shortcuts = host.hear_a(&phone, "shortcuts");
+    assert_eq!(ids(&shortcuts), ["viiiv.subtitle", "viiiv.timeline"]);
+    assert_eq!(shortcuts["plugins"][0]["shortcuts"][0]["name"], "export");
+
+    let id: PluginId = "viiiv.subtitle".to_owned().try_into().unwrap();
+    let disabled = host.desk.decide(&id, |settings, manifest| {
+        settings.set_enabled(manifest, false)
+    });
+    disabled.unwrap();
+    let shortcuts = host.hear_a(&phone, "shortcuts");
+    assert_eq!(ids(&shortcuts), ["viiiv.timeline"]);
+
+    // A device that runs one anyway is refused.
+    let rows = host.show(&phone, None);
+    let view = json!({ "surface": "export-target", "row": null });
+    let action = json!({
+        "type": "act", "plugin": "viiiv.subtitle", "view": view, "action": "export",
+    });
+    host.tell(&phone, &request(&rows, 1, &action));
+    let error = host.hear_a(&phone, "reply")["error"].clone();
+    assert!(error.as_str().unwrap().contains("not enabled"), "{error}");
+}

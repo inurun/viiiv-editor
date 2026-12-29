@@ -157,6 +157,7 @@ enum Create {
 
 enum Errand {
     Watch,
+    WatchShortcuts,
     Wake,
     Manage(u32, Manage),
 }
@@ -245,6 +246,7 @@ impl Guest {
             guest: Arc::downgrade(&presence),
             is_stale: has_stale_store.clone(),
             shown: None,
+            shortcuts: None,
         };
         let rows = Rows {
             stage,
@@ -315,6 +317,7 @@ impl Guest {
                 offset,
             }),
             FromDevice::WatchStore => return self.run_errand(Errand::Watch),
+            FromDevice::WatchShortcuts => return self.run_errand(Errand::WatchShortcuts),
             FromDevice::Manage { id, action } => {
                 return self.run_errand(Errand::Manage(id, action));
             }
@@ -1087,6 +1090,8 @@ struct Keeper {
     is_stale: Stale,
     /// Nothing until the device asks for the store. The account comes with it.
     shown: Option<Kept>,
+    /// Nothing until the device asks for the shortcuts.
+    shortcuts: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -1106,6 +1111,10 @@ impl Keeper {
                     self.shown = Some(Kept::default());
                     self.update();
                 }
+                Errand::WatchShortcuts => {
+                    self.shortcuts = Some(Vec::new());
+                    self.update_shortcuts();
+                }
                 Errand::Wake => self.is_stale.woke(),
                 Errand::Manage(id, action) => {
                     let managed = if self.is_allowed() {
@@ -1123,6 +1132,7 @@ impl Keeper {
             }
             if self.is_stale.take() != 0 {
                 self.update();
+                self.update_shortcuts();
             }
         }
     }
@@ -1149,6 +1159,16 @@ impl Keeper {
         if let Ok(store) = self.stage.visit.desk.store() {
             let store = ToDevice::Store { store };
             self.stage.send_new(&mut shown.store, &store);
+        }
+    }
+
+    fn update_shortcuts(&mut self) {
+        let Some(shown) = &mut self.shortcuts else {
+            return;
+        };
+        let stage = &self.stage;
+        if let Ok(plugins) = stage.visit.desk.shortcuts(|surface| stage.may_use(surface)) {
+            stage.send_new(shown, &ToDevice::Shortcuts { plugins });
         }
     }
 
