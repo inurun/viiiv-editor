@@ -45,6 +45,27 @@ function start() {
   return { script, sent, load, reply, ...script.workspace };
 }
 
+test("a request that the Host would hang up on is refused here, and the next ones go on", async () => {
+  const { sent, script, reply, insert, slots, waiting, error } = start();
+  const before = sent.length;
+  // Three bytes each, so the number of characters alone would let it through.
+  const large = "あ".repeat(400_000);
+  assert.equal(await insert(1, "line", [large]), null);
+  assert.match(error.get(), /分けて/);
+  assert.deepEqual([sent.length, waiting.get(), script.isSettled()], [before, 0, true]);
+  slots.input("text:1", large);
+  await slots.commit("text:1");
+  assert.equal(slots.get("text:1")?.state, "rejected");
+  script.repeat();
+  assert.equal(sent.length, before);
+
+  const added = insert(1, "line", ["a", "b"]);
+  assert.equal(error.get(), "");
+  assert.deepEqual([sent.at(-1)!.seq, sent.at(-1)!.settled], [1, 0]);
+  reply(1, 4);
+  assert.equal(await added, 4);
+});
+
 test("what the screen refers to is told to the Host, and hears before the rows what is gone", () => {
   const { sent, load, hold, rows } = start();
   const heard: unknown[] = [];

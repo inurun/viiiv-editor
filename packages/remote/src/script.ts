@@ -20,6 +20,9 @@ import {
 } from "@viiiv/client";
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
+import { encode, MAX_REQUEST_BYTES } from "./channel.ts";
+
+const TOO_LARGE = "一度に送れる量（約 1 MB）を超えています。分けて入れてください";
 const FIRST_RANGE = { start: 0, count: 100 };
 
 // Shows of one connection. The Host tells how many it has answered.
@@ -164,6 +167,8 @@ export function createScript({
     const run = () =>
       new Promise<number | null>((resolve, reject) => {
         const made = { seq: seq + 1, base, action, resolve, reject };
+        // It would end the connection now and again each time it is repeated.
+        if (encode(messageOf(made)).length > MAX_REQUEST_BYTES) return reject(TOO_LARGE);
         seq = made.seq;
         pending.push(made);
         waiting.set(pending.length);
