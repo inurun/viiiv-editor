@@ -89,6 +89,10 @@ fn only_what_the_cloud_can_check_is_sent() {
         (3, NO_READING)
     );
     assert!(ask_about("\"readings\"", vec![row(4, "あ")]).0.is_none());
+
+    let long = "ア".repeat(MAX_READING_UNITS + 1);
+    let (_, skipped) = ask_about("\"readings\"", vec![read(1, "あ", "あ", &[&long])]);
+    assert_eq!(skipped[0].reason, READING_TOO_LONG);
 }
 
 #[test]
@@ -141,7 +145,8 @@ fn every_failure_says_what_to_do() {
     for (code, words) in [
         ("signed_out", "Sign in"),
         ("subscription_required", "Pro plan"),
-        ("rate_limited", "Wait a minute"),
+        ("rate_limit_exceeded", "reached its limit"),
+        ("rate_limited", "reached its limit"),
         ("offline", "connection"),
         ("ai_not_configured", "Try again later"),
         ("internal", "(internal)"),

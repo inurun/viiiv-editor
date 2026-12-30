@@ -286,7 +286,7 @@ fn a_check_that_fails_says_why_and_the_script_can_still_be_edited() {
     let mut words = HashSet::new();
     for (status, code, expected) in [
         (403, "subscription_required", "Pro plan"),
-        (429, "rate_limited", "Wait a minute"),
+        (429, "rate_limit_exceeded", "reached its limit"),
         (503, "ai_not_configured", "Try again later"),
         (500, "internal", "(internal)"),
     ] {

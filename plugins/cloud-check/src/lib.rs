@@ -23,6 +23,7 @@ const MAX_READING_UNITS: usize = 1_500;
 const MAX_MESSAGE_CHARS: usize = 300;
 
 const TOO_LONG: &str = "longer than 500 characters";
+const READING_TOO_LONG: &str = "reading longer than 1,500 characters";
 const NO_READING: &str = "no reading from VOICEVOX yet";
 const NOT_ANSWERED: &str = "not answered by the viiiv Cloud";
 
@@ -108,7 +109,7 @@ impl Kind {
             Self::Readings => {
                 let reading = reading_of(row).ok_or(NO_READING)?;
                 if units(&reading) > MAX_READING_UNITS {
-                    return Err(TOO_LONG);
+                    return Err(READING_TOO_LONG);
                 }
                 Ok(json!({ "id": id, "text": row.text, "reading": reading }))
             }
@@ -424,7 +425,9 @@ fn explain(code: &str) -> String {
             "Sign in to viiiv to use this check".into()
         }
         "subscription_required" => "This check needs the Pro plan".into(),
-        "rate_limited" => "Too many checks at once. Wait a minute, then try again".into(),
+        "rate_limit_exceeded" | "rate_limited" => {
+            "This account has reached its limit. Try again later".into()
+        }
         "offline" => "Can’t reach the viiiv Cloud. Check your connection, then try again".into(),
         "ai_not_configured" => {
             "The viiiv Cloud can’t check texts right now. Try again later".into()

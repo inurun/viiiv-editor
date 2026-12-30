@@ -543,7 +543,7 @@ interface api {
   record cloud-call {
     /// One of the declared paths.
     path: string,
-    /// The output is the body of the answer, or a code such as `signed_out`, `offline`, `subscription_required` or `rate_limited`.
+    /// The output is the body of the answer, or a code such as `signed_out`, `offline`, `subscription_required` or `rate_limit_exceeded`. That one may last until the next day.
     body: json,
   }
 
