@@ -38,6 +38,9 @@ enum Trouble {
     Status(u16),
 }
 
+/// Answers a check of lines, given the path and the request.
+type Checker = Box<dyn FnMut(&str, &Value) -> (u16, Value) + Send>;
+
 /// What the servers know. Tokens carry the number of their issue.
 struct Server {
     asked: Vec<String>,
@@ -55,6 +58,7 @@ struct Server {
     troubles: Vec<Trouble>,
     /// The page that the browser was asked to open last.
     page: Option<Url>,
+    checker: Option<Checker>,
 }
 
 type Shared = Arc<Mutex<Server>>;
@@ -67,7 +71,7 @@ fn refusal(status: u16, code: &str) -> (u16, Value) {
     )
 }
 
-fn api_refusal(status: u16, code: &str) -> (u16, Value) {
+pub(crate) fn api_refusal(status: u16, code: &str) -> (u16, Value) {
     let error = json!({ "code": code, "message": "secret detail" });
     (status, json!({ "error": error }))
 }
@@ -133,6 +137,13 @@ impl Server {
                 api_refusal(401, "unauthorized")
             }
             CALL if self.needs_subscription => api_refusal(403, "subscription_required"),
+            path if path.ends_with("/check") => {
+                if request.token.as_ref() != Some(&self.accepted) {
+                    return Some(api_refusal(401, "unauthorized"));
+                }
+                let body = serde_json::from_str(&request.body).unwrap();
+                self.checker.as_mut().unwrap()(path, &body)
+            }
             CALL => (200, serde_json::from_str(&request.body).unwrap()),
             path => panic!("{path}"),
         };
@@ -221,6 +232,7 @@ fn serve() -> (String, Shared) {
         needs_subscription: false,
         troubles: Vec::new(),
         page: None,
+        checker: None,
     }));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -245,11 +257,11 @@ fn serve() -> (String, Shared) {
     (url, server)
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     dir: TempDir,
     url: String,
     server: Shared,
-    account: Arc<Account>,
+    pub(crate) account: Arc<Account>,
 }
 
 impl Fixture {
@@ -266,13 +278,20 @@ impl Fixture {
     }
 
     /// Signed in on this PC, with the first of all tokens.
-    fn signed_in() -> Self {
+    pub(crate) fn signed_in() -> Self {
         let fixture = Self::new();
         fixture.account.start_sign_in().unwrap();
         browse(&fixture.back("code=good"));
         fixture.until(|view| view["plan"] != "none");
         fixture.server().asked.clear();
         fixture
+    }
+
+    pub(crate) fn check_with(
+        &self,
+        checker: impl FnMut(&str, &Value) -> (u16, Value) + Send + 'static,
+    ) {
+        self.server().checker = Some(Box::new(checker));
     }
 
     /// Another viiiv on this PC.

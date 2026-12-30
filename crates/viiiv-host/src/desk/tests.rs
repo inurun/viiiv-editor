@@ -18,6 +18,7 @@ use crate::seat::SlotsChange;
 use crate::session::Session;
 
 mod built_in;
+mod checks;
 
 const WAIT: Duration = Duration::from_secs(20);
 const WAV_HEAD_BYTES: usize = 44;

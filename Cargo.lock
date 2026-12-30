@@ -445,6 +445,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloud-check"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "viiiv-plugin",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

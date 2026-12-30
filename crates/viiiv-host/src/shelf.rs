@@ -181,6 +181,13 @@ impl Shelf {
                 "VOICEVOX",
                 "Readings, intonation and voices from VOICEVOX Engine",
             ),
+            (
+                embedded!("cloud-check"),
+                Tier::Official,
+                Category::Writing,
+                "Typo & Reading Check",
+                "Find typos and misreadings with the viiiv Cloud",
+            ),
         ];
         let bundled = bundled.map(|(wasm, tier, category, name, description)| {
             let installed = runtime.inspect(wasm, tier)?;

@@ -9,6 +9,7 @@ fn shipped_plugins_conform() {
     let f = Fixture::new();
     for (wasm, tier) in [
         (f.shipped("audio_export"), Tier::BuiltIn),
+        (f.shipped("cloud_check"), Tier::Official),
         (f.shipped("plain_speaker"), Tier::BuiltIn),
         (f.shipped("subtitle"), Tier::BuiltIn),
         (f.shipped("templates"), Tier::BuiltIn),
