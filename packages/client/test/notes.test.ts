@@ -39,6 +39,10 @@ test("a note without a part marks the whole row, and an addition the character b
     { text: "b", kinds: [] },
   ]);
   assert.deepEqual(markNotes("ab", [note(0, 0, "x")])[0], { text: "a", kinds: ["suggestion"] });
+  assert.deepEqual(markNotes("🎤b", [note(0, 0, "x")]), [
+    { text: "🎤", kinds: ["suggestion"] },
+    { text: "b", kinds: [] },
+  ]);
   assert.deepEqual(partsAround("ab", note(1, 1, "x")), { before: "a", part: "", after: "b" });
 });
 

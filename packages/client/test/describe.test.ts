@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { describe, runsCommand } from "../src/describe.ts";
+import { describe, partsOf, runsCommand } from "../src/describe.ts";
 import {
   byCategory,
   byTier,
@@ -85,6 +85,7 @@ test("what is sent to the cloud is told before a person allows it", () => {
   const cloud: Capability = { "call-cloud": ["/v1/typo/check"] };
   assert.equal(
     describe(cloud, []),
-    "Send text of this Script to the viiiv Cloud with your account (/v1/typo/check)",
+    "Send text of this Script to the viiiv Cloud with your account (/v1/typo/check). Guests who can edit this Script can use it too",
   );
+  assert.match(partsOf(cloud, []).detail, /^Guests who can edit/);
 });

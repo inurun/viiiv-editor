@@ -54,6 +54,7 @@ test("a check is offered, asks for access and says what it sends", async () => {
   await shows("Needs access");
   await press("Review access");
   await shows("text of this Script to the viiiv Cloud with your account");
+  await shows("Guests who can edit this Script can use it too");
   await press("Allow");
 });
 

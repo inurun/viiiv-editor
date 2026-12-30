@@ -68,7 +68,8 @@ export type RowsMessage = {
   gone: number[];
   canUndo: boolean;
   canRedo: boolean;
-  review: Review;
+  // Missing if the Host is older than this device.
+  review?: Review;
 };
 export type NotesMessage = {
   type: "notes";
@@ -343,7 +344,7 @@ export function createScript({
       const pinned = new Set([shows().answer(message.shows), selection.get()]);
       ver = message.ver;
       history.set({ canUndo: message.canUndo, canRedo: message.canRedo });
-      review.set(message.review);
+      review.set(message.review ?? NO_REVIEW);
       held.leave(message.gone);
       rows.load({
         start: message.start,

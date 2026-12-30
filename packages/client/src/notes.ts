@@ -83,9 +83,12 @@ export function markNotes(text: string, notes: readonly Note[]): readonly Marked
   const ranges = notes.map((note) => {
     const { before, part } = partsAround(text, note);
     const start = before.length;
-    // What is only added has no part of its own, so the character before it stands for it.
-    const from = part === "" ? Math.max(0, start - (isInsidePair(text, start - 1) ? 2 : 1)) : start;
-    return { kind: kindOf(note), from, to: part === "" ? Math.max(start, 1) : start + part.length };
+    const kind = kindOf(note);
+    if (part !== "") return { kind, from: start, to: start + part.length };
+    // What is only added has no part of its own, so the character before it stands for it, or else the first one.
+    if (start === 0)
+      return { kind, from: 0, to: Math.min(text.length, isInsidePair(text, 1) ? 2 : 1) };
+    return { kind, from: start - (isInsidePair(text, start - 1) ? 2 : 1), to: start };
   });
   const cuts = [...new Set([0, text.length, ...ranges.flatMap(({ from, to }) => [from, to])])];
   cuts.sort((a, b) => a - b);

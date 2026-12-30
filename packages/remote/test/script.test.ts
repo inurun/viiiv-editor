@@ -35,7 +35,6 @@ function start() {
       gone: [],
       canUndo: false,
       canRedo: false,
-      review: NO_REVIEW,
       ...news,
     });
   load([1, 2]);
@@ -128,6 +127,8 @@ test("the list of notes is asked for with the rows, and what is chosen in it is 
   load([1, 2], { review: { issues: 0, suggestions: 3, checks: [] } });
   assert.deepEqual(notes.get(), { ...page, query });
   assert.equal(review.get().suggestions, 3);
+  load([1, 2]);
+  assert.deepEqual(review.get(), NO_REVIEW);
 
   const all = { type: "all", kind: "suggestion", category: null, last: 4 } as const;
   const one = { type: "one", row: 1, id: 2 } as const;
