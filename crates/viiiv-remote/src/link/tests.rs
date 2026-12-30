@@ -1049,6 +1049,14 @@ fn a_shared_script_stays_shared_under_a_new_name_but_not_a_later_one_of_the_same
     assert!(taken.is_err());
     assert_eq!(scope(&host), both.scope, "refused, so nothing changed");
     assert!(host.remote.view().offer.is_some());
+
+    // The new name cannot be taken from the device, so the script keeps its name and its device.
+    host.remote.refuse_after(1);
+    let taken = host.remote.rename_script(&renamed, gone.script.clone());
+    assert!(taken.is_err());
+    assert_eq!(scope(&host), both.scope);
+    assert_eq!(host.hear_a(&phone, "closed")["at"], json!(renamed));
+    host.remote.offer(both.clone()).unwrap();
     host.remote
         .rename_script(&other, gone.script.clone())
         .unwrap();

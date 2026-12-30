@@ -289,7 +289,8 @@ impl Remote {
             script: to.clone(),
         };
         let devices = self.withdraw(key)?;
-        let others = self.withdraw(&old)?;
+        let others = self.withdraw(&old);
+        let others = others.or_else(|error| self.share(&devices, key).and(Err(error)))?;
         let renamed = self.desk.rename_script(key, to);
         let kept = renamed.as_ref().unwrap_or(key);
         let mut shared = self.share(&devices, kept);
@@ -509,6 +510,11 @@ impl Remote {
         let done = change(&mut self.state()).map_err(|error| error.to_string())?;
         self.changed();
         Ok(done)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_after(&self, changes: usize) {
+        self.state().store.refused_after = Some(changes);
     }
 
     fn changed(&self) {

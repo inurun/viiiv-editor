@@ -137,6 +137,9 @@ pub(crate) struct Settings {
 pub(crate) struct Store {
     path: PathBuf,
     settings: Settings,
+    /// How many changes are saved before one is refused.
+    #[cfg(test)]
+    pub(crate) refused_after: Option<usize>,
 }
 
 impl Store {
@@ -148,7 +151,12 @@ impl Store {
             Err(error) => return Err(error),
         };
         if let Some(settings) = saved {
-            return Ok(Self { path, settings });
+            return Ok(Self {
+                path,
+                settings,
+                #[cfg(test)]
+                refused_after: None,
+            });
         }
         let settings = Settings {
             keys: KeyPair::random()?,
@@ -156,7 +164,12 @@ impl Store {
             relay: None,
             devices: Vec::new(),
         };
-        let store = Self { path, settings };
+        let store = Self {
+            path,
+            settings,
+            #[cfg(test)]
+            refused_after: None,
+        };
         store.save(&store.settings)?;
         Ok(store)
     }
@@ -175,6 +188,14 @@ impl Store {
     pub(crate) fn change(&mut self, change: impl FnOnce(&mut Settings)) -> io::Result<()> {
         let mut settings = self.settings.clone();
         change(&mut settings);
+        #[cfg(test)]
+        {
+            let left = self.refused_after.take();
+            if left == Some(0) {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            self.refused_after = left.map(|left| left - 1);
+        }
         self.save(&settings)?;
         self.settings = settings;
         Ok(())
