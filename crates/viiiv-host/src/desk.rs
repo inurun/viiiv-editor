@@ -210,6 +210,11 @@ impl Desk {
         Ok(key)
     }
 
+    /// Whether `rename_script` would find the script and a free name now.
+    pub fn check_rename(&self, key: &ScriptKey, to: &ScriptId) -> Reported<()> {
+        self.list()?.check_rename(key, to)
+    }
+
     /// Whoever has the script open sees it closed. What names it elsewhere, such as a grant, is not changed.
     pub fn rename_script(self: &Arc<Self>, key: &ScriptKey, to: ScriptId) -> Reported<ScriptKey> {
         self.away(key, |list| list.rename_script(key, &to))?;

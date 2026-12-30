@@ -1028,12 +1028,33 @@ fn a_shared_script_stays_shared_under_a_new_name_but_not_a_later_one_of_the_same
     while !is_shared(&host.hear_a(&phone, "access")) {}
     host.tell(&phone, &show(&renamed, None));
     assert_eq!(host.hear_a(&phone, "rows")["total"], 1);
-    let create = |key: &ScriptKey| host.desk.create_script(project.clone(), key.script.clone());
+    let desk = Arc::clone(&host.desk);
+    let create = |key: &ScriptKey| desk.create_script(project.clone(), key.script.clone());
     create(&other).unwrap();
     let taken = host.remote.rename_script(&renamed, other.script.clone());
     assert!(taken.is_err());
     let scope = |host: &Host| host.remote.view().devices[0].grant.scope.clone();
     assert_eq!(scope(&host), Scope::Scripts([renamed.clone()].into()));
+
+    // The device is allowed a script that was removed without the app. Another one takes its name.
+    let gone = ScriptKey {
+        script: "gone".to_owned().try_into().unwrap(),
+        ..other.clone()
+    };
+    let id = host.remote.view().devices[0].id.clone();
+    let both = guest(Scope::Scripts([renamed.clone(), gone.clone()].into()));
+    host.remote.set_grant(&id, &both).unwrap();
+    host.remote.offer(both.clone()).unwrap();
+    let taken = host.remote.rename_script(&other, renamed.script.clone());
+    assert!(taken.is_err());
+    assert_eq!(scope(&host), both.scope, "refused, so nothing changed");
+    assert!(host.remote.view().offer.is_some());
+    host.remote
+        .rename_script(&other, gone.script.clone())
+        .unwrap();
+    assert_eq!(scope(&host), Scope::Scripts([renamed.clone()].into()));
+    assert!(host.remote.view().offer.is_none());
+    host.refusals(&phone, &gone);
 
     host.remote.delete_script(&renamed).unwrap();
     create(&renamed).unwrap();

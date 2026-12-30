@@ -281,11 +281,21 @@ impl Remote {
     }
 
     /// The devices that the script was shared with by its name keep it.
+    /// Those that were allowed an earlier script of the new name do not get this one.
     pub fn rename_script(&self, key: &ScriptKey, to: ScriptId) -> Reported<ScriptKey> {
+        self.desk.check_rename(key, &to)?;
+        let old = ScriptKey {
+            project: key.project.clone(),
+            script: to.clone(),
+        };
         let devices = self.withdraw(key)?;
+        let others = self.withdraw(&old)?;
         let renamed = self.desk.rename_script(key, to);
         let kept = renamed.as_ref().unwrap_or(key);
-        let shared = self.share(&devices, kept);
+        let mut shared = self.share(&devices, kept);
+        if renamed.is_err() {
+            shared = shared.and(self.share(&others, &old));
+        }
         renamed.and_then(|renamed| shared.map(|()| renamed))
     }
 

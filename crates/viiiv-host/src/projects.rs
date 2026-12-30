@@ -334,6 +334,10 @@ impl Projects {
         if projects.entries().len() != known {
             projects.save(&projects.entries())?;
         }
+        let entries = projects.entries().clone();
+        let roots: Vec<_> = entries.iter().map(|it| projects.root_of(it)).collect();
+        // Many files or a slow drive must not hold up the start.
+        std::thread::spawn(move || roots.iter().for_each(|root| clear_deleted(root)));
         let root = folder.join(DEFAULT);
         if scripts_in(&root).is_empty() {
             make_script(&root, &ScriptId::default())?;
@@ -545,18 +549,17 @@ impl Projects {
         Ok(())
     }
 
+    /// Whether the script is there and nothing else has the name `to`.
+    pub(crate) fn check_rename(&self, key: &ScriptKey, to: &ScriptId) -> Reported<()> {
+        target_of(&self.find(key)?, key, to).map(drop)
+    }
+
     /// Nobody may have the script open.
     pub(crate) fn rename_script(&self, key: &ScriptKey, to: &ScriptId) -> Reported<()> {
         let folder = self.find_unused(key)?;
         // Held so that nobody makes a script of the new name meanwhile.
         let _entries = self.entries();
-        let target = folder.with_file_name(to.as_str());
-        // A file system that ignores case finds the script itself under its new name.
-        let full = |path: &Path| path.canonicalize().ok();
-        let is_same = || full(&target) == full(&folder);
-        if key.script == *to || (target.symlink_metadata().is_ok() && !is_same()) {
-            return Err(NAME_TAKEN.to_owned());
-        }
+        let target = target_of(&folder, key, to)?;
         fs::rename(&folder, &target).map_err(|error| error.to_string())?;
         info!("script renamed");
         Ok(())
@@ -570,11 +573,11 @@ impl Projects {
         let id = ProjectId::random().map_err(|error| error.to_string())?;
         let doomed = folder.with_file_name(format!("{DELETED}{}", id.as_str()));
         fs::rename(&folder, &doomed).map_err(|error| error.to_string())?;
-        if let Err(error) = fs::remove_dir_all(&doomed) {
-            let _ = fs::rename(&doomed, &folder);
-            return Err(error.to_string());
-        }
         info!("script deleted");
+        // What is left goes at the next start. A script without some of its files must not come back.
+        if fs::remove_dir_all(&doomed).is_err() {
+            warn!("files of a deleted script left");
+        }
         Ok(())
     }
 
@@ -645,6 +648,32 @@ fn folders(dir: &Path) -> io::Result<impl Iterator<Item = String>> {
     let entries = fs::read_dir(dir)?.filter_map(Result::ok);
     let entries = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
     Ok(entries.filter_map(|entry| entry.file_name().into_string().ok()))
+}
+
+/// Where the script goes under the name `to`.
+fn target_of(folder: &Path, key: &ScriptKey, to: &ScriptId) -> Reported<PathBuf> {
+    let target = folder.with_file_name(to.as_str());
+    // A file system that ignores case finds the script itself under its new name.
+    let full = |path: &Path| path.canonicalize().ok();
+    let is_same = || full(&target) == full(folder);
+    if key.script == *to || (target.symlink_metadata().is_ok() && !is_same()) {
+        return Err(NAME_TAKEN.to_owned());
+    }
+    Ok(target)
+}
+
+/// Removes what is left of deleted scripts, and nothing else that a person may have put there.
+fn clear_deleted(root: &Path) {
+    let Ok(scripts) = scripts_of(root) else {
+        return;
+    };
+    let is_id = |id: &str| id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let is_doomed = |name: &String| name.strip_prefix(DELETED).is_some_and(is_id);
+    for name in folders(&scripts).into_iter().flatten().filter(is_doomed) {
+        if fs::remove_dir_all(scripts.join(name)).is_err() {
+            warn!("files of a deleted script left");
+        }
+    }
 }
 
 fn scripts_of(root: &Path) -> io::Result<PathBuf> {
@@ -815,6 +844,45 @@ mod tests {
         assert_eq!(names(), [ScriptId::default()]);
         let scripts = folder.parent().unwrap();
         assert_eq!(fs::read_dir(scripts).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_is_deleted_in_part_never_comes_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let projects = Projects::open(dir.path()).unwrap();
+        let key = ScriptKey {
+            script: script("a"),
+            ..ScriptKey::default()
+        };
+        projects.create_script(&key).unwrap();
+        let folder = projects.find(&key).unwrap();
+        let scripts = folder.parent().unwrap();
+        let locked = folder.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("file"), "").unwrap();
+        let allow = |folder: &Path, mode| {
+            fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(&locked, 0o500);
+        assert_eq!(projects.delete_script(&key), Ok(()));
+        assert!(projects.find(&key).is_err());
+        projects.create_script(&key).unwrap();
+
+        let left = || {
+            let names = folders(scripts).unwrap();
+            names.filter(|name| name.starts_with(DELETED)).count()
+        };
+        assert_eq!(left(), 1);
+        let doomed = folders(scripts).unwrap();
+        let mut doomed = doomed.filter(|name| name.starts_with(DELETED));
+        allow(&scripts.join(doomed.next().unwrap()).join("locked"), 0o700);
+        let own = scripts.join(format!("{DELETED}mine"));
+        fs::create_dir(&own).unwrap();
+        clear_deleted(&dir.path().join(PROJECTS).join(DEFAULT));
+        assert_eq!(left(), 1);
+        assert!(own.is_dir() && projects.find(&key).is_ok());
     }
 
     #[test]
