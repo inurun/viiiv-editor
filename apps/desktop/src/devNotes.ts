@@ -23,7 +23,7 @@ export type DevCheck = {
   rows: readonly number[];
   maxRows?: number;
   skipped?: CheckView["skipped"];
-  // What the plugin keeps about a line without a finding.
+  // What the plugin keeps about each line.
   extOf?: (row: DevRow) => unknown;
 };
 type Finding = { find: RegExp; message: string; replacement?: string };
@@ -175,8 +175,7 @@ export function createNotes(changed: () => void) {
         const long = rows.filter(({ text }) => text.length > MAX_LINE).length;
         for (const row of rows) if (row.text.length <= MAX_LINE) find(plugin, row, category);
         if (extOf) {
-          const good = rows.filter((row) => !of(row).some((note) => note.category === category));
-          keep(new Map(good.map((row) => [row.id, extOf(row)])));
+          keep(new Map(rows.map((row) => [row.id, extOf(row)])));
         }
         const count = (now.skipped.find(({ reason }) => reason === TOO_LONG)?.count ?? 0) + long;
         const done = now.done + wanted.size;

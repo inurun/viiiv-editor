@@ -16,9 +16,12 @@ const USUAL_LEVEL: f64 = 5.6086;
 
 pub(crate) const TOO_LONG: &str = "longer than 200 characters";
 pub(crate) const IS_OFF: &str = "prosody is turned off";
+pub(crate) const IS_UNREADABLE: &str = "the viiiv Cloud can’t read these lines";
 pub(crate) const IS_FRESH: &str = "prosody is up to date";
+pub(crate) const CANNOT_READ: &str =
+    "The viiiv Cloud can’t read this line. Change the text or add its words to the dictionary";
 const NOT_ANSWERED: &str = "The viiiv Cloud did not answer for this line. Extract it again";
-const UNREADABLE: &str = "Can’t read the answer of the viiiv Cloud for this line";
+const UNEXPECTED: &str = "Can’t read the answer of the viiiv Cloud for this line";
 
 /// The ext of one row, which plugins with voices read.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -31,6 +34,16 @@ pub(crate) struct Line {
     pub(crate) is_off: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prosody: Option<Prosody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unreadable: Option<Unreadable>,
+}
+
+/// What the cloud could not read. Asking again about the same costs as much and changes nothing.
+#[derive(PartialEq, Serialize, Deserialize)]
+struct Unreadable {
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    words: Vec<Word>,
 }
 
 /// How the cloud speaks `text`. It says nothing about any other text.
@@ -120,6 +133,40 @@ impl Line {
         }
     }
 
+    pub(crate) fn is_unreadable(&self, source: &Source) -> bool {
+        let unreadable = self.unreadable.as_ref();
+        unreadable.is_some_and(|it| it.text == source.text && it.words == source.words)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self {
+            style: self.style.take(),
+            ..Self::default()
+        };
+    }
+
+    /// Takes over what the cloud says about the line, or tells why there is no prosody.
+    pub(crate) fn hear(
+        &mut self,
+        answers: &mut Answers,
+        row: u64,
+        source: &Source,
+    ) -> Result<(), String> {
+        self.unreadable = None;
+        match answers.take(row, source) {
+            Ok(sound) => {
+                self.prosody = Some(Prosody::new(source.clone(), sound)?);
+                Ok(())
+            }
+            Err(Failure::Unreadable) => {
+                let Source { text, words, .. } = source.clone();
+                self.unreadable = Some(Unreadable { text, words });
+                Err(CANNOT_READ.into())
+            }
+            Err(Failure::Other(reason)) => Err(reason),
+        }
+    }
+
     pub(crate) fn freshness(&self, row: &Row, setup: &Setup) -> Option<Freshness> {
         let made_from = &self.prosody.as_ref()?.source;
         Some(if made_from.text != row.text {
@@ -143,6 +190,9 @@ pub(crate) fn wanted(row: &Row, setup: &Setup) -> Result<(Line, Source), &'stati
     }
     let source = line.source(row, setup);
     source.check()?;
+    if line.is_unreadable(&source) {
+        return Err(IS_UNREADABLE);
+    }
     Ok((line, source))
 }
 
@@ -193,18 +243,30 @@ impl Answers {
     }
 
     /// Every other line of the same answer is still good if this one is not.
-    pub(crate) fn take(&mut self, row: u64, source: Source) -> Result<Prosody, String> {
-        let item = self.0.remove(&row.to_string()).ok_or(NOT_ANSWERED)?;
-        let item: Item = serde_json::from_value(item).map_err(|_| UNREADABLE)?;
+    fn take(&mut self, row: u64, source: &Source) -> Result<Sound, Failure> {
+        let other = |reason: &str| Failure::Other(reason.into());
+        let item = self.0.remove(&row.to_string());
+        let item = item.ok_or_else(|| other(NOT_ANSWERED))?;
+        let item: Item = serde_json::from_value(item).map_err(|_| other(UNEXPECTED))?;
         match item {
-            Item::Error { error } => Err(explain_item(&error.code)),
+            Item::Error { error } if error.code == "reading_failed" => Err(Failure::Unreadable),
+            Item::Error { error } => Err(Failure::Other(format!(
+                "The viiiv Cloud could not extract the prosody of this line ({}). Try again, or change the text",
+                error.code
+            ))),
             Item::Ok(spoken) => {
-                let phrases = spoken.phrases().ok_or(UNREADABLE)?;
+                let phrases = spoken.phrases().ok_or_else(|| other(UNEXPECTED))?;
                 let level = source.caption.is_some().then_some(USUAL_LEVEL);
-                Prosody::new(source, Sound { level, phrases })
+                Ok(Sound { level, phrases })
             }
         }
     }
+}
+
+enum Failure {
+    /// The same line fails again.
+    Unreadable,
+    Other(String),
 }
 
 impl Prosody {
@@ -217,13 +279,6 @@ impl Prosody {
             source,
             sound,
         })
-    }
-}
-
-fn explain_item(code: &str) -> String {
-    match code {
-        "reading_failed" => "The viiiv Cloud can’t read this line. Change the text or add its words to the dictionary".into(),
-        code => format!("The viiiv Cloud could not extract the prosody of this line ({code}). Try again, or change the text"),
     }
 }
 

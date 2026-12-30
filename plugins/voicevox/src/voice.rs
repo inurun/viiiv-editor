@@ -15,6 +15,22 @@ pub(crate) const MAX_PITCH: f64 = 6.5;
 const SAME_PITCH: f64 = 1e-9;
 const HASH_BYTES: usize = 16;
 
+/// The ext of the script.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Setup {
+    /// A prosody stays in its line when the plugin that made it is gone, so it can be turned off here too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ignores_prosody: bool,
+}
+
+impl Setup {
+    pub(crate) fn of(settings: &[Ext]) -> Self {
+        let ext = ext_of(settings, NAMESPACE);
+        ext.and_then(|ext| serde_json::from_str(ext).ok())
+            .unwrap_or_default()
+    }
+}
+
 /// The ext of one row.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Voice {
@@ -52,6 +68,9 @@ impl Voice {
     pub(crate) fn of(row: &Row, settings: &[Ext]) -> Option<Self> {
         let mut voice = Self::kept(row);
         voice.style = voice.own.or_else(|| style_of_speaker(row, settings))?;
+        if !Setup::of(settings).ignores_prosody {
+            voice.prosody = Prosody::of(row);
+        }
         Some(voice)
     }
 
@@ -66,11 +85,8 @@ impl Voice {
 
     fn kept(row: &Row) -> Self {
         let ext = ext_of(&row.ext, NAMESPACE);
-        let kept = ext.and_then(|ext| serde_json::from_str(ext).ok());
-        Self {
-            prosody: Prosody::of(row),
-            ..kept.unwrap_or_default()
-        }
+        ext.and_then(|ext| serde_json::from_str(ext).ok())
+            .unwrap_or_default()
     }
 
     pub(crate) fn style(&self) -> u32 {

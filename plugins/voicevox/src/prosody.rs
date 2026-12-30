@@ -130,7 +130,8 @@ impl Prosody {
         Some(phrases)
     }
 
-    /// One pitch for each of those of the engine, which stay where either side has no voice.
+    /// One pitch for each of those of the engine, which stays without a voice where it has none.
+    /// Where only the cloud has no voice, the pitch of the engine moves along with its neighbors.
     fn pitches(&self, engine: &[f64]) -> Vec<f64> {
         let moras = self.phrases.iter().flat_map(|phrase| &phrase.moras);
         let mut wanted: Vec<_> = moras.map(|mora| mora.log_f0).collect();
@@ -153,26 +154,36 @@ impl Prosody {
         };
         let raised = self.level.map_or(0.0, |usual| level - usual);
         let shift = base - level + MAX_SHIFT * (raised / MAX_SHIFT).tanh();
-        let pitch = |(engine, wanted): (&f64, &Option<f64>)| match wanted {
-            Some(wanted) if *engine > 0.0 => (wanted + shift).clamp(MIN_PITCH, MAX_PITCH),
+        let fit = |pitch: f64| pitch.clamp(MIN_PITCH, MAX_PITCH);
+        let moved = |(engine, wanted): (&f64, &Option<f64>)| {
+            let wanted = wanted.filter(|_| *engine > 0.0)?;
+            Some(fit(wanted + shift) - engine)
+        };
+        let moved: Vec<_> = engine.iter().zip(&wanted).map(moved).collect();
+        let pitch = |(at, engine): (usize, &f64)| match between(&moved, at) {
+            Some(moved) if *engine > 0.0 => fit(engine + moved),
             _ => *engine,
         };
-        engine.iter().zip(&wanted).map(pitch).collect()
+        engine.iter().enumerate().map(pitch).collect()
     }
 
     /// Gives a phrase the shape that the engine has for its accent, as high and as wide as the prosody is.
     fn lock(&self, wanted: &mut [Option<f64>], engine: &[f64], phrase: Range<usize>) {
         let measured = self.phrases.iter().flat_map(|phrase| &phrase.moras);
         let measured = deviation(measured.filter_map(|mora| mora.log_f0));
-        let voiced = engine.iter().copied().filter(|pitch| *pitch > 0.0);
-        let (Some(measured), Some(own)) = (measured, deviation(voiced)) else {
+        let voiced = engine
+            .iter()
+            .map(|pitch| Some(*pitch).filter(|pitch| *pitch > 0.0));
+        let voiced: Vec<_> = voiced.collect();
+        let own = deviation(voiced.iter().copied().flatten());
+        let (Some(measured), Some(own)) = (measured, own) else {
             return;
         };
         if own < FLAT {
             return;
         }
         let places: Vec<_> = phrase.filter(|at| wanted[*at].is_some()).collect();
-        let shape = places.iter().filter_map(|at| pitch_at(engine, *at));
+        let shape = places.iter().filter_map(|at| between(&voiced, *at));
         let shape: Vec<_> = shape.collect();
         let level = mean(places.iter().filter_map(|at| wanted[*at]));
         let (Some(level), Some(center)) = (level, mean(shape.iter().copied())) else {
@@ -184,18 +195,16 @@ impl Prosody {
     }
 }
 
-/// The pitch of the engine, or between those of its neighbors where the engine has no voice.
-fn pitch_at(engine: &[f64], at: usize) -> Option<f64> {
-    let find = |mut places: Box<dyn Iterator<Item = usize>>| {
-        places.find_map(|place| Some((place, *engine.get(place).filter(|pitch| **pitch > 0.0)?)))
-    };
-    let before = find(Box::new((0..=at).rev()));
-    let after = find(Box::new(at..engine.len()));
+/// The value at a place, or on the line between its nearest neighbors where there is none.
+fn between(values: &[Option<f64>], at: usize) -> Option<f64> {
+    let known = |place: usize| Some((place, values[place]?));
+    let before = (0..=at).rev().find_map(known);
+    let after = (at..values.len()).find_map(known);
     match (before, after) {
         (Some((start, low)), Some((end, high))) if start < end => {
             Some(low + (high - low) * (at - start) as f64 / (end - start) as f64)
         }
-        (Some((_, pitch)), _) | (None, Some((_, pitch))) => Some(pitch),
+        (Some((_, value)), _) | (None, Some((_, value))) => Some(value),
         (None, None) => None,
     }
 }

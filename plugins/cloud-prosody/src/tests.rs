@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use viiiv_plugin::{Ext, Script, Time};
 
 use super::*;
-use crate::prosody::{IS_FRESH, IS_OFF, TOO_LONG};
+use crate::prosody::{IS_FRESH, IS_OFF, IS_UNREADABLE, TOO_LONG};
 
 const TEXT: &str = "箸を、持つ";
 
@@ -253,9 +253,6 @@ fn an_answer_that_does_not_fit_is_not_kept() {
     change("/accent_phrases/1/moras", json!([]));
     change("/prosody/moras/0/start", json!("0"));
     change("/status", json!("later"));
-    let failed = json!({ "id": "1", "status": "error", "error": { "code": "reading_failed" } });
-    let error = finished(&row(1, TEXT), Ok(answer(&[failed]))).unwrap_err();
-    assert!(error.contains("dictionary"), "{error}");
     let error = finished(&row(1, TEXT), Ok(answer(&[item(2)]))).unwrap_err();
     assert!(error.contains("did not answer"), "{error}");
     assert!(finished(&row(1, TEXT), Ok(json!([]))).is_err());
@@ -466,4 +463,47 @@ fn the_page_is_in_english() {
             assert!(!format!("{node:?}").contains(is_japanese), "{node:?}");
         }
     }
+}
+
+#[test]
+fn a_line_that_cannot_be_read_is_asked_again_only_by_a_person_or_after_a_change() {
+    let unreadable = |id: u64| json!({ "id": id.to_string(), "status": "error", "error": { "code": "reading_failed" } });
+    let alone = finished(&row(1, "…"), Ok(answer(&[unreadable(1)]))).unwrap();
+    let all = checked(vec![row(1, "…")], Ok(answer(&[unreadable(1)]))).unwrap();
+    assert_eq!(written(&alone), written(&all));
+    assert!(failures(&all)[0].1[0].contains("dictionary"));
+    let line = with(row(1, "…"), &written(&all).unwrap());
+    assert!(texts(view(&line), &json!({})).contains("can’t read this line"));
+
+    let is_sent = |line: &Row, options: Value| {
+        let options = options.to_string();
+        let rows = vec![line.clone()];
+        let requests = ask(&CheckRows { options, rows }).unwrap();
+        match requests.as_slice() {
+            [Request::StartJob(_)] => true,
+            [Request::Skip(Skipped { count: 1, reason })] if reason == IS_UNREADABLE => false,
+            requests => panic!("{requests:?}"),
+        }
+    };
+    assert!(!is_sent(&line, json!({})));
+    assert!(!is_sent(&line, json!({ "style": "happy" })));
+    let word = |surface: &str| json!({ "words": { "1": { "surface": surface, "reading": "ア" } } });
+    assert!(!is_sent(&line, word("箸")));
+    assert!(is_sent(&line, word("…")), "the message asks for this");
+    let mut changed = line.clone();
+    changed.text = TEXT.into();
+    assert!(is_sent(&changed, json!({})));
+    assert!(press(view(&line), EXTRACT, &json!({})).is_ok());
+
+    let kept = written(&finished(&line, Ok(answer(&[item(1)]))).unwrap()).unwrap();
+    assert!(kept.get("unreadable").is_none());
+    assert!(kept["prosody"].is_object());
+}
+
+#[test]
+fn another_failure_is_not_remembered() {
+    let failed = json!({ "id": "1", "status": "error", "error": { "code": "synthesis_failed" } });
+    assert!(finished(&row(1, TEXT), Ok(answer(std::slice::from_ref(&failed)))).is_err());
+    let requests = checked(vec![row(1, TEXT)], Ok(answer(&[failed]))).unwrap();
+    assert!(matches!(requests.as_slice(), [Request::WriteNotes(_)]));
 }

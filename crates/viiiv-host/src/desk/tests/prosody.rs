@@ -65,8 +65,9 @@ fn all_lines_are_extracted_in_small_parts_and_only_once() {
     asked.lock().unwrap().clear();
     client.set_text(rows[3], "今日");
     let check = client.check("extract-all");
-    assert_eq!(asked.lock().unwrap().iter().sum::<usize>(), 2);
-    assert_eq!(check.skipped[0].count, 78);
+    assert_eq!(asked.lock().unwrap().iter().sum::<usize>(), 1);
+    let left_out: Vec<_> = check.skipped.iter().map(|it| it.count).collect();
+    assert_eq!(left_out, [78, 1], "the one that cannot be read is not sent");
     assert!(is_kept(&client, rows[3]));
 
     client.undo();
@@ -213,6 +214,18 @@ fn a_voice_follows_the_prosody_of_its_line() {
     switch(true).unwrap();
     assert_eq!(update(), guided);
     assert_eq!(engine.count("/synthesis"), made, "both sounds are there");
+
+    cloud_prosody.set_enabled(false);
+    assert_eq!(update(), guided);
+    let settings = View {
+        surface: Surface::SettingsPage,
+        row: None,
+    };
+    let switch = |is_on| voicevox.set(settings, "use-prosody", SlotValue::Boolean(is_on));
+    switch(false).unwrap();
+    assert_eq!(update(), own, "without the plugin that made it");
+    switch(true).unwrap();
+    assert_eq!(update(), guided);
 
     voicevox.set_text(row, "今日");
     assert_eq!(update(), own, "the prosody is about another text");

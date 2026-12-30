@@ -6,12 +6,15 @@ use serde_json::Value;
 use viiiv_plugin::{
     Audio, Canvas, Capability, Choice, Context, Direction, Endpoint, Event, Ext, ExtWrite, Guest,
     HttpCall, Job, JobResult, Manifest, Method, Request, Route, Row, RowKind, Select, Shortcut,
-    SlotChange, SlotValue, Subject, Surface, Task, Tier, UiKind, UiNode, View, When, button, node,
+    SlotChange, SlotValue, Subject, Surface, Switch, Task, Tier, UiKind, UiNode, View, When,
+    button, node,
 };
 
 use prosody::{NAMESPACE as PROSODY_NAMESPACE, Prosody};
 use speakers::{Speaker, styles, voices};
-use voice::{ID, MAX_PITCH, MIN_PITCH, NAMESPACE, Reading, SPEAKER_NAMESPACE, Voice, is_query};
+use voice::{
+    ID, MAX_PITCH, MIN_PITCH, NAMESPACE, Reading, SPEAKER_NAMESPACE, Setup, Voice, is_query,
+};
 
 const ENGINE: &str = "engine";
 const DEFAULT_ORIGIN: &str = "http://127.0.0.1:50021";
@@ -27,6 +30,7 @@ const GUIDE_TO_SYNTHESIZE: &str = "guide-to-synthesize";
 const RESET: &str = "reset";
 const STYLE: &str = "style";
 const PITCH: &str = "pitch";
+const USE_PROSODY: &str = "use-prosody";
 const NOT_READ: &str = "Get the reading first";
 const NOT_GUIDED: &str = "The answer of VOICEVOX Engine does not fit the prosody. Extract the prosody again, or turn it off";
 /// Never made, so the line counts as one whose voice is missing.
@@ -51,7 +55,12 @@ impl Guest for Voicevox {
             version: env!("CARGO_PKG_VERSION").into(),
             tier: Tier::Official,
             namespace: NAMESPACE.into(),
-            surfaces: vec![Surface::SpeakerPicker, Surface::LineRow, Surface::Inspector],
+            surfaces: vec![
+                Surface::SpeakerPicker,
+                Surface::SettingsPage,
+                Surface::LineRow,
+                Surface::Inspector,
+            ],
             capabilities: vec![
                 Capability::ReadExt(SPEAKER_NAMESPACE.into()),
                 Capability::ReadExt(PROSODY_NAMESPACE.into()),
@@ -74,6 +83,10 @@ impl Guest for Voicevox {
         // Asked about every line, so it reads no list of speakers.
         if let (Surface::LineRow, Subject::Row(row)) = (view.surface, &view.subject) {
             nodes.extend(mark(row, &context.settings));
+            return nodes;
+        }
+        if view.surface == Surface::SettingsPage {
+            nodes.push(set_up(&context.settings));
             return nodes;
         }
         let speakers = context.data.and_then(|data| Speaker::parse(&data).ok());
@@ -114,9 +127,14 @@ impl Guest for Voicevox {
             let note = "The text or the voice has changed. Get the reading again";
             nodes.push(node("outdated", Some("root"), UiKind::Text(note.into())));
         }
-        if voice.prosody().is_some() {
+        if Prosody::of(&row).is_some() {
             let note = match voice.current(&row.text) {
-                Some(_) => "Speaks with the prosody from the viiiv Cloud",
+                _ if voice.prosody().is_none() => {
+                    "The prosody from the viiiv Cloud is turned off in the script settings"
+                }
+                Some(_) => {
+                    "Speaks with the prosody from the viiiv Cloud. The script settings can turn it off"
+                }
                 None => "The prosody from the viiiv Cloud is not in the voice yet",
             };
             nodes.push(node("prosody", Some("root"), UiKind::Text(note.into())));
@@ -153,6 +171,11 @@ impl Guest for Voicevox {
                     action => Err(format!("unknown action: {action}")),
                 }
             }
+            Event::SlotChanged(SlotChange { slot, value, .. }) if slot == USE_PROSODY => {
+                let mut setup = Setup::of(&context.settings);
+                setup.ignores_prosody = matches!(value, SlotValue::Boolean(false));
+                write_setup(&setup)
+            }
             Event::SlotChanged(SlotChange { view, slot, value }) => {
                 let row = &row(view)?;
                 match slot.as_str() {
@@ -170,6 +193,21 @@ impl Guest for Voicevox {
             }
         }
     }
+}
+
+fn set_up(settings: &[Ext]) -> UiNode {
+    let switch = UiKind::Switch(Switch {
+        slot: USE_PROSODY.into(),
+        label: "Use the prosody from the viiiv Cloud".into(),
+        value: !Setup::of(settings).ignores_prosody,
+    });
+    node(USE_PROSODY, Some("root"), switch)
+}
+
+fn write_setup(setup: &Setup) -> Result<Vec<Request>, String> {
+    let value = serde_json::to_string(setup).map_err(|error| error.to_string())?;
+    let value = Some(value);
+    Ok(vec![Request::WriteExt(ExtWrite { row: None, value })])
 }
 
 fn row(view: View) -> Result<Row, String> {

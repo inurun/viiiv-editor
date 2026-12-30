@@ -188,22 +188,30 @@ export const speaker: DevPlugin = {
 
 const PROSODY = "viiiv.cloud-prosody";
 type Prosody = { text: string; style: string; words: string };
-type Prosodic = { style?: string; isOff?: boolean; prosody?: Prosody };
+type Prosodic = {
+  style?: string;
+  isOff?: boolean;
+  prosody?: Prosody;
+  // The text that could not be read.
+  unreadable?: string;
+};
 const prosodicOf = (ext: Ext) => (ext[PROSODY] ?? {}) as Prosodic;
 
 // Nothing if it is turned off or about another text.
-function prosodyOf({ text: line, ext }: DevRow) {
+function prosodyOf({ text: line, ext }: DevRow, settings: Ext) {
   const { isOff, prosody } = prosodicOf(ext);
-  return isOff || prosody?.text !== line ? undefined : prosody.style;
+  return isOff || ignoresProsody(settings) || prosody?.text !== line ? undefined : prosody.style;
 }
 
-const isRead = (voice: Voice, row: DevRow) =>
-  voice.text === row.text && voice.prosody === prosodyOf(row);
-const readAs = (voice: Voice, row: DevRow): Voice => ({
+const ignoresProsody = (settings: Ext) => settings["viiiv.voicevox"] === "ignores-prosody";
+
+const isRead = (voice: Voice, row: DevRow, settings: Ext) =>
+  voice.text === row.text && voice.prosody === prosodyOf(row, settings);
+const readAs = (voice: Voice, row: DevRow, settings: Ext): Voice => ({
   ...voice,
   pitch: undefined,
   text: row.text,
-  prosody: prosodyOf(row),
+  prosody: prosodyOf(row, settings),
 });
 
 function original({ style, text = "", prosody }: Voice) {
@@ -253,7 +261,7 @@ function voiceOf(ext: Ext, settings: Ext): Voice | undefined {
 }
 
 export const voicevox: DevPlugin = {
-  surfaces: ["speaker-picker", "line-row", "inspector"],
+  surfaces: ["speaker-picker", "settings-page", "line-row", "inspector"],
   shortcuts: [
     shortcut("Get reading", "Mod+Shift+R", "line", "inspector", "read", "get-reading"),
     shortcut("Make voice", "Mod+Shift+P", "line", "inspector", "synthesize", "make-voice"),
@@ -278,6 +286,14 @@ export const voicevox: DevPlugin = {
   render(row, { surface, settings }) {
     const { kind, text: line, ext } = row;
     const root = stack("root", null, "column");
+    if (surface === "settings-page") {
+      const label = "Use the prosody from the viiiv Cloud";
+      const value = !ignoresProsody(settings);
+      return [
+        root,
+        { id: "use-prosody", parent: "root", kind: "switch", slot: "use-prosody", label, value },
+      ];
+    }
     const list = hasSpeakers ? "Refresh voices" : "Load voices";
     if (surface === "speaker-picker") {
       const voices = hasSpeakers ? STYLES : [];
@@ -291,7 +307,7 @@ export const voicevox: DevPlugin = {
     const voice = voiceOf(ext, settings);
     if (surface === "line-row") {
       if (!voice || line === "") return [root];
-      return [root, audio(isRead(voice, row) ? artifactOf(voice) : "unread", "root")];
+      return [root, audio(isRead(voice, row, settings) ? artifactOf(voice) : "unread", "root")];
     }
     const nodes = [root, stack("voice", "root", "row")];
     if (hasSpeakers) {
@@ -307,13 +323,15 @@ export const voicevox: DevPlugin = {
     }
     nodes.push(button("speakers", "voice", list));
     if (!voice || line === "") return nodes;
-    if (prosodyOf(row) !== undefined) {
-      const note = isRead(voice, row)
-        ? "Speaks with the prosody from the viiiv Cloud"
-        : "The prosody from the viiiv Cloud is not in the voice yet";
+    if (prosodyOf(row, {}) !== undefined) {
+      const note = ignoresProsody(settings)
+        ? "The prosody from the viiiv Cloud is turned off in the script settings"
+        : isRead(voice, row, settings)
+          ? "Speaks with the prosody from the viiiv Cloud. The script settings can turn it off"
+          : "The prosody from the viiiv Cloud is not in the voice yet";
       nodes.push(caption("prosody", "root", note));
     }
-    if (!isRead(voice, row)) return [...nodes, button("read", "root", "Get reading")];
+    if (!isRead(voice, row, settings)) return [...nodes, button("read", "root", "Get reading")];
     const artifact = artifactOf(voice);
     nodes.push(
       {
@@ -345,19 +363,20 @@ export const voicevox: DevPlugin = {
     }
     if (!voice) throw "Choose a voice";
     if (action === "read") {
-      return { job: () => ({ ext: readAs(voice, row) }) };
+      return { job: () => ({ ext: readAs(voice, row, settings) }) };
     }
     if (action === "reset") return { ext: { ...voice, pitch: undefined } };
     return {
       job() {
         if (row.text.includes("!!")) throw "Can’t connect to VOICEVOX Engine";
-        const read = isRead(voice, row) ? voice : readAs(voice, row);
+        const read = isRead(voice, row, settings) ? voice : readAs(voice, row, settings);
         artifacts.set(artifactOf(read), synthesize(read.pitch ?? original(read)));
         return read === voice ? {} : { ext: read };
       },
     };
   },
   setSlot(row, slot, value, { settings }) {
+    if (slot === "use-prosody") return { ext: value === false ? "ignores-prosody" : undefined };
     if (slot === "pitch") {
       const voice = voiceOf(row.ext, settings);
       return { ext: { ...voice, pitch: (value as number[] | null) ?? undefined } };
@@ -365,7 +384,7 @@ export const voicevox: DevPlugin = {
     if (value === null) return { ext: undefined };
     const style = value as string;
     const own = { style, own: true };
-    return { ext: own, job: () => ({ ext: readAs(own, row) }) };
+    return { ext: own, job: () => ({ ext: readAs(own, row, settings) }) };
   },
 };
 
@@ -454,11 +473,16 @@ function extract(row: DevRow, settings: Ext): Prosodic {
     style: line.style ?? style,
     words: JSON.stringify(used),
   };
-  return { ...line, isOff: undefined, prosody };
+  return { ...line, isOff: undefined, prosody, unreadable: undefined };
 }
 
+const CANNOT_READ =
+  "The viiiv Cloud can’t read this line. Change the text or add its words to the dictionary";
+const isUnreadable = (row: DevRow) => row.text.includes("???");
+
 function stateOf(row: DevRow, settings: Ext) {
-  const { prosody, isOff } = prosodicOf(row.ext);
+  const { prosody, isOff, unreadable } = prosodicOf(row.ext);
+  if (!isOff && unreadable === row.text) return CANNOT_READ;
   if (!prosody) return "No prosody yet";
   if (isOff) return "The prosody is turned off";
   if (prosody.text !== row.text) {
@@ -469,6 +493,9 @@ function stateOf(row: DevRow, settings: Ext) {
     ? "The prosody is up to date"
     : "The style or the dictionary has changed. Extract the prosody again to hear it";
 }
+
+const heard = (row: DevRow, settings: Ext): Prosodic =>
+  isUnreadable(row) ? { ...prosodicOf(row.ext), unreadable: row.text } : extract(row, settings);
 
 export const cloudProsody: DevPlugin = {
   capabilities: [{ "call-cloud": ["/v1/prosody/extract"] }],
@@ -526,29 +553,31 @@ export const cloudProsody: DevPlugin = {
     }
     if (action === "extract") {
       return {
-        job() {
-          if (row.text.includes("???")) {
-            throw "The viiiv Cloud can’t read this line. Change the text or add its words to the dictionary";
-          }
-          return { ext: extract(row, settings) };
-        },
+        job: () => ({ ext: heard(row, settings) }),
       };
     }
     if (action === "extract-all") {
       const lines = rows.filter(({ kind, text }) => kind === "line" && text !== "");
-      const wanted = lines.filter((line) => {
+      const reasonOf = (line: DevRow) => {
         const state = stateOf(line, settings);
-        return !state.endsWith("up to date") && !state.endsWith("turned off");
-      });
-      const count = lines.length - wanted.length;
+        if (state === CANNOT_READ) return "the viiiv Cloud can’t read these lines";
+        if (state.endsWith("up to date")) return "prosody is up to date";
+        return state.endsWith("turned off") ? "prosody is turned off" : null;
+      };
+      const wanted = lines.filter((line) => reasonOf(line) === null);
+      const counts = new Map<string, number>();
+      for (const line of lines) {
+        const reason = reasonOf(line);
+        if (reason !== null) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+      }
       return {
         check: {
           category: "Prosody",
           title: "Extracting prosody",
           rows: wanted.map(({ id }) => id),
           maxRows: 32,
-          skipped: count > 0 ? [{ reason: "prosody is up to date or turned off", count }] : [],
-          extOf: (line) => extract(line, settings),
+          skipped: [...counts].map(([reason, count]) => ({ reason, count })),
+          extOf: (line) => heard(line, settings),
         },
       };
     }

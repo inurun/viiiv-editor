@@ -67,7 +67,9 @@ test("opening the store asks for the catalog and shows every category", async ()
 
   const art = section("viiiv.voicevox").querySelector<HTMLElement>("[aria-label=VOICEVOX]")!;
   await act(async () => art.click());
-  expect(section("viiiv.voicevox").textContent).toContain("AddsSpeakers, Line marks, Inspector");
+  expect(section("viiiv.voicevox").textContent).toContain(
+    "AddsSpeakers, Script settings, Line marks, Inspector",
+  );
   await press("Store");
 });
 

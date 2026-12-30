@@ -193,7 +193,7 @@ fn a_pause_is_as_long_as_measured() {
 /// The means of the voiced moras are 5.8 in the engine and 5.4 in the cloud.
 #[test]
 fn the_pitch_has_the_shape_of_the_cloud_at_the_height_of_the_voice() {
-    assert_near(&pitches(&prosody()), &[5.6, 5.8, 5.5, 6.0]);
+    assert_near(&pitches(&prosody()), &[5.6, 5.8, 5.65, 6.0]);
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn a_style_moves_the_whole_line_but_never_far() {
         let mut prosody = prosody();
         prosody["level"] = json!(5.4 - semitones * SEMITONE);
         let pitches = pitches(&prosody);
-        assert_near(&pitches[2..3], &[5.5]);
+        assert_near(&[pitches[2] - pitches[0]], &[0.05]);
         assert_near(&[pitches[3] - pitches[0]], &[0.4]);
         (pitches[1] - 5.8) / SEMITONE
     };
@@ -214,20 +214,68 @@ fn a_style_moves_the_whole_line_but_never_far() {
     assert!(moved(60.0) <= 2.0 + 1e-3);
 }
 
-#[test]
-fn a_mora_without_a_voice_keeps_the_pitch_of_the_engine() {
-    let mut answer = phrases();
-    answer[0]["moras"][0]["pitch"] = json!(0.0);
-    let phrases = applied(&prosody(), answer).unwrap();
-    assert_eq!(phrases[0]["moras"][0]["pitch"], 0.0);
-    assert_eq!(phrases[1]["moras"][0]["pitch"], 5.5);
-
-    let mut silent = prosody();
-    for (phrase, mora) in [(0, 0), (0, 1), (1, 1)] {
-        silent["phrases"][phrase]["moras"][mora]["log_f0"] = Value::Null;
+/// Sets each `log_f0` and each pitch of the engine, in the order of the moras.
+fn moved(wanted: [Option<f64>; 4], engine: [f64; 4], level: Option<f64>) -> Vec<f64> {
+    let (mut prosody, mut answer) = (prosody(), phrases());
+    prosody["level"] = json!(level);
+    for (at, (wanted, engine)) in wanted.into_iter().zip(engine).enumerate() {
+        prosody["phrases"][at / 2]["moras"][at % 2]["log_f0"] = json!(wanted);
+        answer[at / 2]["moras"][at % 2]["pitch"] = json!(engine);
     }
-    silent["level"] = json!(5.0);
-    assert_near(&pitches(&silent), &[5.9, 5.7, 5.5, 5.8]);
+    let phrases = applied(&prosody, answer).unwrap();
+    let moras = phrases.as_array().unwrap().iter();
+    let moras = moras.flat_map(|phrase| phrase["moras"].as_array().unwrap());
+    moras.map(|mora| mora["pitch"].as_f64().unwrap()).collect()
+}
+
+#[test]
+fn a_mora_that_only_the_cloud_has_without_a_voice_moves_with_its_neighbors() {
+    let raised = 2.0 * SEMITONE * 2.0_f64.tanh();
+    let level = Some(5.0 - 4.0 * SEMITONE);
+    // The engine is flat, so any step comes from the mapping.
+    let flat = [5.5; 4];
+    let whole = [5.5 + raised; 4];
+    for wanted in [
+        [Some(5.0), None, None, Some(5.0)],
+        [None, Some(5.0), Some(5.0), None],
+        [Some(5.0), None, None, None],
+        [None, None, None, Some(5.0)],
+    ] {
+        assert_near(&moved(wanted, flat, level), &whole);
+    }
+    // Between a fall and a rise of 0.3, each one takes a third of the way.
+    let between = moved([Some(4.7), None, None, Some(5.3)], flat, None);
+    assert_near(&between, &[5.2, 5.4, 5.6, 5.8]);
+    // The pitches of the engine keep their own shape on top of it.
+    let ends = moved(
+        [None, Some(4.9), Some(5.1), None],
+        [5.8, 5.5, 5.5, 5.2],
+        None,
+    );
+    assert_near(&ends, &[5.7, 5.4, 5.6, 5.3]);
+}
+
+#[test]
+fn a_mora_without_a_voice_in_the_engine_stays_without_one() {
+    let level = Some(4.0);
+    let raised = 5.5 + 2.0 * SEMITONE * (1.0 / (2.0 * SEMITONE)).tanh();
+    let wanted = [Some(5.0), None, Some(5.0), None];
+    let pitches = moved(wanted, [5.5, 0.0, 0.0, 5.5], level);
+    assert_near(&pitches, &[raised, 0.0, 0.0, raised]);
+    let engine = [5.9, 0.0, 5.5, 5.8];
+    assert_near(&moved([None; 4], engine, level), &engine);
+    let wanted = [None, Some(5.0), None, None];
+    assert_near(&moved(wanted, engine, level), &engine);
+}
+
+#[test]
+fn a_moved_mora_stays_in_the_range_of_the_editor() {
+    let high = moved(
+        [Some(5.0), None, None, Some(5.0)],
+        [6.4, 6.49, 0.0, 6.4],
+        Some(4.0),
+    );
+    assert_near(&high, &[6.5, 6.5, 0.0, 6.5]);
 }
 
 #[test]
@@ -250,11 +298,15 @@ fn a_locked_phrase_has_the_accent_of_the_engine() {
     };
     let wide = deviation(&[5.2, 5.4, 5.6]) / deviation(&[5.9, 5.7, 5.5, 5.8]);
     // The phrase still lies around 5.3, which is 5.7 in this voice, but falls now.
-    let expected = [5.7 + 0.1 * wide, 5.7 - 0.1 * wide, 5.5, 6.0];
+    let [first, second] = [5.7 + 0.1 * wide, 5.7 - 0.1 * wide];
+    let third = 5.5 + f64::midpoint(second - 5.7, 6.0 - 5.8);
+    let expected = [first, second, third, 6.0];
     assert_near(&pitches(&prosody), &expected);
 
+    // Alone in its phrase, the second mora stays at its own height, and the first follows.
     prosody["phrases"][0]["moras"][0]["log_f0"] = Value::Null;
-    assert_near(&pitches(&prosody)[..1], &[5.9]);
+    let pitches = pitches(&prosody);
+    assert_near(&[pitches[0] - 5.9], &[pitches[1] - 5.7]);
 }
 
 #[test]
@@ -427,4 +479,60 @@ fn a_damaged_reading_does_not_panic() {
     let voice = json!({ "style": 3, "reading": { "text": LINE, "style": 3, "query": 7 } });
     let row = line(Some(voice.to_string()), &prosody());
     assert!(finish(GUIDE, &row, &phrases()).is_err());
+}
+
+#[test]
+fn the_script_can_ignore_every_prosody() {
+    let settings_view = || View {
+        surface: Surface::SettingsPage,
+        subject: Subject::Script(Script {
+            id: "script".into(),
+            name: "a".into(),
+            total: 1,
+            rows: Vec::new(),
+            selected: None,
+        }),
+    };
+    let settings = |value: String| Context {
+        data: None,
+        settings: vec![Ext {
+            namespace: NAMESPACE.into(),
+            auto: false,
+            value,
+        }],
+    };
+    let is_on = |context: Context| {
+        let mut nodes = Voicevox::render(settings_view(), context).into_iter();
+        nodes.find_map(|node| match node.kind {
+            UiKind::Switch(switch) => Some(switch.value),
+            _ => None,
+        })
+    };
+    let turn = |is_on: bool, context: Context| {
+        let change = SlotChange {
+            view: settings_view(),
+            slot: USE_PROSODY.into(),
+            value: SlotValue::Boolean(is_on),
+        };
+        written(Voicevox::update(Event::SlotChanged(change), context).unwrap())
+    };
+    assert_eq!(is_on(context(None)), Some(true));
+    let off = turn(false, context(None));
+    assert_eq!(is_on(settings(off.clone())), Some(false));
+
+    let row = guided(&prosody());
+    let press = Event::Action(Action {
+        view: view(row.clone()),
+        action: SYNTHESIZE.into(),
+    });
+    let requests = Voicevox::update(press, settings(off.clone())).unwrap();
+    let (id, call) = started(&requests).unwrap();
+    assert_eq!(id, SYNTHESIZE);
+    let query: Value = serde_json::from_str(call.body.as_ref().unwrap()).unwrap();
+    assert_eq!(query, own_query());
+    let nodes = Voicevox::render(view(row), settings(off.clone()));
+    assert!(format!("{nodes:?}").contains("turned off in the script settings"));
+
+    let on = turn(true, settings(off));
+    assert_eq!(is_on(settings(on)), Some(true));
 }

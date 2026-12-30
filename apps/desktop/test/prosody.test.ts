@@ -51,9 +51,18 @@ test("voices are missing after an extraction, and turning it off brings the old 
   await act("review-panel", null, "extract-all");
   await vi.waitFor(async () => expect(await missing()).toBe(2), 3_000);
   expect(await texts(PROSODY, 2)).toContain("up to date");
-  expect(await texts(PROSODY, 4)).toContain("No prosody yet");
+  expect(await texts(PROSODY, 4)).toContain("can’t read this line");
   expect(await texts(VOICEVOX, 2)).toContain("not in the voice yet");
   await makeAll();
+  expect(await texts(VOICEVOX, 2)).toContain("Speaks with the prosody");
+
+  const view = { surface: "settings-page", row: null };
+  const setting = { script, view, plugin: VOICEVOX, slot: "use-prosody" };
+  await invoke("plugin_slot", { ...setting, value: false });
+  expect(await texts(VOICEVOX, 2)).toContain("turned off in the script settings");
+  expect(await missing()).toBe(2);
+  await invoke("plugin_slot", { ...setting, value: true });
+  expect(await missing()).toBe(0);
   expect(await texts(VOICEVOX, 2)).toContain("Speaks with the prosody");
 
   await act("inspector", 2, "clear");

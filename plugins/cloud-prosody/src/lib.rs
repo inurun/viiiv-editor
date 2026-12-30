@@ -9,7 +9,7 @@ use viiiv_plugin::{
     Tier, UiKind, UiNode, View, When, button, node,
 };
 
-use prosody::{Answers, Freshness, Line, question, wanted};
+use prosody::{Answers, CANNOT_READ, Freshness, Line, question, wanted};
 use setup::{PRESETS, Part, Setup, Style, Word};
 
 const ID: &str = "viiiv.cloud-prosody";
@@ -121,6 +121,7 @@ fn inspect(nodes: &mut Vec<UiNode>, row: &Row, setup: &Setup) {
     }
     let freshness = line.freshness(row, setup);
     let note = match freshness {
+        _ if !line.is_off && line.is_unreadable(&line.source(row, setup)) => CANNOT_READ,
         None => "No prosody yet",
         Some(_) if line.is_off => "The prosody is turned off",
         Some(Freshness::Fresh) => "The prosody is up to date",
@@ -274,8 +275,7 @@ fn act(row: &Row, action: &str, setup: &Setup) -> Result<Vec<Request>, String> {
             Ok(vec![send(EXTRACT, Some(row), body)])
         }
         CLEAR => {
-            line.prosody = None;
-            line.is_off = false;
+            line.clear();
             Ok(vec![write_line(row, &line)?])
         }
         action => Err(unknown(action)),
@@ -359,9 +359,14 @@ fn finish(JobResult { id, row, output }: JobResult, setup: &Setup) -> Result<Vec
     };
     let mut answers = answers(output)?;
     let mut line = Line::of(&row);
-    line.prosody = Some(answers.take(row.id, line.source(&row, setup))?);
-    line.is_off = false;
-    Ok(vec![write_line(&row, &line)?, note(&row, None)])
+    let source = line.source(&row, setup);
+    let failure = line.hear(&mut answers, row.id, &source).err();
+    match failure {
+        Some(reason) if !line.is_unreadable(&source) => return Err(reason),
+        Some(_) => {}
+        None => line.is_off = false,
+    }
+    Ok(vec![write_line(&row, &line)?, note(&row, failure)])
 }
 
 fn setup_of(options: &str) -> Result<Setup, String> {
@@ -409,14 +414,10 @@ fn keep(checked: CheckedRows) -> Result<Vec<Request>, String> {
         let Ok((mut line, source)) = wanted(row, &setup) else {
             continue;
         };
-        let failure = match answers.take(row.id, source) {
-            Ok(prosody) => {
-                line.prosody = Some(prosody);
-                requests.push(write_line(row, &line)?);
-                None
-            }
-            Err(reason) => Some(reason),
-        };
+        let failure = line.hear(&mut answers, row.id, &source).err();
+        if failure.is_none() || line.is_unreadable(&source) {
+            requests.push(write_line(row, &line)?);
+        }
         requests.push(note(row, failure));
     }
     Ok(requests)

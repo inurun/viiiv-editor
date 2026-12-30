@@ -48,7 +48,7 @@
 | 自動処理の書き込み     | 直接書く方式と Accept を待つ方式を Plugin が選ぶ。人の値は上書きしない                                            |
 | Issue と Suggestion | Plugin は本文を直接書き換えず、範囲（UTF-16）・理由・置き換え後の文字列を返す。Host は対象の本文と一緒に持ち、本文が変わった行では出さず、Accept もできない。Undo で同じ本文に戻れば、また出す。まとめた Accept は 1 つの Commit にし、人が見た最後の ID より後に届いたものは含めない。範囲が重なるものは片方だけ入れる。Script ごとに 10,000 件と 16 MiB までで、保存はせず Script を閉じると消える。画面は見えている行と一覧の見えている範囲だけを受け取る |
 | チェック | 人の操作だけで始める。Host は 200 行か 256 KiB ずつ Plugin に渡し、その間も編集を止めない。途中で本文が変わった行の結果は捨てる。Plugin ごとに同時に 1 つで、新しく始めると前のものは終わる。止めても、それまでの結果は残す。Plugin は 1 回に渡す行の上限を下げられ、調べた行には自分の Ext も書ける。書いた Ext は 1 回分ずつ 1 つの Commit にする。Guest が始めたときも Host のアカウントを使う |
-| 韻律 | 声の Plugin から分ける。抽出する Plugin（`cloud-prosody`）が自分の Ext に置き、声の Plugin が `read-ext` で読んで合成に使う。読めないとき、オフのとき、本文が変わったときは、声の Plugin の元の読みで合成する。声の Plugin は元の読みと韻律を当てた読みの両方を持ち、切り替えても人の編集を失わない |
+| 韻律 | 声の Plugin から分ける。抽出する Plugin（`cloud-prosody`）が自分の Ext に置き、声の Plugin が `read-ext` で読んで合成に使う。読めないとき、オフのとき、本文が変わったときは、声の Plugin の元の読みで合成する。抽出した Plugin がなくなっても Ext は残るので、声の Plugin の Script 設定からもまとめてオフにできる。クラウドが読めなかった行は本文と辞書の語と一緒に覚え、どちらかが変わるまで一括では送らない。声の Plugin は元の読みと韻律を当てた読みの両方を持ち、切り替えても人の編集を失わない |
 | Plugin の配布     | 区分は Built-in / Official / Verified / Third-party。Plugin ストアは GitHub Releases に置いた Catalog を読み、Wasm の SHA-256・ID・区分・版・Surface が Catalog と一致するときだけ入れる。Catalog にない Plugin のカテゴリは Surface から決める。Catalog は署名せず、HTTPS と GitHub を信頼する。取得できなくても、入っている Plugin はそのまま使える |
 | ストア外の Plugin  | URL かファイルから入れる。いつも Third-party として扱い、入れる前に警告する |
 | 更新            | アプリ本体と Plugin は、人が選んだときだけ PC とモバイルの両方から更新する。本体は署名を検証し、公開鍵がないビルドは更新を確認しない。更新しても Project と、PC ごとの設定・承認は変えない |
