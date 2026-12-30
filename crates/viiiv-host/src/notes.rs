@@ -1,4 +1,4 @@
-use std::cmp::{max, min};
+use std::cmp::min;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -51,7 +51,8 @@ impl NoteView {
 
     /// Whether only one of both can be accepted.
     fn overlaps(&self, other: &Self) -> bool {
-        self.start == other.start || max(self.start, other.start) < min(self.end, other.end)
+        // What is only added has no width, but still belongs to a range around it.
+        self.start == other.start || (self.start < other.end && other.start < self.end)
     }
 
     fn is_whole_row(&self) -> bool {
@@ -301,7 +302,7 @@ impl Notes {
             });
         }
         all.sort_by_key(|note| (note.start, note.id));
-        self.make_room(Size::of(all.iter()))?;
+        self.make_room(row, &text, Size::of(all.iter()))?;
         self.change(row, |noted| {
             let notes = all;
             noted.put(Version { text, notes });
@@ -344,7 +345,8 @@ impl Notes {
         for (row, next) in changes {
             texts.push((row, next.text.clone()));
             // Without room the row only loses its other notes.
-            if self.make_room(Size::of(next.notes.iter())).is_ok() {
+            let size = Size::of(next.notes.iter());
+            if self.make_room(row, &next.text, size).is_ok() {
                 self.change(row, |noted| noted.put(next));
             }
         }
@@ -400,9 +402,21 @@ impl Notes {
         }
     }
 
+    /// Whether there is room once this takes the place of what is known for the same text.
+    fn has_room(&self, row: RowId, text: &str, size: Size) -> bool {
+        let versions = self.rows.get(&row).map_or(&[][..], |noted| &noted.versions);
+        let replaced = versions.iter().filter(|version| &*version.text == text);
+        let replaced = Size::of(replaced.flat_map(|version| &version.notes));
+        let left = Size {
+            notes: self.size.notes.saturating_sub(replaced.notes),
+            bytes: self.size.bytes.saturating_sub(replaced.bytes),
+        };
+        left.fits_with(size)
+    }
+
     /// Forgets what is only there for an undo if there is not enough room.
-    fn make_room(&mut self, size: Size) -> Reported<()> {
-        if self.size.fits_with(size) {
+    fn make_room(&mut self, row: RowId, text: &str, size: Size) -> Reported<()> {
+        if self.has_room(row, text, size) {
             return Ok(());
         }
         for noted in self.rows.values_mut() {
@@ -418,7 +432,7 @@ impl Notes {
         let rows = self.rows.values();
         let versions = rows.flat_map(|noted| &noted.versions);
         self.size = Size::of(versions.flat_map(|version| &version.notes));
-        if self.size.fits_with(size) {
+        if self.has_room(row, text, size) {
             Ok(())
         } else {
             Err(TOO_MANY.to_owned())
@@ -635,6 +649,38 @@ mod tests {
     }
 
     #[test]
+    fn an_addition_inside_of_a_range_is_never_accepted_with_it() {
+        const TEXT: &str = "abcdefg";
+        let noted = || {
+            let mut notes = Notes::new();
+            let both = vec![note(0, 5, Some("ZZ")), note(3, 3, Some("X"))];
+            write(&mut notes, TEXT, "Typos", both);
+            let ids: Vec<_> = notes.of(ROW).iter().map(|note| note.id).collect();
+            let one = |id| Chosen::One { row: ROW, id };
+            (notes, one(ids[0]), one(ids[1]))
+        };
+
+        let (mut notes, range, addition) = noted();
+        assert_eq!(notes.accept(&addition).unwrap(), [(ROW, "abcXdefg".into())]);
+        notes.follow(ROW, Some("abcXdefg"));
+        assert!(notes.of(ROW).is_empty());
+        assert!(notes.accept(&range).is_err());
+
+        for is_all in [true, false] {
+            let (mut notes, range, _) = noted();
+            let chosen = if is_all { all() } else { range };
+            assert_eq!(notes.accept(&chosen).unwrap(), [(ROW, "ZZfg".into())]);
+            notes.follow(ROW, Some("ZZfg"));
+            assert!(notes.of(ROW).is_empty());
+        }
+
+        let mut notes = Notes::new();
+        let beside = vec![note(0, 3, Some("Z")), note(3, 3, Some("X"))];
+        write(&mut notes, TEXT, "Typos", beside);
+        assert_eq!(notes.accept(&all()).unwrap(), [(ROW, "ZXdefg".into())]);
+    }
+
+    #[test]
     fn a_new_check_replaces_only_its_own_category() {
         let mut notes = Notes::new();
         write(&mut notes, "abc", "Typos", vec![note(0, 1, None)]);
@@ -658,6 +704,9 @@ mod tests {
             notes.follow(RowId(row), Some("a"));
         }
         assert!(notes.write(&plugin(), some(3, "a")).is_err());
+        assert_eq!((notes.issues, notes.size.notes), (MAX_NOTES, MAX_NOTES));
+        // The same check again needs no room of its own.
+        notes.write(&plugin(), some(2, "a")).unwrap();
         assert_eq!((notes.issues, notes.size.notes), (MAX_NOTES, MAX_NOTES));
         notes.follow(RowId(1), Some("b"));
         notes.write(&plugin(), some(3, "a")).unwrap();
