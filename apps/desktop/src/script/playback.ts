@@ -49,10 +49,14 @@ export function createPlayback({ heard, load, save, report, onNothing }: Ends) {
 
   // Fetches a sound while the one before is still heard.
   function fetch(voice: HeardVoice) {
-    if (!isNext(voice)) next = { voice, sound: load(voice) };
-    // A failure counts only once it is the turn of the line.
-    next!.sound.catch(() => {});
-    return next!.sound;
+    if (next && isNext(voice)) return next.sound;
+    const own = { voice, sound: load(voice) };
+    next = own;
+    // A failure counts only once it is the turn of the line, and may be over at the next try.
+    own.sound.catch(() => {
+      if (next === own) next = null;
+    });
+    return own.sound;
   }
 
   const show = (at: HeardLine | null) => {

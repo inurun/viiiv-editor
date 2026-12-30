@@ -158,10 +158,27 @@ test("only one sound is heard, and what cannot be heard is told", async () => {
   await pass();
   expect([report.mock.lastCall, playback.isPlaying.get()]).toEqual([["gone"], false]);
 
+  // The voice was made again under the same name.
+  playback.play();
+  await pass();
+  expect(sounding()).toEqual(["2@0"]);
+  playback.stop();
+
   lines.length = 0;
   playback.play();
   await pass();
   expect([onNothing.mock.calls.length, playback.isPlaying.get()]).toEqual([1, false]);
+});
+
+test("a voice that could not be fetched ahead is fetched again at its turn", async () => {
+  const { playback, report, load } = start([spoken(1, 0, 1_000), spoken(2, 1_300, 2_000)]);
+  load.mockResolvedValueOnce(new Uint8Array(1)).mockRejectedValueOnce("gone");
+  playback.play();
+  await pass();
+  await finish();
+  await pass(300);
+  expect(sounding()).toEqual(["2@0"]);
+  expect(report).not.toHaveBeenCalled();
 });
 
 test("a line that moves while it is heard does not come again", async () => {

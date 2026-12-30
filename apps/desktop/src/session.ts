@@ -117,7 +117,15 @@ export function createSession(at: ScriptKey) {
 
   const playback = createPlayback({
     heard: host.heard,
-    load: async ({ plugin, artifact }) => new Uint8Array(await host.artifact(plugin, artifact)),
+    async load({ plugin, artifact }) {
+      try {
+        return new Uint8Array(await host.artifact(plugin, artifact));
+      } catch (reason) {
+        // The Host counts it as missing from now on.
+        hearVoices();
+        throw reason;
+      }
+    },
     async save(ms) {
       // The Timeline may be closed.
       const panel = panels.get(TIMELINE) ?? (await host.panels([TIMELINE]))[0] ?? null;
