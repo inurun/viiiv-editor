@@ -53,6 +53,32 @@ impl Client {
         let texts = nodes.filter_map(|node| node["text"].as_str());
         texts.collect::<Vec<_>>().join("\n")
     }
+
+    /// Where the timeline stands.
+    fn position(&self) -> f64 {
+        let slider = self.node(view(Surface::BottomPanel), "slider");
+        slider["value"].as_f64().unwrap()
+    }
+
+    fn voices(&self) -> Value {
+        serde_json::to_value(self.seat.voices().unwrap()).unwrap()
+    }
+
+    fn update_voices(&self) {
+        self.seat
+            .update_voices(&author(), Permit::always())
+            .unwrap();
+    }
+
+    fn wait_for_voices(&self) -> Value {
+        loop {
+            let voices = self.voices();
+            if voices["making"].is_null() {
+                return voices;
+            }
+            self.changes.recv_timeout(WAIT).unwrap();
+        }
+    }
 }
 
 fn text(text: &str) -> SlotValue {
@@ -98,7 +124,7 @@ fn a_time_from_the_timeline_is_committed_and_undone() {
     client.quit();
 
     let client = Client::start(dir.path()).using("viiiv.timeline");
-    assert!(client.texts(timeline).contains("0:01.000"));
+    assert_eq!(client.position(), 1_000.0);
 }
 
 #[test]
@@ -168,12 +194,10 @@ fn scripts_of_the_same_name_in_two_projects_share_nothing() {
     let timeline = view(Surface::BottomPanel);
     let position = SlotValue::Number(1_500.0);
     first.set(timeline, "position", position).unwrap();
-    assert!(first.texts(timeline).contains("0:01.500"));
-    assert!(!second.texts(timeline).contains("0:01.500"));
+    assert_eq!([first.position(), second.position()], [1_500.0, 0.0]);
     let position = SlotValue::Number(2_500.0);
     second.set(timeline, "position", position).unwrap();
-    assert!(first.texts(timeline).contains("0:01.500"));
-    assert!(second.texts(timeline).contains("0:02.500"));
+    assert_eq!([first.position(), second.position()], [1_500.0, 2_500.0]);
 }
 
 #[test]
@@ -305,6 +329,11 @@ fn voices_become_one_file_at_their_times() {
         // Refused at once, or shown after the job.
         let error = export.press(target, "export").err().unwrap_or_else(|| {
             export.settle(target);
+            let ended = &export.panel(target)["export"];
+            assert_eq!(
+                (&ended["state"], &ended["action"]),
+                (&json!("failed"), &json!("export"))
+            );
             export.panel(target).to_string()
         });
         assert!(error.contains(part), "{error}");
@@ -329,8 +358,22 @@ fn voices_become_one_file_at_their_times() {
         export.panel(target)
     );
 
+    let done = export.panel(target)["export"].clone();
+    assert_eq!(
+        (&done["state"], &done["file"]),
+        (&json!("done"), &json!("default.wav"))
+    );
+    assert_eq!((&done["done"], &done["percent"]), (&json!(2), &json!(100)));
+    let last = export.seat.last_export().unwrap();
+    assert_eq!(serde_json::to_value(last).unwrap(), done);
+    assert_eq!(
+        timeline.panel(view(Surface::BottomPanel))["export"],
+        Value::Null
+    );
+
     let elsewhere = export.elsewhere();
     assert!(!elsewhere.texts(target).contains("2 lines"));
+    assert_eq!(elsewhere.panel(target)["export"], Value::Null);
 
     let sound = |row| voicevox.sound(row).split_off(WAV_HEAD_BYTES);
     let (one, other) = (sound(first), sound(second));
@@ -387,4 +430,138 @@ fn shortcuts_of_a_plugin_that_waits_for_approval_are_not_offered() {
     assert!(!has_any());
     client.approve();
     assert!(has_any());
+}
+
+/// Lines whose speaker has a voice, without a reading or a sound.
+fn cast(dir: &Path, engine: &Engine, texts: &[&str]) -> (Client, Vec<RowId>) {
+    let (voicevox, first) = Client::ready(dir, engine);
+    let picker = view(Surface::SpeakerPicker);
+    let speakers = voicevox.using("viiiv.plain-speaker");
+    let added = r#"{"id":"z","name":"ずんだもん","voices":{"viiiv.voicevox":"3"}}"#;
+    let added = SlotValue::Texts(vec![added.to_owned()]);
+    speakers.set(picker, "add", added).unwrap();
+    let mut rows = vec![first];
+    rows.extend(texts.iter().map(|text| voicevox.append(text)));
+    for row in &rows {
+        let chosen = SlotValue::Texts(vec!["z".to_owned()]);
+        speakers.set(*row, "speaker", chosen).unwrap();
+    }
+    (voicevox, rows)
+}
+
+#[test]
+fn all_voices_are_made_at_once_and_heard_one_after_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::start();
+    let (client, rows) = cast(dir.path(), &engine, &["今日", " ", "昨日"]);
+    let silent = client.append("nobody speaks");
+    let heard =
+        |row: Option<RowId>, ms| serde_json::to_value(client.seat.heard(row, ms).unwrap()).unwrap();
+    assert_eq!(client.voices()["missing"], 3);
+    assert_eq!(heard(None, 0), json!({ "lengthMs": 0, "line": null }));
+
+    let gate = engine.gate.lock().unwrap();
+    client.update_voices();
+    engine.wait_for("/audio_query", 3);
+    let voices = client.voices();
+    assert_eq!(voices["making"], json!({ "done": 0, "total": 3 }));
+    assert_eq!(voices["missing"], 0, "they are on their way");
+    client.update_voices();
+    assert_eq!(client.voices()["making"]["total"], 3);
+    drop(gate);
+    let voices = client.wait_for_voices();
+    assert_eq!(
+        (&voices["missing"], &voices["failed"]),
+        (&json!(0), &Value::Null)
+    );
+
+    let length = (client.sound(rows[0]).len() - WAV_HEAD_BYTES) as u64 / 2;
+    let line = |at: usize, index: usize| {
+        let start = at as u64 * (length + 300);
+        (json!(rows[index]), json!(start), json!(start + length))
+    };
+    let found = |answer: Value| {
+        let line = &answer["line"];
+        assert!(line["voice"]["artifact"].is_string());
+        (
+            line["row"].clone(),
+            line["startMs"].clone(),
+            line["endMs"].clone(),
+        )
+    };
+    assert_eq!(found(heard(None, 0)), line(0, 0));
+    assert_eq!(found(heard(None, length)), line(1, 1), "in the gap");
+    assert_eq!(
+        found(heard(Some(rows[2]), 0)),
+        line(2, 3),
+        "the row is empty"
+    );
+    assert_eq!(heard(Some(silent), 0)["line"], Value::Null);
+    let all = heard(None, u64::MAX);
+    assert_eq!(all, json!({ "lengthMs": 3 * length + 600, "line": null }));
+    assert_eq!(client.voices()["lengthMs"], all["lengthMs"]);
+    assert!(client.seat.heard(Some(RowId(99)), 0).is_err());
+
+    // Only what the change touches is out of date, and an undo brings the sound back.
+    let edit = |session: &mut Session| session.set_text(&author(), rows[1], "変更", Ver::MAX);
+    client.seat.with(edit).unwrap().unwrap();
+    assert_eq!(client.voices()["missing"], 1);
+    let line = heard(Some(rows[1]), 0)["line"]["row"].clone();
+    assert_eq!(line, json!(rows[3]), "skipped without a sound or a time");
+    let undo = |session: &mut Session| session.undo(&author());
+    client.seat.with(undo).unwrap().unwrap();
+    assert_eq!(client.voices()["missing"], 0);
+
+    fs::remove_dir_all(dir.path().join("projects/default/artifacts")).unwrap();
+    let sound = client.node(rows[0], "audio")["artifact"].clone();
+    let sound = client
+        .seat
+        .artifact(&client.plugin, sound.as_str().unwrap());
+    assert!(sound.is_err());
+    assert_eq!(client.voices()["missing"], 3);
+    client.quit();
+}
+
+#[test]
+fn voices_that_fail_are_counted_and_the_others_are_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::start();
+    let texts = ["line"; 19];
+    let (client, rows) = cast(dir.path(), &engine, &texts);
+    // The engine knows no such voice.
+    client.choose_style(rows[1], "9");
+    client.settle(rows[1]);
+    let voices = client.voices();
+    assert_eq!(voices["failed"]["count"], 1);
+    assert_eq!(
+        (&voices["failed"]["row"], &voices["failed"]["index"]),
+        (&json!(rows[1]), &json!(1))
+    );
+    let before = engine.count("/audio_query");
+
+    let gate = engine.gate.lock().unwrap();
+    client.update_voices();
+    assert_eq!(client.voices()["failed"], Value::Null, "tried again");
+    engine.wait_for("/audio_query", before + 16);
+    client.seat.stop_voices().unwrap();
+    assert_eq!(client.voices()["making"], Value::Null);
+    drop(gate);
+    for row in &rows {
+        client.settle(*row);
+    }
+    assert_eq!(engine.count("/audio_query"), before + 16);
+    assert_eq!(engine.count("/synthesis"), 0);
+    let voices = client.voices();
+    assert_eq!(
+        (&voices["missing"], &voices["failed"]),
+        (&json!(20), &Value::Null)
+    );
+
+    client.update_voices();
+    let voices = client.wait_for_voices();
+    assert_eq!(
+        (&voices["missing"], &voices["failed"]["count"]),
+        (&json!(1), &json!(1))
+    );
+    client.quit();
 }

@@ -183,7 +183,6 @@ fn show_position(script: &Script, position: u32) -> [UiNode; 3] {
     let ends = times.filter_map(|time| time.end_ms.or(time.start_ms));
     let last = ends.max().unwrap_or(0).max(position);
     let max = last.saturating_add(MARGIN_MS).max(MIN_LENGTH_MS);
-    let label = format!("Position {}", clock::format(position));
     let slider = UiKind::Slider(Slider {
         slot: POSITION.into(),
         value: position.into(),
@@ -193,7 +192,7 @@ fn show_position(script: &Script, position: u32) -> [UiNode; 3] {
     });
     [
         node("time", Some("root"), UiKind::Stack(Direction::Row)),
-        node("label", Some("time"), UiKind::Text(label)),
+        node("label", Some("time"), UiKind::Text("Position".into())),
         node(POSITION, Some("time"), slider),
     ]
 }

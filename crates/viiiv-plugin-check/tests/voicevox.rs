@@ -174,9 +174,10 @@ fn an_edited_pitch_survives_only_the_same_moras_in_the_same_voice() {
 
     desk.set_text("いちに");
     assert_eq!(desk.canvas(), None);
-    assert!(matches!(desk.press("synthesize"), Err(Error::Refused(_))));
-    let reply = desk.press("read").unwrap();
-    desk.finish(&reply, QUERY).unwrap();
+    // A voice cannot be made without a reading, so it comes first.
+    let reply = desk.press("synthesize").unwrap();
+    let reply = desk.finish(&reply, QUERY).unwrap();
+    assert_eq!(reply.jobs.len(), 1);
     assert_eq!(desk.canvas().unwrap().values, edited);
 
     let reply = desk.press("read").unwrap();

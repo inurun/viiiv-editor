@@ -230,6 +230,8 @@ mod tests {
             "assets",
             "asset",
             "open_project_folder",
+            "open_exports_folder",
+            "update_voices",
             "offer_pairing",
             "sideload_plugin",
             "join_host",

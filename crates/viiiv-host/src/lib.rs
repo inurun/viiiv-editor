@@ -22,6 +22,9 @@ pub use private::save_private;
 pub use projects::{
     NO_SCRIPT, ProjectId, ProjectView, ScriptId, ScriptKey, ScriptView, default_script,
 };
-pub use seat::{Panel, Seat, SlotsChange};
+pub use seat::{
+    ExportState, ExportView, FailedVoices, Heard, HeardLine, HeardVoice, Making, Panel, Seat,
+    SlotsChange, VoicesView,
+};
 pub use session::{Match, RowView, Session, Window, describe, last_of};
 pub use shelf::{CatalogState, OfferView, PluginView, ShortcutsView, StoreView};

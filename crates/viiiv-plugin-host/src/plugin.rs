@@ -10,7 +10,7 @@ use viiiv_core::{ExtValue, RowId, Script};
 use crate::bindings::PluginPre;
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Failure, Result};
-use crate::export::{Voice, VoiceFile};
+use crate::export::{LineVoice, VoiceFile};
 use crate::folder::{replace, scoped};
 use crate::manifest::{Capability, Folder, Manifest};
 use crate::message::{Access, Budget, Event, MAX_DATA_BYTES, Reply, Seen};
@@ -80,7 +80,11 @@ impl Plugin {
     }
 
     /// The voices of lines, which are what the plugin plays in their `LineRow`.
-    pub fn voices(&self, script: &Script, lines: &[RowId]) -> Result<Answer<Vec<Voice>>> {
+    pub fn voices(
+        &self,
+        script: &Script,
+        lines: &[RowId],
+    ) -> Result<Answer<Vec<Option<LineVoice>>>> {
         let waiting = self.wait()?;
         let view = |line: &RowId| {
             let view = View {
@@ -101,12 +105,14 @@ impl Plugin {
                     _ => None,
                 });
                 let Some(audio) = audio else {
-                    return Ok(Voice::None);
+                    return Ok(None);
                 };
                 let file = access.place(Folder::Artifacts).find(&audio.artifact)?;
-                Ok(file.map_or(Ok(Voice::Missing), |file| {
-                    VoiceFile::open(file).map(Voice::Ready)
-                })?)
+                Ok(Some(LineVoice {
+                    artifact: audio.artifact.clone(),
+                    action: audio.action.clone(),
+                    file: file.map(VoiceFile::open).transpose()?,
+                }))
             };
             views.iter().map(voice).collect()
         })

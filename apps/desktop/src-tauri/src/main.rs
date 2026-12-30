@@ -16,8 +16,9 @@ use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
-    Account, AccountView, App, Assets, Desk, Keybindings, Match, Panel, Permit, Person, ProjectId,
-    ProjectView, Reported, ScriptId, ScriptKey, ScriptView, Servers, SlotsChange, Store, Window,
+    Account, AccountView, App, Assets, Desk, ExportView, Heard, Keybindings, Match, Panel, Permit,
+    Person, ProjectId, ProjectView, Reported, ScriptId, ScriptKey, ScriptView, Servers,
+    SlotsChange, Store, VoicesView, Window,
 };
 use viiiv_plugin_host::{
     Capability, Event, Keys, Origin, PluginId, SlotValue, Surface, View, WasmHash,
@@ -106,6 +107,19 @@ fn open_project_folder(window: WebviewWindow, desk: Managed) -> Reported<()> {
     browser::open(&folder).map_err(|error| error.to_string())
 }
 
+/// The folder and none of its files, whose names a plugin chooses.
+#[tauri::command(async)]
+fn open_exports_folder(window: WebviewWindow, desk: Managed) -> Reported<()> {
+    let folder = desk.project_folder(&windows::project_of(window.label())?)?;
+    let folder = folder.join("exports");
+    // A link would lead out of the Project.
+    let is_folder = folder.symlink_metadata().is_ok_and(|it| it.is_dir());
+    if !is_folder {
+        return Err("there is no exported file in this Project".to_owned());
+    }
+    browser::open(&folder).map_err(|error| error.to_string())
+}
+
 #[tauri::command(async)]
 fn unregister_project(app: AppHandle, desk: Managed, project: ProjectId) -> Reported<()> {
     desk.unregister_project(&project)?;
@@ -180,6 +194,7 @@ struct Shown {
     gone: Vec<RowId>,
     can_undo: bool,
     can_redo: bool,
+    export: Option<ExportView>,
 }
 
 #[tauri::command(async)]
@@ -194,7 +209,9 @@ fn window(
 ) -> Reported<Shown> {
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
+    let export = seat.last_export()?;
     seat.with(|session| Shown {
+        export,
         window: session.window(start, count),
         gone: session.gone(&held),
         can_undo: session.script().can_undo(&author),
@@ -509,6 +526,49 @@ fn artifact(
 }
 
 #[tauri::command(async)]
+fn voices(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+) -> Reported<VoicesView> {
+    windows.seat(window.label(), &desk, script)?.voices()
+}
+
+#[tauri::command(async)]
+fn update_voices(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.update_voices(&author(window.label()), Permit::always())
+}
+
+#[tauri::command(async)]
+fn stop_voices(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+) -> Reported<()> {
+    windows.seat(window.label(), &desk, script)?.stop_voices()
+}
+
+#[tauri::command(async)]
+fn heard(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    row: Option<RowId>,
+    ms: u64,
+) -> Reported<Heard> {
+    windows.seat(window.label(), &desk, script)?.heard(row, ms)
+}
+
+#[tauri::command(async)]
 fn store(desk: Managed) -> Reported<Store> {
     desk.store()
 }
@@ -773,6 +833,7 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         assets,
         asset,
         open_project_folder,
+        open_exports_folder,
         unregister_project,
         open_project,
         create_script,
@@ -799,6 +860,10 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         plugin_slot,
         plugin_slots,
         artifact,
+        voices,
+        update_voices,
+        stop_voices,
+        heard,
         store,
         watch_store,
         refresh_store,

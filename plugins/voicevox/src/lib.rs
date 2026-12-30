@@ -17,6 +17,8 @@ const DEFAULT_ORIGIN: &str = "http://127.0.0.1:50021";
 const LIST_SPEAKERS: &str = "speakers";
 const READ: &str = "read";
 const SYNTHESIZE: &str = "synthesize";
+/// The reading of a line that is synthesized as soon as it is there.
+const READ_TO_SYNTHESIZE: &str = "read-to-synthesize";
 const RESET: &str = "reset";
 const STYLE: &str = "style";
 const PITCH: &str = "pitch";
@@ -61,6 +63,11 @@ impl Guest for Voicevox {
 
     fn render(view: View, context: Context) -> Vec<UiNode> {
         let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Column))];
+        // Asked about every line, so it reads no list of speakers.
+        if let (Surface::LineRow, Subject::Row(row)) = (view.surface, &view.subject) {
+            nodes.extend(mark(row, &context.settings));
+            return nodes;
+        }
         let speakers = context.data.and_then(|data| Speaker::parse(&data).ok());
         let list_label = if speakers.is_some() {
             "Refresh voices"
@@ -81,10 +88,6 @@ impl Guest for Voicevox {
             Subject::None => return nodes,
         };
         if row.kind == RowKind::Section {
-            return nodes;
-        }
-        if view.surface == Surface::LineRow {
-            nodes.extend(mark(&row, &context.settings));
             return nodes;
         }
         nodes.push(node("voice", Some("root"), UiKind::Stack(Direction::Row)));
@@ -117,11 +120,12 @@ impl Guest for Voicevox {
                 let row = &row(event.view)?;
                 let voice = Voice::of(row, &context.settings).ok_or("Choose a voice")?;
                 match event.action.as_str() {
-                    READ => Ok(vec![read(row, voice.style())]),
-                    SYNTHESIZE => {
-                        let reading = voice.current(&row.text).ok_or(NOT_READ)?;
-                        Ok(vec![synthesize(row, reading)])
-                    }
+                    READ => Ok(vec![read(READ, row, voice.style())]),
+                    SYNTHESIZE => Ok(vec![match voice.current(&row.text) {
+                        Some(reading) => synthesize(row, reading),
+                        None if row.text.trim().is_empty() => return Err("Write a text".into()),
+                        None => read(READ_TO_SYNTHESIZE, row, voice.style()),
+                    }]),
                     RESET => adjust(row, voice, |reading| {
                         reading.reset();
                         Ok(())
@@ -155,13 +159,13 @@ fn row(view: View) -> Result<Row, String> {
 
 /// The voice of the line, once a speaker is chosen for it.
 fn mark(row: &Row, settings: &[Ext]) -> Option<UiNode> {
-    let voice = Voice::of(row, settings).filter(|_| !row.text.trim().is_empty())?;
+    let is_silent = row.kind == RowKind::Section || row.text.trim().is_empty();
+    let voice = Voice::of(row, settings).filter(|_| !is_silent)?;
     let reading = voice.current(&row.text);
-    let action = if reading.is_some() { SYNTHESIZE } else { READ };
     let audio = UiKind::Audio(Audio {
         label: "Play".into(),
         artifact: reading.map_or_else(|| UNREAD.into(), |reading| reading.artifact()),
-        action: action.into(),
+        action: SYNTHESIZE.into(),
     });
     Some(node("audio", Some("root"), audio))
 }
@@ -233,7 +237,7 @@ fn assign(row: &Row, value: &SlotValue) -> Result<Vec<Request>, String> {
     let style = style.ok_or("This voice is not valid")?;
     let mut requests = vec![write(row, Some(&Voice::assign(row, style)))?];
     if !row.text.trim().is_empty() {
-        requests.push(read(row, style));
+        requests.push(read(READ, row, style));
     }
     Ok(requests)
 }
@@ -270,11 +274,16 @@ fn finish(
             let data = serde_json::to_string(&speakers).map_err(|error| error.to_string())?;
             Ok(vec![Request::WriteData(Some(data))])
         }
-        (READ, Some(row)) => {
+        (READ | READ_TO_SYNTHESIZE, Some(row)) => {
             let query: Value = serde_json::from_str(&output).map_err(|_| unexpected())?;
             let voice = Voice::of(&row, settings).filter(|_| is_query(&query));
             let voice = voice.ok_or_else(unexpected)?.read(row.text.clone(), query);
-            Ok(vec![write(&row, Some(&voice))?])
+            let mut requests = vec![write(&row, Some(&voice))?];
+            if id == READ_TO_SYNTHESIZE {
+                let reading = voice.current(&row.text).ok_or_else(unexpected)?;
+                requests.push(synthesize(&row, reading));
+            }
+            Ok(requests)
         }
         _ => Ok(Vec::new()),
     }
@@ -291,7 +300,7 @@ fn list_speakers() -> Request {
     start(LIST_SPEAKERS, None, call)
 }
 
-fn read(row: &Row, style: u32) -> Request {
+fn read(id: &str, row: &Row, style: u32) -> Request {
     let call = HttpCall {
         endpoint: ENGINE.into(),
         route: route(Method::Post, "/audio_query"),
@@ -302,7 +311,7 @@ fn read(row: &Row, style: u32) -> Request {
         body: None,
         save_as: None,
     };
-    start(READ, Some(row), call)
+    start(id, Some(row), call)
 }
 
 fn synthesize(row: &Row, reading: &Reading) -> Request {

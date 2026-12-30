@@ -33,7 +33,7 @@ pub use address::{Address, agent};
 pub use cache::WasmHash;
 pub use catalog::{Catalog, Category, Entry, download};
 pub use error::{Error, Failure, Result};
-pub use export::{Export, ExportPart, ExportStep, Piece, Voice, VoiceFile};
+pub use export::{Export, ExportPart, ExportStep, LineVoice, Piece, Voice, VoiceFile};
 pub use folder::{Folders, is_portable_name};
 pub use http::{Endpoint, Method, Origin, Route};
 pub use job::Job;

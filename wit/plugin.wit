@@ -87,7 +87,9 @@ interface api {
     drawer,
 
     // About the script.
-    /// An overview or a time axis.
+    /// An overview or a time axis. A `slider` with the slot `position` is where the script is played,
+    /// in milliseconds. The Host moves it while it plays, plays on from where it is set, and shows
+    /// the time next to it. The node `row:<row-id>` is that row, which stands out while it is heard.
     bottom-panel,
     /// Material along the time.
     timeline-track,

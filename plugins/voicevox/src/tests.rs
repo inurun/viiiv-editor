@@ -233,7 +233,21 @@ fn a_changed_line_or_speaker_asks_for_a_new_reading() {
     let edited = row("いっ", Some(ext.clone()));
     assert!(kind(edited.clone(), None, "outdated").is_some());
     assert!(kind(edited.clone(), None, READ).is_some());
-    assert!(press(edited, SYNTHESIZE).is_err());
+    // One press is enough for a voice that is out of date.
+    let requests = press(edited.clone(), SYNTHESIZE).unwrap();
+    assert!(matches!(&requests[..], [Request::StartJob(job)] if job.id == READ_TO_SYNTHESIZE));
+    let output = Ok(query().to_string());
+    let result = JobResult {
+        id: READ_TO_SYNTHESIZE.into(),
+        row: Some(edited),
+        output,
+    };
+    let requests = Voicevox::update(Event::JobFinished(result), context(None)).unwrap();
+    assert!(matches!(
+        &requests[..],
+        [Request::WriteExt(_), Request::StartJob(job)] if job.id == SYNTHESIZE
+    ));
+    assert!(press(row(" ", Some(ext)), SYNTHESIZE).is_err());
 
     let reassigned = change(read_row(), STYLE, SlotValue::Text("4".into())).unwrap();
     let reassigned = row(TEXT, Some(written(reassigned)));
@@ -280,7 +294,7 @@ fn the_voice_of_a_line_is_missing_until_it_is_read() {
     assert!(marked(row(TEXT, None)).is_none());
     assert!(marked(row(" ", Some(assigned(3)))).is_none());
     let unread = marked(row(TEXT, Some(assigned(3)))).unwrap();
-    assert_eq!(unread, (UNREAD.to_owned(), READ.to_owned()));
+    assert_eq!(unread, (UNREAD.to_owned(), SYNTHESIZE.to_owned()));
     let (artifact, action) = marked(read_row()).unwrap();
     assert!(artifact.ends_with(".wav"));
     assert_eq!(action, SYNTHESIZE);

@@ -85,6 +85,8 @@ pub struct Session {
     dir: PathBuf,
     script: Script,
     order: Vec<RowId>,
+    /// The rows whose text or ext has changed since this was taken. `RowId::SCRIPT` stands for all of them.
+    changed: HashSet<RowId>,
 }
 
 impl Session {
@@ -97,6 +99,7 @@ impl Session {
         Ok(Self {
             order: script.rows().iter().map(|row| row.id).collect(),
             script,
+            changed: HashSet::new(),
             dir: dir.canonicalize()?,
         })
     }
@@ -125,6 +128,32 @@ impl Session {
             total,
             rows,
         }
+    }
+
+    /// The lines that say something, with their places.
+    pub(crate) fn lines(&self) -> impl Iterator<Item = (usize, &Row)> {
+        let rows = self.order.iter().enumerate();
+        let rows = rows.filter_map(|(at, id)| Some((at, self.script.rows().get(*id)?)));
+        rows.filter(|(_, row)| row.kind == Kind::Line && !row.text.trim().is_empty())
+    }
+
+    pub(crate) fn index_of(&self, id: RowId) -> Option<usize> {
+        self.script.rows().get(id)?;
+        self.position(id)
+    }
+
+    /// What was learned about the row is out of date, or about every row for `RowId::SCRIPT`.
+    pub(crate) fn touch(&mut self, id: RowId) {
+        if id == RowId::SCRIPT {
+            self.changed.clear();
+        }
+        if !self.changed.contains(&RowId::SCRIPT) {
+            self.changed.insert(id);
+        }
+    }
+
+    pub(crate) fn take_changed(&mut self) -> HashSet<RowId> {
+        std::mem::take(&mut self.changed)
     }
 
     /// Those of `ids` that are not in the script anymore.
@@ -451,6 +480,15 @@ impl Session {
     }
 
     fn reindex(&mut self, commit: &Commit) {
+        for op in &commit.ops {
+            if let Op::SetText { id, .. }
+            | Op::SetExt { id, .. }
+            | Op::UnsetExt { id, .. }
+            | Op::Delete { id } = op
+            {
+                self.touch(*id);
+            }
+        }
         if commit.ops.iter().any(|op| matches!(op, Op::Move { .. })) {
             return self.reindex_moved(commit);
         }

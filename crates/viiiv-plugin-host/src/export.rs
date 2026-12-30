@@ -37,6 +37,24 @@ pub enum Voice {
     Ready(VoiceFile),
 }
 
+/// What a plugin plays in the `LineRow` of a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineVoice {
+    pub artifact: String,
+    /// Makes the artifact.
+    pub action: String,
+    /// Nothing if the artifact is not made yet.
+    pub file: Option<VoiceFile>,
+}
+
+impl From<Option<LineVoice>> for Voice {
+    fn from(voice: Option<LineVoice>) -> Self {
+        voice.map_or(Self::None, |voice| {
+            voice.file.map_or(Self::Missing, Self::Ready)
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoiceFile {
     pub(crate) path: PathBuf,
@@ -58,6 +76,34 @@ impl VoiceFile {
             size,
             head,
         })
+    }
+
+    /// Nothing unless it is a WAV that says so in its first bytes.
+    pub fn length_ms(&self) -> Option<u64> {
+        let head = &self.head;
+        if head.get(..4)? != b"RIFF" || head.get(8..12)? != b"WAVE" {
+            return None;
+        }
+        let number = |at: usize| {
+            let bytes = head.get(at..at.checked_add(4)?)?;
+            Some(u32::from_le_bytes(bytes.try_into().ok()?))
+        };
+        let (mut at, mut rate) = (12_usize, None);
+        loop {
+            let (name, size) = (head.get(at..at + 4)?, number(at + 4)?);
+            let start = at + 8;
+            match name {
+                b"fmt " => rate = number(start + 8),
+                b"data" => {
+                    // A file that was written as a stream does not know its size.
+                    let bytes = u64::from(size).min(self.size.saturating_sub(start as u64));
+                    return bytes.saturating_mul(1_000).checked_div(rate?.into());
+                }
+                _ => {}
+            }
+            let size = usize::try_from(size).ok()?;
+            at = start.checked_add(size)?.checked_add(size % 2)?;
+        }
     }
 }
 
@@ -102,8 +148,18 @@ impl Export {
         &self.options
     }
 
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
     /// An earlier file stays until the new one is complete.
-    pub fn write(&self, head: &[u8], pieces: &[Piece]) -> io::Result<()> {
+    /// `written` hears now and then how much of the file is there, from 0 to 1.
+    pub fn write(
+        &self,
+        head: &[u8],
+        pieces: &[Piece],
+        mut written: impl FnMut(f64),
+    ) -> io::Result<()> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let lengths = pieces.iter().map(Piece::len);
         let size = lengths.fold(head.len() as u64, u64::saturating_add);
@@ -117,8 +173,12 @@ impl Export {
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let temporary =
             path.with_added_extension(format!("{}-{count}.{TEMPORARY}", std::process::id()));
-        let result =
-            write_all(&temporary, head, pieces).and_then(|()| fs::rename(&temporary, &path));
+        let (mut done, all) = (0_u64, size.max(1) as f64);
+        let result = write_all(&temporary, head, pieces, |bytes| {
+            done += bytes;
+            written(done as f64 / all);
+        })
+        .and_then(|()| fs::rename(&temporary, &path));
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
         }
@@ -126,9 +186,15 @@ impl Export {
     }
 }
 
-fn write_all(path: &Path, head: &[u8], pieces: &[Piece]) -> io::Result<()> {
+fn write_all(
+    path: &Path,
+    head: &[u8],
+    pieces: &[Piece],
+    mut written: impl FnMut(u64),
+) -> io::Result<()> {
     let mut to = BufWriter::new(File::create_new(path)?);
     to.write_all(head)?;
+    written(head.len() as u64);
     for piece in pieces {
         let copied = match piece {
             Piece::Text(text) => {
@@ -149,6 +215,7 @@ fn write_all(path: &Path, head: &[u8], pieces: &[Piece]) -> io::Result<()> {
         if copied != piece.len() {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
+        written(copied);
     }
     to.into_inner()?.sync_all()
 }
@@ -169,14 +236,41 @@ mod tests {
             length,
         };
         let pieces = [Piece::Text("声".into()), Piece::Zeros(2), file(3, 4)];
-        export.write(b"head", &pieces).unwrap();
+        let mut parts = Vec::new();
+        let written = |part| parts.push(part);
+        export.write(b"head", &pieces, written).unwrap();
+        assert!(parts.is_sorted() && parts.last() == Some(&1.0));
         let read = || fs::read(dir.path().join("exports/a.txt")).unwrap();
         assert_eq!(read(), "head声\0\x003456".as_bytes());
 
         for pieces in [file(8, 4), Piece::Zeros(u64::MAX)] {
-            assert!(export.write(b"", &[pieces.clone(), pieces]).is_err());
+            assert!(export.write(b"", &[pieces.clone(), pieces], drop).is_err());
         }
         assert_eq!(read(), "head声\0\x003456".as_bytes());
         assert_eq!(fs::read_dir(dir.path().join("exports")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_wav_tells_its_length_and_nothing_else_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let length = |bytes: &[u8]| {
+            let path = dir.path().join("voice");
+            fs::write(&path, bytes).unwrap();
+            VoiceFile::open(path).unwrap().length_ms()
+        };
+        let wav = |size: u32, sound: usize| {
+            let mut wav = b"RIFF\0\0\0\0WAVELIST\x01\0\0\0a\0fmt \x10\0\0\0\x01\0\x01\0".to_vec();
+            wav.extend(24_000_u32.to_le_bytes());
+            wav.extend(48_000_u32.to_le_bytes());
+            wav.extend(b"\x02\0\x10\0data");
+            wav.extend(size.to_le_bytes());
+            wav.resize(wav.len() + sound, 0);
+            wav
+        };
+        assert_eq!(length(&wav(24_000, 24_000)), Some(500));
+        assert_eq!(length(&wav(u32::MAX, 24_000)), Some(500), "a stream");
+        assert_eq!(length(b"ID3 not a wav at all"), None);
+        assert_eq!(length(&wav(0, 0)[..30]), None);
+        assert_eq!(length(b""), None);
     }
 }

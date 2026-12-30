@@ -2,21 +2,27 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tracing::{info, warn};
-use viiiv_core::{ClientId, Kind, Namespace, RowId, Ver};
+use viiiv_core::{ClientId, Namespace, RowId, Ver};
 use viiiv_plugin_host::{
     Answer, Capability, Error, Event, Export, ExportPart, ExportStep, Failure, Job, Piece, Plugin,
     PluginId, Reply, RowRange, Seen, SlotValue, Surface, UiKind, UiTree, View, Voice,
 };
 
+use crate::assets::millis;
 use crate::desk::{Desk, Reported};
 use crate::people::{Change, People, Place, Role};
 use crate::permit::Permit;
 use crate::projects::{ScriptKey, ScriptView};
 use crate::session::{MAX_ADDED_BYTES, RowView, Session, added_bytes, describe};
+
+mod voices;
+
+use voices::{Batch, Voiced};
+pub use voices::{FailedVoices, Heard, HeardLine, HeardVoice, Making, VoicesView};
 
 const JOB_LIMIT: Duration = Duration::from_mins(5);
 const MAX_RUNNING_JOBS: usize = 16;
@@ -32,6 +38,8 @@ const MAX_SLOTS_BYTES: usize = 4 << 20;
 const MAX_FAILURE_CHARS: usize = 500;
 const MAX_STEP_ROWS: usize = 500;
 const MAX_STEP_BYTES: usize = 1 << 20;
+/// Everybody at the script loads it again to see how far an export is.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Everything that belongs to one loading of a script. It is dropped as a whole.
 struct Open {
@@ -40,6 +48,11 @@ struct Open {
     plugins: HashMap<PluginId, Arc<Plugin>>,
     running: Vec<Running>,
     failures: HashMap<(PluginId, Option<RowId>), String>,
+    /// The last one of each plugin.
+    exports: HashMap<PluginId, ExportView>,
+    /// Only of lines that were asked about. Nothing for those that have no voice.
+    voices: HashMap<RowId, Option<Voiced>>,
+    batch: Option<Batch>,
 }
 
 /// A script that somebody uses or has used a moment ago.
@@ -49,6 +62,8 @@ pub(crate) struct Opened {
     open: Mutex<Option<Open>>,
     is_loaded: AtomicBool,
     people: People,
+    /// Held by whoever asks for the voices, never while the script is locked.
+    voices_turn: Mutex<()>,
 }
 
 impl Opened {
@@ -58,6 +73,7 @@ impl Opened {
             open: Mutex::default(),
             is_loaded: AtomicBool::default(),
             people: People::default(),
+            voices_turn: Mutex::default(),
         }
     }
 
@@ -111,14 +127,25 @@ impl Opened {
             open.plugins.remove(id);
             open.running.retain(|running| running.key.plugin != *id);
             open.failures.retain(|(plugin, _), _| plugin != id);
+            open.exports.remove(id);
+            open.session.touch(RowId::SCRIPT);
         }
     }
 
     /// Returns whether the plugin is in use here.
     pub(crate) fn reload_data(&self, id: &PluginId) -> bool {
-        let current = self.lock();
-        let plugin = current.as_ref().and_then(|open| open.plugins.get(id));
-        plugin.map(|plugin| plugin.reload_data()).is_some()
+        let mut current = self.lock();
+        let Some(open) = current.as_mut() else {
+            return false;
+        };
+        let Some(plugin) = open.plugins.get(id) else {
+            return false;
+        };
+        plugin.reload_data();
+        if gives_voices(plugin) {
+            open.session.touch(RowId::SCRIPT);
+        }
+        true
     }
 
     fn with_opening<T>(&self, opening: u64, run: impl FnOnce(&mut Open) -> T) -> Reported<T> {
@@ -144,6 +171,7 @@ struct Running {
     key: JobKey,
     /// Nothing once it has started.
     waiting: Option<Waiting>,
+    batch: Option<u64>,
 }
 
 struct Waiting {
@@ -176,6 +204,22 @@ struct Cause {
     /// Jobs that may still follow.
     chain: usize,
     permit: Permit,
+    /// The button that was pressed.
+    action: Option<String>,
+    batch: Option<u64>,
+}
+
+impl Cause {
+    fn of(author: &ClientId, base: Ver, permit: Permit) -> Self {
+        Self {
+            author: author.clone(),
+            base,
+            chain: MAX_CHAINED_JOBS,
+            permit,
+            action: None,
+            batch: None,
+        }
+    }
 }
 
 /// The same slot of several rows. The value is copied only for the row that the plugin is asked about.
@@ -216,6 +260,8 @@ impl SlotsChange {
 enum Events {
     One(Event),
     Slots(SlotsChange),
+    /// An action of the `LineRow` of each row.
+    Actions(Vec<(RowId, String)>),
 }
 
 impl Events {
@@ -223,6 +269,7 @@ impl Events {
         match self {
             Self::One(_) => 1,
             Self::Slots(change) => change.rows.len(),
+            Self::Actions(actions) => actions.len(),
         }
     }
 
@@ -236,6 +283,13 @@ impl Events {
                 },
                 slot: change.slot.clone(),
                 value: change.value.clone(),
+            },
+            Self::Actions(actions) => Event::Action {
+                view: View {
+                    surface: Surface::LineRow,
+                    row: Some(actions[at].0),
+                },
+                action: actions[at].1.clone(),
             },
         })
     }
@@ -261,6 +315,36 @@ struct PluginPanel {
     /// The plugin does not answer until it is loaded again.
     is_stopped: bool,
     is_busy: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    export: Option<ExportView>,
+}
+
+/// How far the last export of a plugin is, or how it ended.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportView {
+    /// A later one has a higher number.
+    pub number: u64,
+    pub file: String,
+    /// Exports again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    pub state: ExportState,
+    /// The rows that the plugin has seen.
+    pub done: usize,
+    pub total: usize,
+    pub percent: u8,
+    /// When it ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportState {
+    Running,
+    Done,
+    Failed,
 }
 
 impl Panel {
@@ -344,6 +428,7 @@ impl Seat {
         let view = view.into();
         let plugins = self.0.desk.shelf()?.enabled(view.surface).into_iter();
         let targets: Vec<_> = plugins.map(|(id, _)| (self.target(&id), id)).collect();
+        let is_target = view.surface == Surface::ExportTarget;
         let asked = self.with_open(|open| {
             let is_gone = |row| open.session.row(row).is_none();
             if view.row.is_some_and(is_gone) {
@@ -357,6 +442,7 @@ impl Seat {
                 tree: target.map(|target| target.plugin.render(open.session.script(), view)),
                 is_busy: open.is_busy(&id, subject),
                 failure: open.failure(&id, subject),
+                export: open.exports.get(&id).filter(|_| is_target).cloned(),
                 plugin: id,
             };
             let targets = targets.into_iter().filter(|_| is_taken);
@@ -388,7 +474,14 @@ impl Seat {
         permit: Permit,
     ) -> Reported<()> {
         let subjects = [view.subject()];
-        self.send_events(author, base, id, &subjects, &Events::One(event), permit)
+        let cause = Cause {
+            action: match &event {
+                Event::Action { action, .. } => Some(action.clone()),
+                _ => None,
+            },
+            ..Cause::of(author, base, permit)
+        };
+        self.send_events(id, &subjects, &Events::One(event), &cause)
     }
 
     /// The same for several rows at once. Undo takes back what the plugin answers to all of them,
@@ -404,17 +497,15 @@ impl Seat {
         change.check()?;
         let subjects: Vec<_> = change.rows.iter().map(|row| Some(*row)).collect();
         let events = Events::Slots(change);
-        self.send_events(author, base, id, &subjects, &events, permit)
+        self.send_events(id, &subjects, &events, &Cause::of(author, base, permit))
     }
 
     fn send_events(
         &self,
-        author: &ClientId,
-        base: Ver,
         id: &PluginId,
         subjects: &[Option<RowId>],
         events: &Events,
-        permit: Permit,
+        cause: &Cause,
     ) -> Reported<()> {
         let target = self.target(id)?;
         if let Some(open) = self.0.script.lock().as_mut() {
@@ -423,21 +514,24 @@ impl Seat {
             }
             open.failures.remove(&(id.clone(), None));
         }
-        let cause = Cause {
-            author: author.clone(),
-            base,
-            chain: MAX_CHAINED_JOBS,
-            permit,
-        };
-        self.deliver(&target, events, None, &cause)?;
-        self.changed(Some(author));
+        self.deliver(&target, events, None, cause)?;
+        self.changed(Some(&cause.author));
         Ok(())
     }
 
     pub fn artifact(&self, id: &PluginId, path: &str) -> Reported<PathBuf> {
         let file = self.target(id)?.plugin.artifact(path);
         let file = file.map_err(|error| error.to_string())?;
-        file.ok_or_else(|| format!("{path} does not exist"))
+        file.ok_or_else(|| {
+            // Somebody has removed it, perhaps together with others.
+            let _ = self.with(|session| session.touch(RowId::SCRIPT));
+            format!("{path} does not exist")
+        })
+    }
+
+    /// The export that was started last.
+    pub fn last_export(&self) -> Reported<Option<ExportView>> {
+        self.with_open(|open| open.exports.values().max_by_key(|it| it.number).cloned())
     }
 
     fn deliver(
@@ -543,6 +637,9 @@ impl Seat {
         // Comes first because it can be made again, while a commit cannot be taken back if this fails.
         if let Some(data) = reply.data {
             plugin.write_data(data).map_err(|error| error.to_string())?;
+            if gives_voices(plugin) {
+                open.session.touch(RowId::SCRIPT);
+            }
         }
         if !reply.edits.is_empty() {
             let Cause { author, base, .. } = cause;
@@ -561,6 +658,7 @@ impl Seat {
                     seen,
                     cause: cause.clone(),
                 }),
+                batch: cause.batch,
             });
         }
         open.running.retain(|other| !is_replaced(other));
@@ -624,7 +722,7 @@ impl Seat {
             } = waiting;
             let start = Instant::now();
             let output = match job.export() {
-                Some(export) => seat.export(&target, export, &cause.permit),
+                Some(export) => seat.export(&target, ticket, export, &cause),
                 None => job.run(JOB_LIMIT),
             };
             let is_latest = seat.is_latest(&target, ticket, &key);
@@ -652,6 +750,10 @@ impl Seat {
             // Fails only if the script was closed, and the jobs with it.
             let _ = seat.0.script.with_opening(target.opening, |open| {
                 open.running.retain(|running| running.ticket != ticket);
+                // An artifact may be there now.
+                if let Some(row) = key.row {
+                    open.session.touch(row);
+                }
                 // The others at the script have no part in what somebody may not do anymore.
                 if let Err(error) = result
                     && permit.run(|| ()).is_ok()
@@ -666,11 +768,81 @@ impl Seat {
     }
 
     /// Starts over if the script changes meanwhile. Returns the last state of the plugin.
-    fn export(&self, target: &Target, export: &Export, permit: &Permit) -> Reported<String> {
+    fn export(
+        &self,
+        target: &Target,
+        number: u64,
+        export: &Export,
+        cause: &Cause,
+    ) -> Reported<String> {
+        let id = &target.plugin.manifest().id;
+        let view = ExportView {
+            number,
+            file: export.file().to_owned(),
+            action: cause.action.clone(),
+            state: ExportState::Running,
+            done: 0,
+            total: 0,
+            percent: 0,
+            at_ms: None,
+        };
+        self.with_target(target, |open| open.exports.insert(id.clone(), view))?;
+        self.changed(None);
+        let mut told = Instant::now();
+        // The rows are the first half of the work and the file is the second.
+        let mut tell = |rows: Option<(usize, usize)>, percent: f64| {
+            if told.elapsed() < PROGRESS_INTERVAL {
+                return;
+            }
+            told = Instant::now();
+            self.with_export(target, number, |view| {
+                if let Some((done, total)) = rows {
+                    (view.done, view.total) = (done, total);
+                }
+                view.percent = percent as u8;
+            });
+            self.changed(None);
+        };
+        let output = self.export_whole(target, export, &cause.permit, &mut tell);
+        let is_allowed = cause.permit.run(|| ()).is_ok();
+        let _ = self.with_target(target, |open| {
+            let rows = open.session.window(0, 0).total;
+            let Some(view) = open.exports.get_mut(id).filter(|it| it.number == number) else {
+                return;
+            };
+            view.at_ms = millis(SystemTime::now());
+            if output.is_ok() {
+                view.state = ExportState::Done;
+                (view.done, view.total, view.percent) = (rows, rows, 100);
+            } else if is_allowed {
+                view.state = ExportState::Failed;
+            } else {
+                open.exports.remove(id);
+            }
+        });
+        output
+    }
+
+    fn with_export(&self, target: &Target, number: u64, change: impl FnOnce(&mut ExportView)) {
+        // Whoever closed the script or removed the plugin does not see it anymore.
+        let _ = self.with_target(target, |open| {
+            let view = open.exports.get_mut(&target.plugin.manifest().id);
+            view.filter(|view| view.number == number).map(change)
+        });
+    }
+
+    fn export_whole(
+        &self,
+        target: &Target,
+        export: &Export,
+        permit: &Permit,
+        tell: &mut impl FnMut(Option<(usize, usize)>, f64),
+    ) -> Reported<String> {
         for _ in 0..MAX_ATTEMPTS {
-            if let Some((pieces, last)) = self.export_steps(target, export)? {
+            if let Some((pieces, last)) = self.export_steps(target, export, tell)? {
                 permit.run(|| ())?;
-                let written = export.write(&last.head, &pieces);
+                let half = |part: f64| tell(None, 50.0 + part * 50.0);
+                let written = export.write(&last.head, &pieces, half);
                 written.map_err(|error| error.to_string())?;
                 return Ok(last.state.unwrap_or_default());
             }
@@ -683,6 +855,7 @@ impl Seat {
         &self,
         target: &Target,
         export: &Export,
+        tell: &mut impl FnMut(Option<(usize, usize)>, f64),
     ) -> Reported<Option<(Vec<Piece>, ExportPart)>> {
         let (ver, steps) = self.with_target(target, |open| {
             let script = open.session.script();
@@ -704,11 +877,19 @@ impl Seat {
             }
             (script.ver(), steps)
         })?;
-        let voicers = self.voicers(target)?;
+        let may_read = target.plugin.approved().contains(&Capability::ReadVoices);
+        let voicers = if may_read {
+            self.voicers()?
+        } else {
+            Vec::new()
+        };
         let mut pieces = Vec::new();
         let mut last = ExportPart::default();
         let count = steps.len();
+        let total: usize = steps.iter().map(Vec::len).sum();
+        let mut done = 0;
         for (index, mut rows) in steps.into_iter().enumerate() {
+            done += rows.len();
             for voicer in &voicers {
                 if !self.ask_voices(voicer, ver, &mut rows)? {
                     return Ok(None);
@@ -729,22 +910,12 @@ impl Seat {
             };
             last = wait(answer)?.part.unwrap_or_default();
             pieces.append(&mut last.pieces);
+            tell(
+                Some((done, total)),
+                50.0 * done as f64 / total.max(1) as f64,
+            );
         }
         Ok(Some((pieces, last)))
-    }
-
-    /// The plugins that may have given a voice to a line of this script.
-    fn voicers(&self, target: &Target) -> Reported<Vec<Target>> {
-        if !target.plugin.approved().contains(&Capability::ReadVoices) {
-            return Ok(Vec::new());
-        }
-        let used = self.with_target(target, |open| {
-            let used = open.session.script().namespaces();
-            used.cloned().collect::<HashSet<_>>()
-        })?;
-        let plugins = self.0.desk.shelf()?.enabled(Surface::LineRow).into_iter();
-        let used = plugins.filter(|(_, ns)| used.contains(ns));
-        used.map(|(id, _)| self.target(&id)).collect()
     }
 
     /// Fills in the voices that nobody has given yet. Returns false if the script is not at `ver` anymore.
@@ -754,29 +925,21 @@ impl Seat {
             if script.ver() != ver {
                 return Ok(None);
             }
-            let ns = &voicer.plugin.manifest().namespace;
-            let mut lines = Vec::new();
-            for (at, (id, voice)) in rows.iter().enumerate() {
-                let kind = script.rows().get(*id).map(|row| row.kind);
-                if *voice == Voice::None
-                    && kind == Some(Kind::Line)
-                    && script
-                        .ext(*id, ns)
-                        .map_err(|error| describe(&error))?
-                        .is_some()
-                {
-                    lines.push((at, *id));
-                }
-            }
-            let ids: Vec<_> = lines.iter().map(|(_, id)| *id).collect();
-            Ok(Some((lines, voicer.plugin.voices(script, &ids))))
+            let unvoiced = rows.iter().filter(|(_, voice)| *voice == Voice::None);
+            let lines = voicer.lines(script, unvoiced.map(|(id, _)| *id))?;
+            let answer = voicer.plugin.voices(script, &lines);
+            Ok(Some((lines, answer)))
         })?;
         let asked: Reported<Option<_>> = asked;
         let Some((lines, answer)) = asked? else {
             return Ok(false);
         };
-        for ((at, _), voice) in lines.into_iter().zip(wait(answer)?) {
-            rows[at].1 = voice;
+        // Both are in the order of the rows.
+        let mut rows = rows.iter_mut();
+        for (line, voice) in lines.into_iter().zip(wait(answer)?) {
+            if let Some((_, place)) = rows.find(|(id, _)| *id == line) {
+                *place = voice.into();
+            }
         }
         Ok(true)
     }
@@ -836,6 +999,9 @@ impl Seat {
                 loaded.map_err(|error| describe(&error))?;
             }
             open.plugins.insert(id.clone(), plugin.clone());
+            if gives_voices(&plugin) {
+                open.session.touch(RowId::SCRIPT);
+            }
             Ok(Target { opening, plugin })
         })?
     }
@@ -858,6 +1024,9 @@ impl Seat {
                 plugins: HashMap::new(),
                 running: Vec::new(),
                 failures: HashMap::new(),
+                exports: HashMap::new(),
+                voices: HashMap::new(),
+                batch: None,
             });
             self.0.script.is_loaded.store(true, Ordering::Release);
         }
@@ -894,11 +1063,16 @@ fn wait<T>(answer: viiiv_plugin_host::Result<Answer<T>>) -> Reported<T> {
     answer.map_err(|error| error.to_string())
 }
 
+fn gives_voices(plugin: &Plugin) -> bool {
+    plugin.manifest().surfaces.contains(&Surface::LineRow)
+}
+
 struct Asked {
     plugin: PluginId,
     tree: Reported<viiiv_plugin_host::Result<Answer<UiTree>>>,
     is_busy: bool,
     failure: Option<String>,
+    export: Option<ExportView>,
 }
 
 impl From<Asked> for PluginPanel {
@@ -920,6 +1094,7 @@ impl From<Asked> for PluginPanel {
             error,
             is_stopped,
             is_busy: asked.is_busy,
+            export: asked.export,
         }
     }
 }
