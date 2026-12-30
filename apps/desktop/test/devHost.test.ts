@@ -38,7 +38,9 @@ test("the development Host edits, searches, undoes and redoes outside Tauri", as
   await script.flush();
   expect(await texts()).toEqual(["b", "d"]);
   expect(await script.search("d")).toEqual([{ index: 1, id: last, text: "d" }]);
-  await expect(script.deleteRows([first], 0)).rejects.toBe(`row ${first} does not exist`);
+  await expect(script.deleteRows([first], 0)).rejects.toMatchObject({
+    en: `row ${first} does not exist`,
+  });
 
   for (let step = 0; step < 7; step++) await script.undo();
   expect(await texts()).toEqual([]);
@@ -69,7 +71,9 @@ test("the development Host runs a voice plugin only while it is approved", async
   await expect(act(inspector(row), id, "speakers", 0)).rejects.toBe("capability not approved");
   const pending = (await ipc.store()).plugins.find((plugin) => plugin.id === id)!.pending;
   await manager.approve(id, pending);
-  await expect(manager.setOrigin(id, "engine", "https://a")).rejects.toContain("http://");
+  await expect(manager.setOrigin(id, "engine", "https://a")).rejects.toMatchObject({
+    en: expect.stringContaining("http://"),
+  });
 
   await settle(script, () => act(inspector(row), id, "speakers", 0));
   await settle(script, () => setSlot(inspector(row), id, "style", "1", 0));
@@ -97,7 +101,9 @@ test("the development Host sets times and keeps settings of the Script", async (
     script.setSlot(timeline, "viiiv.timeline", slot, value, 0);
   const time = async () => (await script.window(0, 1, [])).rows[0]?.time;
   await set(`startMs:${row}`, "1.5");
-  await expect(set(`endMs:${row}`, "1")).rejects.toContain("The end");
+  await expect(set(`endMs:${row}`, "1")).rejects.toMatchObject({
+    en: expect.stringContaining("The end"),
+  });
   await set(`endMs:${row}`, "2");
   expect(await time()).toEqual({ startMs: 1_500, endMs: 2_000 });
   await script.undo();
@@ -214,8 +220,12 @@ test("Scripts of the development Host are apart and stay", async () => {
   expect((await large.window(0, 0, [])).total).toBe(49_999);
   await large.undo();
   expect((await large.window(0, 0, [])).total).toBe(50_000);
-  await expect(scriptIpc("../a").window(0, 1, [])).rejects.toBe("the Script does not exist");
-  await expect(ipc.createScript("../a")).rejects.toContain("folder");
+  await expect(scriptIpc("../a").window(0, 1, [])).rejects.toMatchObject({
+    en: "the Script does not exist",
+  });
+  await expect(ipc.createScript("../a")).rejects.toMatchObject({
+    en: expect.stringContaining("folder"),
+  });
 });
 
 const names = async () => (await ipc.projects()).map(({ name }) => name);
@@ -225,15 +235,21 @@ test("a Project of the development Host can be made, registered and taken off", 
   await ipc.createProject("New one");
   const id = await ipc.registerProject("/somewhere/kept");
   expect(await names()).toEqual([...before, "New one", "kept"]);
-  await expect(ipc.registerProject("kept")).rejects.toContain("full path");
-  await expect(ipc.registerProject("/somewhere/plain")).rejects.toContain("not a Project yet");
+  await expect(ipc.registerProject("kept")).rejects.toMatchObject({
+    en: expect.stringContaining("full path"),
+  });
+  await expect(ipc.registerProject("/somewhere/plain")).rejects.toMatchObject({
+    en: expect.stringContaining("not a Project yet"),
+  });
   await ipc.unregisterProject(await ipc.registerProject("/somewhere/plain", true));
   await ipc.relocateProject("moved", "/elsewhere/moved");
   const moved = (await ipc.projects()).find((project) => project.id === "moved");
   expect(moved).toMatchObject({ path: "/elsewhere/moved", isMissing: false });
   await ipc.unregisterProject(id);
   expect(await names()).toEqual([...before, "New one"]);
-  await expect(ipc.renameProject("new-one", " ")).rejects.toContain("name");
+  await expect(ipc.renameProject("new-one", " ")).rejects.toMatchObject({
+    en: expect.stringContaining("name"),
+  });
   await ipc.renameProject("new-one", "Newer");
   expect(await names()).toEqual([...before, "Newer"]);
 });
@@ -241,9 +257,13 @@ test("a Project of the development Host can be made, registered and taken off", 
 test("a Script of the development Host keeps its lines under a new name until it is deleted", async () => {
   const script = await newScript("draft");
   await script.insertRows(null, "line", ["kept"]);
-  await expect(ipc.renameScript("draft", "default")).rejects.toContain("already");
+  await expect(ipc.renameScript("draft", "default")).rejects.toMatchObject({
+    en: expect.stringContaining("already"),
+  });
   await ipc.renameScript("draft", "final");
-  await expect(script.window(0, 1, [])).rejects.toContain("not exist");
+  await expect(script.window(0, 1, [])).rejects.toMatchObject({
+    en: expect.stringContaining("not exist"),
+  });
   expect((await scriptIpc("final").window(0, 1, [])).total).toBe(1);
   await ipc.deleteScript("final");
   await ipc.createScript("final");

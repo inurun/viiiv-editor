@@ -1,11 +1,5 @@
-import {
-  describeProblem,
-  PLANS,
-  RETURN_NOTE,
-  SIGN_OUT_NOTE,
-  useValue,
-  type AccountManager,
-} from "@viiiv/client";
+import { describeProblem, useValue, type AccountManager } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 
 import { useAction, type Action } from "../action";
 import { useHost } from "../host";
@@ -16,6 +10,7 @@ import { TextField } from "../ui/Field";
 
 // `isElsewhere` tells that the Host is on another PC, whose browser opens to sign in.
 export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean }) {
+  const t = useWords();
   const host = useHost();
   const account = useValue(host.account);
   const { accountManager } = host;
@@ -25,11 +20,11 @@ export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean
   const { isSigningIn, problem } = account;
   // What a person has just done says more than what happened before.
   const shown = action.error ?? (action.isPending ? null : problem);
-  const browser = isElsewhere ? "the browser of that PC" : "the browser";
+  const { account: words } = t;
 
   return (
-    <section aria-label="Account">
-      <h2>Account ({PLANS[account.plan]})</h2>
+    <section aria-label={words.title}>
+      <h2>{words.titleWithPlan(words.plans[account.plan])}</h2>
       {account.plan !== "none" ? (
         <>
           <p>{account.email}</p>
@@ -38,41 +33,42 @@ export function AccountSettings({ isElsewhere = false }: { isElsewhere?: boolean
               disabled={action.isPending}
               onClick={() => action.mutate(accountManager.refresh)}
             >
-              Refresh plan
+              {words.refresh}
             </Button>
             <Button disabled={action.isPending} onClick={() => action.mutate(openAccountPage)}>
-              Manage account
+              {words.manage}
             </Button>
             <Confirm
               isBusy={action.isPending}
-              label="Sign out"
-              note={SIGN_OUT_NOTE}
+              label={words.signOut}
+              note={words.signOutNote}
               run={() => action.mutate(accountManager.signOut)}
             />
           </div>
-          <p className="note">Sign out everywhere or delete your account in the browser.</p>
+          <p className="note">{words.elsewhereNote}</p>
         </>
       ) : isSigningIn ? (
-        <Waiting accountManager={accountManager} action={action} browser={browser} />
+        <Waiting accountManager={accountManager} action={action} isElsewhere={isElsewhere} />
       ) : (
         <Button
           disabled={action.isPending}
           onClick={() => action.mutate(accountManager.startSignIn)}
         >
-          Sign in with {browser}
+          {isElsewhere ? words.signInWithThatPc : words.signInWith}
         </Button>
       )}
-      {shown !== null && <p role="alert">{describeProblem(shown)}</p>}
+      {shown !== null && <p role="alert">{describeProblem(t, shown)}</p>}
     </section>
   );
 }
 
-type WaitingProps = { action: Action; accountManager: AccountManager; browser: string };
+type WaitingProps = { action: Action; accountManager: AccountManager; isElsewhere: boolean };
 
-function Waiting({ action, accountManager, browser }: WaitingProps) {
+function Waiting({ action, accountManager, isElsewhere }: WaitingProps) {
+  const t = useWords();
   return (
     <>
-      <p>Continue in {browser}.</p>
+      <p>{isElsewhere ? t.account.continueInThatPc : t.account.continueIn}</p>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -80,17 +76,17 @@ function Waiting({ action, accountManager, browser }: WaitingProps) {
           action.mutate(() => accountManager.finishSignIn(url));
         }}
       >
-        <p>{RETURN_NOTE}</p>
-        <TextField label="Sign-in URL" name="url" required />
+        <p>{t.account.returnNote}</p>
+        <TextField label={t.account.signInUrl} name="url" required />
         <Button disabled={action.isPending} type="submit">
-          Sign in
+          {t.account.signIn}
         </Button>
       </form>
       <Button disabled={action.isPending} onClick={() => action.mutate(accountManager.startSignIn)}>
-        Open the browser again
+        {t.account.openAgain}
       </Button>
       <Button onClick={() => action.mutate(accountManager.cancelSignIn)} type="button">
-        Cancel
+        {t.cancel}
       </Button>
     </>
   );

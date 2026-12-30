@@ -1,5 +1,6 @@
 import { isSignedIn, onSignIn } from "./devAccount";
 import type { Grant, Remote } from "./ipc";
+import { both } from "./devText";
 
 const CONNECT_MS = 300;
 const OFFICIAL = "official";
@@ -57,7 +58,10 @@ const commands: Record<string, (args: Args) => unknown> = {
   set_relay(args) {
     const isAddress = args.relay !== null && args.relay !== OFFICIAL;
     if (isAddress && !/^wss?:\/\/[^/?#@\s]+$/.test(args.relay!)) {
-      throw `not of the form wss://<host>: "${args.relay}"`;
+      throw both(
+        `not of the form wss://<host>: "${args.relay}"`,
+        `wss://<ホスト> の形で入力してください："${args.relay}"`,
+      );
     }
     relay = args.relay;
     offer = null;

@@ -7,6 +7,7 @@ import {
   useSlot,
   type Selection,
 } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import {
   barAt,
   paint,
@@ -39,8 +40,10 @@ export const ShortNames = createContext(false);
 // The slots of a tree that stands for several rows which do not agree, with the options that some of them have.
 export const MixedSlots = createContext<ReadonlyMap<string, readonly string[]>>(new Map());
 
-const Mixed = ({ slot }: { slot: string }) =>
-  use(MixedSlots).has(slot) ? <span className="note">Mixed</span> : null;
+const Mixed = ({ slot }: { slot: string }) => {
+  const t = useWords();
+  return use(MixedSlots).has(slot) ? <span className="note">{t.plugin.mixed}</span> : null;
+};
 
 function Text({ text }: { text: string }) {
   const isShort = use(ShortNames);
@@ -130,13 +133,14 @@ function HeardStack({
 }
 
 function SelectSlot({ node, slots }: Props<"select">) {
+  const t = useWords();
   const slot = useSlot(slots, node.slot);
   const isMixed = use(MixedSlots).has(node.slot);
   return (
     <div>
       <Select
-        label="Choose"
-        none={isMixed ? "Mixed" : "None"}
+        label={t.choose}
+        none={isMixed ? t.plugin.mixed : t.none}
         onChange={(value) => {
           slots.input(node.slot, value);
           void slots.commit(node.slot);
@@ -242,6 +246,7 @@ function AudioButton({
 }
 
 function Slider({ node, slots }: Props<"slider">) {
+  const t = useWords();
   const slot = useSlot(slots, node.slot);
   const commit = () => void slots.commit(node.slot);
   const isPosition = isPositionSlot(node.slot);
@@ -251,7 +256,7 @@ function Slider({ node, slots }: Props<"slider">) {
   return (
     <div className={isPosition ? "position" : undefined}>
       <input
-        aria-label={isPosition ? "Position" : "Value"}
+        aria-label={isPosition ? t.plugin.position : t.plugin.value}
         aria-valuetext={isPosition ? formatTime(value) : undefined}
         max={isPosition ? Math.max(node.max, length, value) : node.max}
         min={node.min}
@@ -320,11 +325,12 @@ function Bars({ node, slots }: Props<"canvas">) {
 }
 
 export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string }) {
+  const t = useWords();
   const slot = useSlot(slots, slotKey);
   if (slot?.state !== "rejected") return null;
   return (
     <span className="rejection" role="alert">
-      {slot.reason}
+      {t.why(slot.reason)}
       <Button
         look="quiet"
         onClick={() => {
@@ -332,10 +338,10 @@ export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string })
           void slots.commit(slotKey);
         }}
       >
-        Retry
+        {t.retry}
       </Button>
       <Button look="quiet" onClick={() => slots.discard(slotKey)}>
-        Discard
+        {t.discard}
       </Button>
     </span>
   );

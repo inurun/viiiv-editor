@@ -1,3 +1,4 @@
+import { englishOf, type Text } from "@viiiv/i18n";
 import { beforeAll, expect, test, vi } from "vitest";
 
 import { invoke } from "../src/devHost";
@@ -8,7 +9,7 @@ const script = "default";
 
 type Plugin = { id: string; pending: unknown[] };
 type Voices = { missing: number; making: unknown };
-type Panel = { plugins: { plugin: string; tree: { text?: string }[] }[] };
+type Panel = { plugins: { plugin: string; tree: { text?: Text }[] }[] };
 
 const missing = async () => ((await invoke("voices", { script })) as Voices).missing;
 const act = (surface: string, row: number | null, action: string) =>
@@ -18,7 +19,7 @@ async function texts(plugin: string, row: number) {
   const views = [{ surface: "inspector", row }];
   const [panel] = (await invoke("panels", { script, views })) as [Panel];
   const { tree } = panel.plugins.find((it) => it.plugin === plugin)!;
-  return tree.map(({ text }) => text).join("\n");
+  return tree.map(({ text }) => text && englishOf(text)).join("\n");
 }
 
 async function makeAll() {

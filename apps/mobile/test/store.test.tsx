@@ -1,20 +1,15 @@
 // @vitest-environment jsdom
-import {
-  COMMAND_WARNING,
-  createValue,
-  REMOVAL_NOTE,
-  THIRD_PARTY_WARNING,
-  type Capability,
-  type Offer,
-  type Plugin,
-} from "@viiiv/client";
+import { createValue, type Capability, type Offer, type Plugin } from "@viiiv/client";
 import type { Store } from "@viiiv/client";
+import { setLanguage, wordsOf } from "@viiiv/i18n";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
 import { StoreButton } from "../src/StoreView";
 import { alerts } from "./react-native";
+
+const t = wordsOf("ja");
 
 const offer = (id: string, tier: Offer["tier"], version = "0.1.0"): Offer => ({
   id,
@@ -90,57 +85,58 @@ async function answer(label: string, note: string) {
 
 beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  setLanguage("ja");
   await render(true);
 });
 
 test("the store asks for the catalog when a person opens it", async () => {
   expect(manager.refresh).not.toHaveBeenCalled();
-  await press("Plugin（許可待ち 1）");
+  await press("プラグイン（許可待ち 1）");
   expect(manager.refresh).toHaveBeenCalledTimes(1);
   for (const shown of [
-    "Official",
-    "Third-party",
-    "Built-in",
-    "Verified",
-    "0.1.0 is available",
-    "The Store now lists it as Official",
+    t.tiers.official,
+    t.tiers["third-party"],
+    t.tiers["built-in"],
+    t.tiers.verified,
+    t.app.available("0.1.0"),
+    t.shop.moved(t.tiers.official),
   ]) {
     expect(container.textContent).toContain(shown);
   }
 });
 
 test("exactly the shown capabilities are approved", async () => {
-  expect(container.textContent).toContain(COMMAND_WARNING);
-  await press("許可する");
+  expect(container.textContent).toContain(t.access.commandWarning);
+  await press(t.access.allow);
   expect(manager.approve).toHaveBeenCalledWith("asks", [{ "read-ext": "pitch" }, encodes]);
 });
 
 test("only a plugin of a third party is installed after a warning", async () => {
-  await press("official を入れる");
+  await press(t.mobile.installOf("official"));
   expect(manager.install).toHaveBeenCalledTimes(1);
-  await press("third を入れる");
+  await press(t.mobile.installOf("third"));
   expect(manager.install).toHaveBeenCalledTimes(1);
-  await answer("やめる", THIRD_PARTY_WARNING);
+  await answer(t.cancel, t.shop.thirdPartyWarning);
   expect(manager.install).toHaveBeenCalledTimes(1);
-  await press("third を入れる");
-  await answer("入れる", THIRD_PARTY_WARNING);
+  await press(t.mobile.installOf("third"));
+  await answer(t.install, t.shop.thirdPartyWarning);
   expect(manager.install).toHaveBeenLastCalledWith(offer("third", "third-party"));
 });
 
 test("a built-in plugin cannot be removed, and a failed removal is told", async () => {
-  expect(buttons("無効にする")).toHaveLength(2);
-  expect(buttons("削除")).toHaveLength(1);
+  expect(buttons(t.mobile.disable)).toHaveLength(2);
+  expect(buttons(t.remove)).toHaveLength(1);
   manager.remove.mockImplementationOnce(() => Promise.reject("接続が切れました"));
-  await press("削除");
-  await answer("削除", REMOVAL_NOTE);
+  await press(t.remove);
+  await answer(t.remove, t.shop.removalNote);
   expect(manager.remove).toHaveBeenCalledWith("asks");
   expect(container.textContent).toContain("接続が切れました");
 });
 
 test("the app of the PC is updated to the shown version after a confirmation", async () => {
-  await press("0.1.0 に更新");
-  expect(alerts.at(-1)!.note).toContain("viiiv restarts on the PC");
-  await answer("更新する", alerts.at(-1)!.note);
+  await press(t.updateTo("0.1.0"));
+  expect(alerts.at(-1)!.note).toBe(t.app.updateNote);
+  await answer(t.plugin.update, alerts.at(-1)!.note);
   expect(manager.updateApp).toHaveBeenCalledWith("0.1.0");
 });
 

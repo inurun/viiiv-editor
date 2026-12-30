@@ -448,12 +448,12 @@ fn only_the_return_of_this_sign_in_signs_in_and_it_survives_a_restart() {
         assert!(page.starts_with("HTTP/1.1 404 "), "{wrong}");
         assert!(!page.contains("script>"), "{page}");
         let pasted = fixture.account.finish_sign_in(wrong);
-        assert_eq!(pasted.unwrap_err(), WRONG_RETURN, "{wrong}");
+        assert_eq!(pasted.unwrap_err(), coded(WRONG_RETURN), "{wrong}");
     }
     let elsewhere = format!("http://127.0.0.1:1/callback?{query}");
     for wrong in [elsewhere.as_str(), "", "not a URL"] {
         let pasted = fixture.account.finish_sign_in(wrong);
-        assert_eq!(pasted.unwrap_err(), WRONG_RETURN, "{wrong}");
+        assert_eq!(pasted.unwrap_err(), coded(WRONG_RETURN), "{wrong}");
     }
     assert!(fixture.server().asked.is_empty());
     assert_eq!(fixture.view()["isSigningIn"], true);
@@ -468,9 +468,12 @@ fn only_the_return_of_this_sign_in_signs_in_and_it_survives_a_restart() {
     let view = fixture.until(|view| view["plan"] != "none");
     assert_eq!(view, shown("free"));
     let account = &fixture.account;
-    assert_eq!(account.start_sign_in().unwrap_err(), ALREADY_SIGNED_IN);
+    assert_eq!(
+        account.start_sign_in().unwrap_err(),
+        coded(ALREADY_SIGNED_IN)
+    );
     let again = account.start_sign_in_on_device();
-    assert_eq!(again.unwrap_err(), ALREADY_SIGNED_IN);
+    assert_eq!(again.unwrap_err(), coded(ALREADY_SIGNED_IN));
 
     let saved = fixture.saved().unwrap();
     assert!(saved.contains("refresh-1") && !saved.contains("access-1"));
@@ -491,14 +494,14 @@ fn a_copied_url_does_the_same_as_the_browser_and_only_once() {
     let nothing = fixture
         .account
         .finish_sign_in("http://127.0.0.1:1/callback");
-    assert_eq!(nothing.unwrap_err(), CANCELED);
+    assert_eq!(nothing.unwrap_err(), coded(CANCELED));
     fixture.account.start_sign_in().unwrap();
     let good = format!(" {}\n", fixture.back("code=good"));
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 let finished = fixture.account.finish_sign_in(&good);
-                assert!(finished.is_ok() || finished.unwrap_err() == ALREADY_SIGNED_IN);
+                assert!(finished.is_ok() || finished.unwrap_err() == coded(ALREADY_SIGNED_IN));
             });
         }
     });
@@ -522,7 +525,7 @@ fn a_device_signs_in_with_its_own_browser_and_learns_no_secret() {
     assert!(good.starts_with("work.inurun.viiiv:/oauth/callback?code=good&"));
     let other = good.replace("viiiv:/", "other:/");
     let refused = fixture.account.finish_sign_in(&other);
-    assert_eq!(refused.unwrap_err(), WRONG_RETURN);
+    assert_eq!(refused.unwrap_err(), coded(WRONG_RETURN));
     fixture.account.finish_sign_in(&good).unwrap();
     assert_eq!(fixture.view(), shown("free"));
 
@@ -554,7 +557,7 @@ fn a_sign_in_can_fail_be_denied_and_be_canceled() {
     let back = fixture.back("code=good");
     assert_eq!(
         fixture.account.finish_sign_in(&back).unwrap_err(),
-        "offline"
+        coded("offline")
     );
     assert_eq!(fixture.server().asked, [TOKEN]);
     assert_eq!(fixture.view(), signed_out(Some("offline")));
@@ -574,8 +577,8 @@ fn a_sign_in_can_fail_be_denied_and_be_canceled() {
 
     let refuse: Browser = Box::new(|_| Err(io::ErrorKind::NotFound.into()));
     let blind = Account::open(fixture.dir.path(), servers(&fixture.url), refuse).unwrap();
-    assert_eq!(blind.start_sign_in().unwrap_err(), NO_BROWSER);
-    assert_eq!(blind.open_account_page().unwrap_err(), NO_BROWSER);
+    assert_eq!(blind.start_sign_in().unwrap_err(), coded(NO_BROWSER));
+    assert_eq!(blind.open_account_page().unwrap_err(), coded(NO_BROWSER));
 }
 
 #[test]
@@ -587,7 +590,7 @@ fn a_sign_in_that_was_given_up_leaves_no_session() {
     fixture.account.cancel_sign_in();
     let issued = serde_json::from_value(issued).unwrap();
     let accepted = fixture.account.accept(attempt, Client::Mobile, issued);
-    assert_eq!(accepted.unwrap_err(), CANCELED);
+    assert_eq!(accepted.unwrap_err(), coded(CANCELED));
     assert!(fixture.server().live.is_empty());
     assert!(fixture.saved().is_none());
     assert_eq!(fixture.view(), signed_out(None));
@@ -770,7 +773,7 @@ fn signing_out_forgets_everything_even_offline() {
     assert!(fixture.saved().is_none());
     assert!(fixture.server().live.is_empty());
     assert_eq!(fixture.server().asked, [REVOKE]);
-    assert_eq!(fixture.account.refresh().unwrap_err(), SIGNED_OUT);
+    assert_eq!(fixture.account.refresh().unwrap_err(), coded(SIGNED_OUT));
 
     let fixture = Fixture::signed_in();
     fixture.server().is_down = true;

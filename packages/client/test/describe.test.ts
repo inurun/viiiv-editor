@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { wordsOf } from "@viiiv/i18n";
+
 import { describe, partsOf, runsCommand } from "../src/describe.ts";
 import {
   byCategory,
@@ -10,6 +12,8 @@ import {
   type Offer,
   type Tier,
 } from "../src/store.ts";
+
+const t = wordsOf("en");
 
 test("a command is shown with every argument and stands out", () => {
   const command: Capability = {
@@ -21,12 +25,20 @@ test("a command is shown with every argument and stands out", () => {
     },
   };
   assert.equal(
-    describe(command, []),
+    describe(t, command, []),
     'Run ffmpeg "-i x" <a file in the Plugin’s own folder of the Project> <"wav" or "mp3">',
+  );
+  assert.equal(
+    partsOf(t, command, []).detail,
+    describe(t, command, []).slice("Run ffmpeg ".length),
+  );
+  assert.equal(
+    describe(wordsOf("ja"), command, []),
+    'ffmpeg "-i x" <プロジェクト内にあるプラグイン専用フォルダーのファイル> <"wav" または "mp3"> を実行する',
   );
   assert.equal(runsCommand([{ "read-ext": "pitch" }, command]), true);
   assert.equal(runsCommand([{ "read-ext": "pitch" }, "read-voices"]), false);
-  assert.equal(describe("read-voices", []), "Read audio made by other Plugins");
+  assert.equal(describe(t, "read-voices", []), "Read audio made by other Plugins");
 });
 
 test("a server that a person changed is shown with the declared one", () => {
@@ -35,10 +47,10 @@ test("a server that a person changed is shown with the declared one", () => {
     "connect-http": { name: "engine", origin: declared, routes: [{ method: "GET", path: "/a" }] },
   };
   const endpoint = { name: "engine", declared, origin: declared };
-  assert.equal(describe(http, [endpoint]), `Connect to ${declared} (GET /a)`);
+  assert.equal(describe(t, http, [endpoint]), `Connect to ${declared} (GET /a)`);
   const origin = "http://192.0.2.1:50021";
   assert.equal(
-    describe(http, [{ ...endpoint, origin }]),
+    describe(t, http, [{ ...endpoint, origin }]),
     `Connect to ${origin} (was ${declared}) (GET /a)`,
   );
 });
@@ -66,7 +78,9 @@ test("Plugins are grouped by category, without the empty ones", () => {
 });
 
 test("offers are grouped from the most to the least trusted", () => {
-  const groups = byTier(["third-party", "official", "third-party"].map((t) => offer(t as Tier)));
+  const groups = byTier(
+    ["third-party", "official", "third-party"].map((tier) => offer(tier as Tier)),
+  );
   assert.deepEqual(
     groups.map(({ tier, offers }) => [tier, offers.length]),
     [
@@ -75,17 +89,17 @@ test("offers are grouped from the most to the least trusted", () => {
     ],
   );
   assert.equal(
-    tierOf({ tier: "third-party", isSideloaded: true }),
+    tierOf(t, { tier: "third-party", isSideloaded: true }),
     "Third-party · Not from the Store",
   );
-  assert.equal(tierOf({ tier: "built-in", isSideloaded: false }), "Built-in");
+  assert.equal(tierOf(t, { tier: "built-in", isSideloaded: false }), "Built-in");
 });
 
 test("what is sent to the cloud is told before a person allows it", () => {
   const cloud: Capability = { "call-cloud": ["/v1/typo/check"] };
   assert.equal(
-    describe(cloud, []),
+    describe(t, cloud, []),
     "Send text of this Script to the viiiv Cloud with your account (/v1/typo/check). Guests who can edit this Script can use it too",
   );
-  assert.match(partsOf(cloud, []).detail, /^Guests who can edit/);
+  assert.match(partsOf(t, cloud, []).detail, /^Guests who can edit/);
 });

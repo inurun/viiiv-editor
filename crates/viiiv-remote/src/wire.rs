@@ -6,7 +6,7 @@ use viiiv_host::{
     AccountView, Chosen, NotesPage, NotesQuery, Panel, Person, ProjectId, Review, Role, RowView,
     ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange, Store,
 };
-use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, View, WasmHash};
+use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, Text, View, WasmHash};
 
 /// The first message, which also proves that the device is not a copy of an earlier one.
 #[derive(Deserialize)]
@@ -263,7 +263,7 @@ impl RowsWork {
         self,
         session: &mut Session,
         speakers: &[Namespace],
-    ) -> Result<Vec<Edit>, String> {
+    ) -> Result<Vec<Edit>, Text> {
         match self {
             Self::InsertLike {
                 after,
@@ -387,7 +387,7 @@ pub(crate) enum ToDevice<'a> {
     Closed {
         at: &'a ScriptKey,
         shows: u64,
-        reason: String,
+        reason: Text,
     },
     /// `rows` holds only what the device does not have yet. The selected row comes even from outside `ids`.
     Rows {
@@ -427,19 +427,19 @@ pub(crate) enum ToDevice<'a> {
     Reply {
         client: &'a str,
         seq: u64,
-        error: Option<String>,
+        error: Option<Text>,
         /// The last of the rows that it inserted.
         #[serde(skip_serializing_if = "Option::is_none")]
         inserted: Option<RowId>,
     },
     ArtifactFailed {
         id: u32,
-        error: String,
+        error: Text,
     },
     Created {
         id: u32,
         at: Option<ScriptKey>,
-        error: Option<String>,
+        error: Option<Text>,
     },
     Store {
         store: Store,
@@ -453,7 +453,7 @@ pub(crate) enum ToDevice<'a> {
     /// Follows the store that the action changed.
     Managed {
         id: u32,
-        error: Option<String>,
+        error: Option<Text>,
         /// What the device has to open now.
         #[serde(skip_serializing_if = "Option::is_none")]
         page: Option<String>,
@@ -465,7 +465,7 @@ pub(crate) enum ToDevice<'a> {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Shared {
     pub(crate) id: ProjectId,
-    pub(crate) name: String,
+    pub(crate) name: Text,
     pub(crate) can_create_scripts: bool,
     pub(crate) scripts: Vec<ScriptId>,
 }

@@ -21,6 +21,7 @@ import {
   type Time,
   type Workspace,
 } from "@viiiv/client";
+import { currentWords, textOf, type Text } from "@viiiv/i18n";
 
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
@@ -33,7 +34,7 @@ import { tell } from "./ui/Toaster";
 const TIMELINE: SurfaceView = { surface: "bottom-panel", row: null };
 const POSITION = "position";
 
-function positionIn(panel: Panel | null) {
+function positionIn(panel: Panel<Text> | null) {
   for (const { plugin, tree } of panel?.plugins ?? []) {
     for (const node of tree ?? []) {
       if (node.kind === "slider" && node.slot === POSITION) return { plugin, ms: node.value };
@@ -51,7 +52,7 @@ export function createSession(at: ScriptKey) {
   const held = createHeld(() => void loadRows().catch(report));
   const people = createPeople();
   const waiting = createValue(0);
-  const error = createValue("");
+  const error = createValue<Text>("");
   const history = createValue(NO_HISTORY);
   const review = createValue(NO_REVIEW);
   const notes = createValue<NotesList | null>(null);
@@ -63,7 +64,7 @@ export function createSession(at: ScriptKey) {
   let range = { start: 0, count: 100 };
   let ver = 0;
 
-  const report = (reason: unknown) => error.set(String(reason));
+  const report = (reason: unknown) => error.set(textOf(reason));
 
   const loadRows = coalesce(async () => {
     const window = await host.window(range.start, range.count, held.take());
@@ -103,7 +104,7 @@ export function createSession(at: ScriptKey) {
     return loader;
   }
 
-  function receive(view: SurfaceView, panel: Panel | null) {
+  function receive(view: SurfaceView, panel: Panel<Text> | null) {
     panels.receive(view, panel);
     const position = view.surface === TIMELINE.surface ? positionIn(panel) : null;
     if (position) playback.adopt(position.ms);
@@ -149,8 +150,10 @@ export function createSession(at: ScriptKey) {
       await loaderOf(TIMELINE.surface)();
     },
     report,
-    onNothing: () =>
-      tell("Nothing to play", "Make the voices first, or give the lines a start and an end."),
+    onNothing() {
+      const { nothingToPlay, nothingToPlayNote } = currentWords().shell;
+      tell(nothingToPlay, nothingToPlayNote);
+    },
   });
 
   const reload = async () => {

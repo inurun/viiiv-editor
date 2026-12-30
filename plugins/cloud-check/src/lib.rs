@@ -1,4 +1,5 @@
 mod reading;
+mod texts;
 
 use std::collections::HashMap;
 
@@ -7,7 +8,7 @@ use serde_json::json;
 use viiiv_plugin::{
     Action, Capability, CheckCall, CheckRows, CheckedRows, CloudCall, Context, Direction, Event,
     Guest, Job, Manifest, Note, Request, Row, RowKind, RowNotes, Script, Shortcut, Skipped,
-    Subject, Surface, Task, Tier, UiKind, UiNode, View, When, button, node,
+    Subject, Surface, Task, Text, Tier, UiKind, UiNode, View, When, button, node, unreadable,
 };
 
 use reading::{NAMESPACE as VOICEVOX, reading_of};
@@ -21,11 +22,6 @@ const PROTOCOL_VERSION: u32 = 1;
 const MAX_TEXT_UNITS: usize = 500;
 const MAX_READING_UNITS: usize = 1_500;
 const MAX_MESSAGE_CHARS: usize = 300;
-
-const TOO_LONG: &str = "longer than 500 characters";
-const READING_TOO_LONG: &str = "reading longer than 1,500 characters";
-const NO_READING: &str = "no reading from VOICEVOX yet";
-const NOT_ANSWERED: &str = "not answered by the viiiv Cloud";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -41,10 +37,12 @@ struct Start {
     is_line: bool,
 }
 
-const STARTS: [(&str, &str, Start); 4] = [
+type Title = fn() -> Text;
+
+const STARTS: [(&str, Title, Start); 4] = [
     (
         "check-typos",
-        "Check typos",
+        texts::check_typos,
         Start {
             kind: Kind::Typos,
             is_line: false,
@@ -52,7 +50,7 @@ const STARTS: [(&str, &str, Start); 4] = [
     ),
     (
         "check-readings",
-        "Check readings",
+        texts::check_readings,
         Start {
             kind: Kind::Readings,
             is_line: false,
@@ -60,7 +58,7 @@ const STARTS: [(&str, &str, Start); 4] = [
     ),
     (
         "check-typos-line",
-        "Check typos in this line",
+        texts::check_typos_line,
         Start {
             kind: Kind::Typos,
             is_line: true,
@@ -68,7 +66,7 @@ const STARTS: [(&str, &str, Start); 4] = [
     ),
     (
         "check-readings-line",
-        "Check the reading of this line",
+        texts::check_reading_line,
         Start {
             kind: Kind::Readings,
             is_line: true,
@@ -77,17 +75,17 @@ const STARTS: [(&str, &str, Start); 4] = [
 ];
 
 impl Kind {
-    fn category(self) -> &'static str {
+    fn category(self) -> Text {
         match self {
-            Self::Typos => "Typos",
-            Self::Readings => "Readings",
+            Self::Typos => texts::typos(),
+            Self::Readings => texts::readings(),
         }
     }
 
-    fn title(self) -> &'static str {
+    fn title(self) -> Text {
         match self {
-            Self::Typos => "Checking typos",
-            Self::Readings => "Checking readings",
+            Self::Typos => texts::checking_typos(),
+            Self::Readings => texts::checking_readings(),
         }
     }
 
@@ -99,20 +97,40 @@ impl Kind {
     }
 
     /// What the cloud needs to know about the row, or why it cannot check it.
-    fn item(self, row: &Row) -> Result<serde_json::Value, &'static str> {
+    fn item(self, row: &Row) -> Result<serde_json::Value, Obstacle> {
         if units(&row.text) > MAX_TEXT_UNITS {
-            return Err(TOO_LONG);
+            return Err(Obstacle::TooLong);
         }
         let id = row.id.to_string();
         match self {
             Self::Typos => Ok(json!({ "id": id, "text": row.text })),
             Self::Readings => {
-                let reading = reading_of(row).ok_or(NO_READING)?;
+                let reading = reading_of(row).ok_or(Obstacle::NoReading)?;
                 if units(&reading) > MAX_READING_UNITS {
-                    return Err(READING_TOO_LONG);
+                    return Err(Obstacle::ReadingTooLong);
                 }
                 Ok(json!({ "id": id, "text": row.text, "reading": reading }))
             }
+        }
+    }
+}
+
+/// Why a line cannot be checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Obstacle {
+    TooLong,
+    ReadingTooLong,
+    NoReading,
+    NotAnswered,
+}
+
+impl From<Obstacle> for Text {
+    fn from(obstacle: Obstacle) -> Self {
+        match obstacle {
+            Obstacle::TooLong => texts::too_long(),
+            Obstacle::ReadingTooLong => texts::reading_too_long(),
+            Obstacle::NoReading => texts::no_reading(),
+            Obstacle::NotAnswered => texts::not_answered(),
         }
     }
 }
@@ -125,19 +143,20 @@ struct CloudCheck;
 
 impl Guest for CloudCheck {
     fn describe() -> Manifest {
-        let shortcut = |(name, title, Start { kind, is_line }): (&str, &str, Start)| Shortcut {
-            name: name.into(),
-            title: title.into(),
-            description: None,
-            keys: match (kind, is_line) {
-                (Kind::Typos, false) => Some("Mod+Shift+T".into()),
-                (Kind::Readings, false) => Some("Mod+Shift+Y".into()),
-                (_, true) => None,
-            },
-            when: if is_line { When::Line } else { When::Script },
-            surface: Surface::ReviewPanel,
-            action: name.into(),
-        };
+        let shortcut =
+            |(name, title, Start { kind, is_line }): (&str, fn() -> Text, Start)| Shortcut {
+                name: name.into(),
+                title: title(),
+                description: None,
+                keys: match (kind, is_line) {
+                    (Kind::Typos, false) => Some("Mod+Shift+T".into()),
+                    (Kind::Readings, false) => Some("Mod+Shift+Y".into()),
+                    (_, true) => None,
+                },
+                when: if is_line { When::Line } else { When::Script },
+                surface: Surface::ReviewPanel,
+                action: name.into(),
+            };
         Manifest {
             id: ID.into(),
             version: env!("CARGO_PKG_VERSION").into(),
@@ -159,12 +178,12 @@ impl Guest for CloudCheck {
             let starts = STARTS
                 .iter()
                 .filter(|(.., start)| has_line || !start.is_line);
-            nodes.extend(starts.map(|(name, label, _)| button(name, "root", label)));
+            nodes.extend(starts.map(|(name, label, _)| button(name, "root", label())));
         }
         nodes
     }
 
-    fn update(event: Event, _context: Context) -> Result<Vec<Request>, String> {
+    fn update(event: Event, _context: Context) -> Result<Vec<Request>, Text> {
         match event {
             Event::Action(action) => start(action),
             Event::Check(rows) => ask(&rows),
@@ -181,7 +200,7 @@ fn selected(script: &Script) -> Option<&Row> {
     rows.find(|row| Some(row.id) == script.selected && row.kind == RowKind::Line)
 }
 
-fn start(Action { view, action }: Action) -> Result<Vec<Request>, String> {
+fn start(Action { view, action }: Action) -> Result<Vec<Request>, Text> {
     let known = STARTS.iter().find(|(name, ..)| *name == action);
     let (Some((.., start)), Subject::Script(script)) = (known, view.subject) else {
         return Ok(Vec::new());
@@ -189,21 +208,19 @@ fn start(Action { view, action }: Action) -> Result<Vec<Request>, String> {
     let Start { kind, is_line } = *start;
     let mut rows = Vec::new();
     if is_line {
-        let row = selected(&script).ok_or("Choose a line first")?;
+        let row = selected(&script).ok_or_else(texts::choose_line)?;
         if row.text.trim().is_empty() {
-            return Err("This line is empty".into());
+            return Err(texts::empty_line());
         }
         match kind.item(row) {
-            Err(NO_READING) => {
-                return Err("This line has no reading yet. Get it from VOICEVOX first".into());
-            }
-            Err(reason) => return Err(format!("This line can’t be checked: {reason}")),
+            Err(Obstacle::NoReading) => return Err(texts::get_reading()),
+            Err(reason) => return Err(texts::cannot_check(&reason.into())),
             Ok(_) => rows.push(row.id),
         }
     }
-    let options = serde_json::to_string(&kind).map_err(|error| error.to_string())?;
+    let options = serde_json::to_string(&kind).map_err(unreadable)?;
     Ok(vec![start_job(Task::Check(CheckCall {
-        title: kind.title().into(),
+        title: kind.title(),
         options,
         rows,
         max_rows: None,
@@ -218,11 +235,11 @@ fn start_job(task: Task) -> Request {
     })
 }
 
-fn kind_of(options: &str) -> Result<Kind, String> {
-    serde_json::from_str(options).map_err(|_| "This check is not known".into())
+fn kind_of(options: &str) -> Result<Kind, Text> {
+    serde_json::from_str(options).map_err(|_| texts::unknown_check())
 }
 
-fn ask(CheckRows { options, rows }: &CheckRows) -> Result<Vec<Request>, String> {
+fn ask(CheckRows { options, rows }: &CheckRows) -> Result<Vec<Request>, Text> {
     let kind = kind_of(options)?;
     let mut items = Vec::with_capacity(rows.len());
     let mut skipped = Skips::default();
@@ -244,21 +261,22 @@ fn ask(CheckRows { options, rows }: &CheckRows) -> Result<Vec<Request>, String> 
 }
 
 #[derive(Default)]
-struct Skips(Vec<Skipped>);
+struct Skips(Vec<(Obstacle, u32)>);
 
 impl Skips {
-    fn add(&mut self, reason: &str) {
-        match self.0.iter_mut().find(|skipped| skipped.reason == reason) {
-            Some(skipped) => skipped.count += 1,
-            None => self.0.push(Skipped {
-                count: 1,
-                reason: reason.into(),
-            }),
+    fn add(&mut self, reason: Obstacle) {
+        match self.0.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, count)) => *count += 1,
+            None => self.0.push((reason, 1)),
         }
     }
 
     fn requests(self) -> Vec<Request> {
-        self.0.into_iter().map(Request::Skip).collect()
+        let skipped = self.0.into_iter().map(|(reason, count)| Skipped {
+            count,
+            reason: reason.into(),
+        });
+        skipped.map(Request::Skip).collect()
     }
 }
 
@@ -304,14 +322,14 @@ enum Suggestion {
     },
 }
 
-fn keep(checked: CheckedRows) -> Result<Vec<Request>, String> {
+fn keep(checked: CheckedRows) -> Result<Vec<Request>, Text> {
     let CheckedRows {
         options,
         rows,
         output,
     } = checked;
     let kind = kind_of(&options)?;
-    let output = output.map_err(|code| explain(&code))?;
+    let output = output.map_err(|code| explain(code.get("en")))?;
     let answer: Answer =
         serde_json::from_str(&output).map_err(|_| explain("unexpected_response"))?;
     let answers = answer.items.into_iter().map(|item| (item.id, item.result));
@@ -321,7 +339,7 @@ fn keep(checked: CheckedRows) -> Result<Vec<Request>, String> {
     for row in rows.iter().filter(|row| kind.item(row).is_ok()) {
         let Some(ItemResult::Ok { level, suggestions }) = answers.remove(&row.id.to_string())
         else {
-            skipped.add(NOT_ANSWERED);
+            skipped.add(Obstacle::NotAnswered);
             continue;
         };
         let found = suggestions.into_iter();
@@ -331,15 +349,15 @@ fn keep(checked: CheckedRows) -> Result<Vec<Request>, String> {
                 start: 0,
                 end: 0,
                 message: match kind {
-                    Kind::Typos => "This line may have a typo".into(),
-                    Kind::Readings => "This line may be misread".into(),
+                    Kind::Typos => texts::may_have_typo(),
+                    Kind::Readings => texts::may_be_misread(),
                 },
                 replacement: None,
             });
         }
         requests.push(Request::WriteNotes(RowNotes {
             row: row.id,
-            category: kind.category().into(),
+            category: kind.category(),
             notes,
         }));
     }
@@ -359,7 +377,7 @@ fn note(text: &str, suggestion: Suggestion) -> Option<Note> {
         } => is_at(text, &surface, start, end).then(|| Note {
             start,
             end,
-            message: message(&format!("Read as {reading}"), reason),
+            message: message(&texts::read_as(&reading), reason),
             replacement: Some(reading),
         }),
         Suggestion::Typo {
@@ -375,14 +393,14 @@ fn note(text: &str, suggestion: Suggestion) -> Option<Note> {
                 (Some((start, end)), reason) => Some(Note {
                     start,
                     end,
-                    message: message("Possible typo", reason),
+                    message: message(&texts::possible_typo(), reason),
                     replacement: Some(suggestion),
                 }),
                 // Nobody knows which of several places is meant, so a person has to look.
                 (None, reason) => text.contains(&original).then(|| Note {
                     start: 0,
                     end: 0,
-                    message: message(&format!("“{original}” may be “{suggestion}”"), reason),
+                    message: message(&texts::may_be(&original, &suggestion), reason),
                     replacement: None,
                 }),
             }
@@ -408,32 +426,24 @@ fn only_place(text: &str, part: &str) -> Option<(u32, u32)> {
     Some((start, start + units(part) as u32))
 }
 
-fn message(what: &str, reason: Option<String>) -> String {
+fn message(what: &Text, reason: Option<String>) -> Text {
     let reason = reason.unwrap_or_default();
     let words: Vec<_> = reason.split_whitespace().collect();
-    let all = if words.is_empty() {
-        what.to_owned()
-    } else {
-        format!("{what}: {}", words.join(" "))
-    };
-    all.chars().take(MAX_MESSAGE_CHARS).collect()
+    if words.is_empty() {
+        return what.clone();
+    }
+    texts::with_reason(what, &words.join(" "))
 }
 
 /// The code comes from the Host or the cloud.
-fn explain(code: &str) -> String {
+fn explain(code: &str) -> Text {
     match code {
-        "signed_out" | "session_ended" | "unauthorized" => {
-            "Sign in to viiiv to use this check".into()
-        }
-        "subscription_required" => "This check needs the Pro plan".into(),
-        "rate_limit_exceeded" | "rate_limited" => {
-            "This account has reached its limit. Try again later".into()
-        }
-        "offline" => "Can’t reach the viiiv Cloud. Check your connection, then try again".into(),
-        "ai_not_configured" => {
-            "The viiiv Cloud can’t check texts right now. Try again later".into()
-        }
-        code => format!("The viiiv Cloud could not check this ({code}). Try again later"),
+        "signed_out" | "session_ended" | "unauthorized" => texts::sign_in(),
+        "subscription_required" => texts::needs_pro(),
+        "rate_limit_exceeded" | "rate_limited" => texts::limit_reached(),
+        "offline" => texts::offline(),
+        "ai_not_configured" => texts::unavailable(),
+        code => texts::failed(code),
     }
 }
 

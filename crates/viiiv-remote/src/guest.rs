@@ -8,16 +8,17 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockRea
 use serde::Serialize;
 use viiiv_core::{Body, ClientId, Commit, Edit, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
-    Account, Change, Desk, NO_SCRIPT, NotesQuery, Permit, Place, ProjectId, Reported, Review,
-    RowView, ScriptId, ScriptKey, Seat, describe, last_of,
+    Account, Change, Desk, NotesQuery, Permit, Place, ProjectId, Reported, Review, RowView,
+    ScriptId, ScriptKey, Seat, conflict, describe, last_of, no_artifact, no_script,
 };
-use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, View};
+use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, Text, View};
 
 use crate::channel::{Channel, Content, Refused, fragments};
 use crate::grant::Grant;
 use crate::link::Frames;
 use crate::remote::Remote;
 use crate::store::DeviceKey;
+use crate::texts;
 use crate::wire::{
     FromDevice, Manage, NotesWork, PluginWork, Request, RowsWork, Shared, ToDevice, Work,
     artifact_header,
@@ -33,12 +34,6 @@ const MAX_WAITING_ERRANDS: usize = 32;
 const MAX_LEDGERS: usize = 16;
 /// Enough for every surface and the marks of all rows that a device has loaded.
 const MAX_VIEWS: usize = 512;
-
-const CONFLICT: &str = "another device changed this first";
-const NOTHING_TO_REPLAY: &str = "nothing to undo or redo";
-const NOT_ALLOWED: &str = "this device is not allowed to do that";
-const NOT_SHARED: &str = "this Script is not shared with this device anymore";
-const UNKNOWN_OUTCOME: &str = "the Host restarted before it could tell the outcome";
 
 /// Sends messages to one device. `turn` keeps frames in the order in which they are sealed.
 pub(crate) struct Outlet {
@@ -131,7 +126,7 @@ struct Promise(Finished);
 
 impl Drop for Promise {
     fn drop(&mut self) {
-        let _ = self.0.set(Err(UNKNOWN_OUTCOME.to_owned()));
+        let _ = self.0.set(Err(texts::unknown_outcome()));
     }
 }
 
@@ -367,7 +362,7 @@ impl Stage {
     fn seat(&self, at: &ScriptKey) -> Reported<Seat> {
         // Tells a device nothing about scripts that it may not know.
         if !self.may_show(at) {
-            return Err(NO_SCRIPT.to_owned());
+            return Err(no_script());
         }
         self.visit.desk.seat(at)
     }
@@ -561,7 +556,7 @@ impl Rows {
             ..
         } = &self.stage.visit;
         let seat = self.stage.seat(at)?;
-        let role = standing.grant().as_ref().ok_or(NO_SCRIPT)?.role;
+        let role = standing.grant().as_ref().ok_or_else(no_script)?.role;
         let (is_stale, inputs) = (self.is_stale.clone(), self.inputs.clone());
         Ok(seat.join(&device.id(), *order, name, role, move |change| {
             let what = match change {
@@ -581,7 +576,7 @@ impl Rows {
         *self.stage.showing() = None;
     }
 
-    fn close(&mut self, at: &ScriptKey, reason: String) {
+    fn close(&mut self, at: &ScriptKey, reason: Text) {
         self.leave();
         self.stage.send(&ToDevice::Closed {
             at,
@@ -624,7 +619,7 @@ impl Rows {
             place.set_role(grant.role);
             let at = place.seat().key().clone();
             if !grant.allows(&at) {
-                self.close(&at, NOT_SHARED.to_owned());
+                self.close(&at, texts::not_shared());
             }
         }
     }
@@ -652,13 +647,13 @@ impl Rows {
         let create = || match what {
             Create::Script(project, script) => {
                 if !standing.is(|grant| grant.may_create_script(&project)) {
-                    return Err(NOT_ALLOWED.to_owned());
+                    return Err(texts::not_allowed());
                 }
                 desk.create_script(project, script)
             }
             Create::Project(name) => {
                 if !standing.is(Grant::may_create_project) {
-                    return Err(NOT_ALLOWED.to_owned());
+                    return Err(texts::not_allowed());
                 }
                 let project = desk.create_project(&name)?;
                 if let Some(remote) = remote.upgrade() {
@@ -703,7 +698,7 @@ impl Rows {
         let page = query.and_then(|query| Some((query, seat.notes(query).ok()?)));
         // The grant may have changed while this waited for the script.
         if !self.stage.may_show(at) {
-            self.close(at, NOT_SHARED.to_owned());
+            self.close(at, texts::not_shared());
             return;
         }
         let (window, selected, gone, history) = match view {
@@ -810,8 +805,8 @@ impl Rows {
             _ => 0,
         };
         let refusal = match body {
-            Body::Undo | Body::Redo => NOTHING_TO_REPLAY,
-            Body::Edit(_) | Body::Effect { .. } => CONFLICT,
+            Body::Undo | Body::Redo => texts::nothing_to_replay(),
+            Body::Edit(_) | Body::Effect { .. } => conflict(),
         };
         let mut request = viiiv_core::Request {
             seq,
@@ -834,7 +829,7 @@ impl Rows {
                 // Other edits may have kept this one waiting. A new grant waits for this one.
                 let grant = standing.grant();
                 if !grant.as_ref().is_some_and(|grant| grant.allows(&at)) {
-                    return Err(NOT_SHARED.to_owned());
+                    return Err(texts::not_shared());
                 }
                 if let Some(rows) = rows {
                     // Nothing at all is refused like a conflict, and the number of the request is used up.
@@ -883,12 +878,10 @@ impl Rows {
                     });
                     return;
                 }
-                Err(UNKNOWN_OUTCOME.to_owned())
+                Err(texts::unknown_outcome())
             }
             (Ok((Handled::Ignored, _)), _) => return,
-            (Ok((Handled::Answered(Outcome::Rejected), _)), _) => {
-                Err(reason.unwrap_or_else(|| refusal.to_owned()))
-            }
+            (Ok((Handled::Answered(Outcome::Rejected), _)), _) => Err(reason.unwrap_or(refusal)),
             (Ok((Handled::Committed(Commit { first_id, .. }), _)), _)
             | (Ok((Handled::Answered(Outcome::Committed { first_id, .. }), _)), _) => {
                 Ok((inserted > 0).then(|| last_of(first_id, inserted)))
@@ -973,7 +966,7 @@ impl Plugins {
                 work,
             } => {
                 let sent = if !self.stage.may_use(work.surface()) {
-                    Err(NOT_ALLOWED.to_owned())
+                    Err(texts::not_allowed())
                 } else if self.stage.may_show(seat.key()) {
                     let permit = self.stage.permit(seat.key());
                     match work {
@@ -985,7 +978,7 @@ impl Plugins {
                         }
                     }
                 } else {
-                    Err(NOT_SHARED.to_owned())
+                    Err(texts::not_shared())
                 };
                 let _ = promise.0.set(sent.clone());
                 self.answer(&client, seq, sent);
@@ -1092,12 +1085,12 @@ impl Plugins {
         let showing = self.stage.showing().clone();
         let seat = showing.map(|now| now.seat);
         let seat = seat.filter(|seat| seat.key() == at && self.stage.may_show(at));
-        let seat = seat.ok_or(NO_SCRIPT)?;
+        let seat = seat.ok_or_else(no_script)?;
         // Scripts of one project share a folder, and the device may not know all of them.
         let named = (self.named.as_ref()).filter(|(named, _)| named == at);
         let artifact = (plugin, path);
         if !named.is_some_and(|(_, named)| named.contains(&artifact)) {
-            return Err(format!("{} does not exist", artifact.1));
+            return Err(no_artifact(&artifact.1));
         }
         let (plugin, path) = artifact;
         let path = seat.artifact(&plugin, &path)?;
@@ -1109,9 +1102,9 @@ impl Plugins {
             file.take(ARTIFACT_PART_BYTES).read_to_end(&mut part)?;
             Ok((total, part))
         };
-        let part = read().map_err(|error| error.to_string())?;
+        let part = read().map_err(Text::from)?;
         if !self.stage.may_show(at) {
-            return Err(NO_SCRIPT.to_owned());
+            return Err(no_script());
         }
         Ok(part)
     }
@@ -1154,7 +1147,7 @@ impl Keeper {
                     let managed = if self.is_allowed() {
                         self.manage(action)
                     } else {
-                        Err(NOT_ALLOWED.to_owned())
+                        Err(texts::not_allowed())
                     };
                     self.update();
                     let (page, error) = match managed {

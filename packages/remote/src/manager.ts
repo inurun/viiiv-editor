@@ -1,4 +1,5 @@
 import type { AccountManager, Capability, Manager } from "@viiiv/client";
+import { everywhere, type Text } from "@viiiv/i18n";
 
 import { createWaiting } from "./waiting.ts";
 
@@ -45,7 +46,7 @@ export function createManager(send: (message: unknown) => void, isOnline: () => 
     startSignIn: () => run({ type: "startSignIn" }),
     async startSignInOnDevice() {
       const page = await ask({ type: "startSignInOnDevice" });
-      if (page === undefined) throw new Error("no page to open");
+      if (page === undefined) throw everywhere((t) => t.remote.noPage);
       return page;
     },
     finishSignIn: (url) => run({ type: "finishSignIn", url }),
@@ -57,7 +58,7 @@ export function createManager(send: (message: unknown) => void, isOnline: () => 
   return {
     manager,
     accountManager,
-    receive: (id: number, error: string | null, page?: string) => waiting.settle(id, page, error),
+    receive: (id: number, error: Text | null, page?: string) => waiting.settle(id, page, error),
     failAll: waiting.failAll,
   };
 }

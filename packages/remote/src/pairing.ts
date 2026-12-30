@@ -1,3 +1,5 @@
+import { everywhere } from "@viiiv/i18n";
+
 import { fromBase64Url, toBase64Url, type Bytes } from "./bytes.ts";
 
 const KEY_BYTES = 32;
@@ -14,20 +16,19 @@ export type Pairing = {
   secret: string | null;
 };
 
-export class PairingCodeError extends Error {}
-
+// Throws the text of what is wrong with it.
 export function readPairingCode(code: string, random: Random): Pairing {
   const [, encoded] = /^viiiv1:([\w-]+)$/.exec(code.replaceAll(/\s/g, "")) ?? [];
   let bytes: Bytes;
   try {
     bytes = fromBase64Url(encoded ?? "");
   } catch {
-    throw new PairingCodeError("This code is damaged");
+    throw everywhere((t) => t.remote.damagedCode);
   }
   const part = (at: number) => bytes.subarray(at * KEY_BYTES, (at + 1) * KEY_BYTES);
   const relay = new TextDecoder().decode(bytes.subarray(3 * KEY_BYTES));
   if (!/^wss?:\/\/[^/?#@\s]+$/.test(relay)) {
-    throw new PairingCodeError("This is not a code from viiiv");
+    throw everywhere((t) => t.remote.unknownCode);
   }
   return {
     relay,

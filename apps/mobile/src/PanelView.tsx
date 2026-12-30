@@ -3,7 +3,6 @@ import {
   isForOwners,
   isSameView,
   scoped,
-  SURFACES,
   usePanel,
   useSelected,
   useValue,
@@ -13,6 +12,7 @@ import {
   type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { buildTree } from "@viiiv/ui-tree";
 import { useMemo, useState } from "react";
 import { Button, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -42,6 +42,7 @@ export function PanelView({
   isOnline: boolean;
   host: StoreAccess | undefined;
 }) {
+  const t = useWords();
   const [surface, setSurface] = useState<Surface>("inspector");
   const panel = usePanel(workspace.panels, surface);
   const selected = useSelected(workspace.selection);
@@ -60,14 +61,14 @@ export function PanelView({
             onPress={() => setSurface(name)}
             style={[styles.surface, name === surface && styles.chosen]}
           >
-            <Text>{SURFACES[name]}</Text>
+            <Text>{t.surfaces[name]}</Text>
           </Pressable>
         ))}
       </View>
       {panel && (
         <ScrollView keyboardShouldPersistTaps="handled" style={styles.panel}>
           <View pointerEvents={isUsable ? "auto" : "none"} style={!isUsable && styles.old}>
-            {panel.plugins.length === 0 && <Text>ここに表示する Plugin はありません</Text>}
+            {panel.plugins.length === 0 && <Text>{t.plugin.nothingHere}</Text>}
             {panel.plugins.map((shown) => (
               <OnePlugin
                 host={host}
@@ -95,10 +96,12 @@ function OnePlugin({
   workspace: Workspace;
   host: StoreAccess | undefined;
 }) {
+  const t = useWords();
   const { plugin, tree: nodes, error, isBusy, isStopped } = shown;
   const store = useValue(host?.store ?? NO_STORE);
   const installed = store?.plugins.find(({ id }) => id === plugin);
-  const [playError, setPlayError] = useState("");
+  const name = t.say(installed?.name ?? plugin);
+  const [playError, setPlayError] = useState<unknown>(null);
   const tree = useMemo(
     () => nodes && buildTree(scoped(view, plugin, nodes)),
     [view, plugin, nodes],
@@ -108,33 +111,29 @@ function OnePlugin({
   return (
     <View accessibilityState={{ busy: isBusy }} style={styles.plugin}>
       <Text style={styles.name}>
-        {plugin}
-        {isBusy && "（処理中）"}
-        {isStopped && "（停止中）"}
+        {isBusy ? t.plugin.working(name) : isStopped ? t.aside(name, t.mobile.stopped) : name}
       </Text>
       {host && installed && <Approval manager={host.manager} plugin={installed} />}
       {host && store && isStopped && (
         <Button
           onPress={() => void host.manager.reload(plugin).catch(() => {})}
-          title="Plugin を読み込み直す"
+          title={t.plugin.reload}
         />
       )}
       {tree && (
         <TreeView
           act={(action) => workspace.act(view, plugin, action)}
           play={(artifact) => {
-            setPlayError("");
-            play(() => workspace.artifact(plugin, artifact), artifact).catch((reason) =>
-              setPlayError(String(reason)),
-            );
+            setPlayError(null);
+            play(() => workspace.artifact(plugin, artifact), artifact).catch(setPlayError);
           }}
           slots={workspace.slots}
           tree={tree}
         />
       )}
-      {message !== "" && (
+      {message !== null && (
         <Text accessibilityRole="alert" style={styles.error}>
-          {message}
+          {t.why(message)}
         </Text>
       )}
     </View>

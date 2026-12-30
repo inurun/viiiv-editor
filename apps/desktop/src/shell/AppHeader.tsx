@@ -7,6 +7,7 @@ import { PuzzlePieceIcon } from "@phosphor-icons/react/dist/csr/PuzzlePiece";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
 import { createValue, usePeople, useValue, type ExportView, type Workspace } from "@viiiv/client";
+import { useWords, type Words } from "@viiiv/i18n";
 
 import { useKeysOf } from "../commands/dispatcher";
 import { useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
@@ -34,19 +35,23 @@ type Props = {
   openRelay: () => void;
 };
 
-const SEARCHES: Partial<Record<Place, string>> = {
-  scripts: "Search scripts",
-  assets: "Search assets",
-  plugins: "Search Plugins",
-  store: "Search Plugins",
-};
+const searchOf = ({ header, shop }: Words, place: Place) =>
+  ({
+    scripts: header.searchScripts,
+    assets: header.searchAssets,
+    plugins: shop.searchPlugins,
+    store: shop.searchPlugins,
+  })[place];
 
-const ORIGINS: Partial<Record<Screen, string>> = {
-  export: "Export",
-  scripts: "Scripts",
-  assets: "Assets",
-  plugins: "Plugins",
-};
+function originOf(t: Words, from: Screen | null) {
+  const names: Partial<Record<Screen, string>> = {
+    export: t.export,
+    scripts: t.scriptList,
+    assets: t.assets,
+    plugins: t.plugins,
+  };
+  return from === null ? t.projects : (names[from] ?? t.script);
+}
 
 const NO_EXPORT = createValue<ExportView | null | undefined>(null);
 
@@ -60,33 +65,33 @@ export const AppHeader = (props: Props) =>
   );
 
 function PlaceHeader({ place, from, go, query, setQuery }: Props & { place: Place }) {
-  const search = SEARCHES[place];
+  const t = useWords();
+  const search = searchOf(t, place);
   return (
     <header className="app-header">
       <div className="start">
         <Button look="quiet" onClick={() => go(from ?? "projects")}>
           <CaretLeftIcon />
-          {from === null ? "Projects" : (ORIGINS[from] ?? "Script")}
+          {originOf(t, from)}
         </Button>
       </div>
-      {search && (
-        <div className="search">
-          <MagnifyingGlassIcon />
-          <TextField
-            isLabelHidden
-            label={search}
-            onValueChange={setQuery}
-            placeholder={search}
-            type="search"
-            value={query}
-          />
-        </div>
-      )}
+      <div className="search">
+        <MagnifyingGlassIcon />
+        <TextField
+          isLabelHidden
+          label={search}
+          onValueChange={setQuery}
+          placeholder={search}
+          type="search"
+          value={query}
+        />
+      </div>
     </header>
   );
 }
 
 function ScriptHeader(props: Props) {
+  const t = useWords();
   const { model, screen, go, hasSidebar, setHasSidebar, hasInspector, setHasInspector } = props;
   const { workspace, project, session, isOnline, elsewhere, shared } = model;
   const isWriting = screen === "script";
@@ -101,7 +106,7 @@ function ScriptHeader(props: Props) {
           <IconButton
             aria-pressed={hasSidebar}
             keys={sidebar}
-            label="Sidebar"
+            label={t.header.sidebar}
             onClick={() => setHasSidebar(!hasSidebar)}
           >
             <SidebarSimpleIcon weight={weightOf(hasSidebar)} />
@@ -109,13 +114,13 @@ function ScriptHeader(props: Props) {
         )}
         <Button className="project" look="quiet" onClick={() => go("scripts")}>
           <CaretLeftIcon />
-          <span>{project?.name || "Project"}</span>
+          <span>{(project && t.say(project.name)) || t.project}</span>
         </Button>
         {isWriting && workspace && (
           <>
             <History isOnline={isOnline} workspace={workspace} />
             {session && (
-              <IconButton keys={find} label="Find and replace" onClick={props.openFind}>
+              <IconButton keys={find} label={t.find.title} onClick={props.openFind}>
                 <MagnifyingGlassIcon />
               </IconButton>
             )}
@@ -144,7 +149,7 @@ function ScriptHeader(props: Props) {
           <IconButton
             aria-pressed={hasInspector}
             keys={inspector}
-            label="Inspector"
+            label={t.header.inspector}
             onClick={() => setHasInspector(!hasInspector)}
           >
             <SidebarSimpleIcon mirrored weight={weightOf(hasInspector)} />
@@ -161,25 +166,26 @@ function Modes({
   isElsewhere,
   session,
 }: Pick<Props, "screen" | "go"> & { isElsewhere: boolean; session: Session | null }) {
+  const t = useWords();
   const last = useValue(session?.exporting ?? NO_EXPORT);
   const plugins = usePluginsAt("mode-view");
   // A guest does not know which plugins are there.
-  const unknown = isElsewhere ? [{ id: "", name: "Mode" }] : [];
+  const unknown = isElsewhere ? [{ id: "", name: t.mode }] : [];
   const modes = (plugins ?? unknown).map(({ id, name }) => ({
     value: `mode:${id}` as Screen,
-    label: name,
+    label: t.say(name),
     icon: PuzzlePieceIcon,
   }));
   return (
     <div className="modes">
       <Choice
-        label="Mode"
+        label={t.mode}
         onChange={go}
         options={[
-          { value: "script" as Screen, label: "Script", icon: TextAlignLeftIcon },
+          { value: "script" as Screen, label: t.script, icon: TextAlignLeftIcon },
           {
             value: "export",
-            label: last?.state === "running" ? `Export ${last.percent}%` : "Export",
+            label: last?.state === "running" ? t.header.exporting(last.percent) : t.export,
             icon: ExportIcon,
           },
           ...modes,
@@ -191,6 +197,7 @@ function Modes({
 }
 
 function History({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+  const t = useWords();
   const others = usePeople(workspace.people);
   const { canUndo, canRedo } = useValue(workspace.history);
   const [undo, redo] = [useKeysOf("core.undo"), useKeysOf("core.redo")];
@@ -199,7 +206,7 @@ function History({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
       <IconButton
         disabled={!isOnline || !canUndo}
         keys={undo}
-        label={others.length > 0 ? "Undo (your changes)" : "Undo"}
+        label={others.length > 0 ? t.header.undoOwn : t.header.undo}
         onClick={workspace.undo}
       >
         <ArrowUUpLeftIcon />
@@ -207,7 +214,7 @@ function History({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
       <IconButton
         disabled={!isOnline || !canRedo}
         keys={redo}
-        label="Redo"
+        label={t.header.redo}
         onClick={workspace.redo}
       >
         <ArrowUUpRightIcon />
@@ -218,19 +225,21 @@ function History({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
 
 // The style sheet shows it only after a while, so what the Host answers at once does not flicker.
 function Saving({ workspace }: { workspace: Workspace }) {
+  const t = useWords();
   const isSaving = useValue(workspace.waiting) > 0;
   return (
     <span className="note" role="status">
-      {isSaving && <span className="late">Saving…</span>}
+      {isSaving && <span className="late">{t.header.saving}</span>}
     </span>
   );
 }
 
 function People({ workspace }: { workspace: Workspace }) {
+  const t = useWords();
   const others = usePeople(workspace.people);
   if (others.length === 0) return null;
   return (
-    <span aria-label="People in this script" className="people" role="group">
+    <span aria-label={t.header.people} className="people" role="group">
       {others.map((person) => (
         <PresenceTag isShort key={person.id} person={person} />
       ))}

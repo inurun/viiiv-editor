@@ -1,3 +1,4 @@
+import type { Text } from "@viiiv/i18n";
 import { createListeners } from "@viiiv/ui-tree";
 
 import { isEmptyView, isSameView, type Panel, type Surface, type SurfaceView } from "./panel.ts";
@@ -11,7 +12,7 @@ type Entry = {
   place: Place;
   watchers: number;
   // The last one that arrived. It stays until the next one is there.
-  panel: Panel | null;
+  panel: Panel<Text> | null;
   // The version at which the panel was still the same.
   ver: number;
   asked: SurfaceView | null;
@@ -30,7 +31,7 @@ export function createPanels(selection: Selection, changed: () => void) {
     row: row === undefined ? selection.get() : row,
   });
 
-  function set(key: string, entry: Entry, panel: Panel | null) {
+  function set(key: string, entry: Entry, panel: Panel<Text> | null) {
     entry.ver = panel?.ver ?? 0;
     const { ver: _old, ...old } = entry.panel ?? {};
     const { ver: _new, ...next } = panel ?? {};
@@ -60,7 +61,7 @@ export function createPanels(selection: Selection, changed: () => void) {
     return views;
   }
 
-  const seen = (isIt: (panel: Panel) => boolean) => {
+  const seen = (isIt: (panel: Panel<Text>) => boolean) => {
     const found = [...entries.values()].filter(({ panel }) => panel !== null && isIt(panel));
     return found.length > 0 ? Math.max(...found.map(({ ver }) => ver)) : undefined;
   };
@@ -98,7 +99,7 @@ export function createPanels(selection: Selection, changed: () => void) {
         if (entry.asked && isStale(entry.asked)) entry.asked = null;
       }
     },
-    receive(view: SurfaceView, panel: Panel | null) {
+    receive(view: SurfaceView, panel: Panel<Text> | null) {
       for (const [key, entry] of entries) {
         if (isSameView(viewOf(entry.place), view)) set(key, entry, panel);
       }

@@ -2,6 +2,7 @@ import { Select as BaseSelect } from "@base-ui/react/select";
 import type { Icon } from "@phosphor-icons/react";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { useWords } from "@viiiv/i18n";
 
 export type Option<Value extends string = string> = {
   value: Value;
@@ -25,11 +26,12 @@ export function Select({
   none?: string;
   onChange: (value: string | null) => void;
 }) {
+  const t = useWords();
   const items = [...(none === undefined ? [] : [{ value: null, label: none }]), ...options];
   return (
     <BaseSelect.Root items={items} onValueChange={onChange} value={value}>
       <BaseSelect.Trigger aria-label={label} className="button plain select">
-        <BaseSelect.Value placeholder="Choose" />
+        <BaseSelect.Value placeholder={t.choose} />
         <BaseSelect.Icon>
           <CaretDownIcon />
         </BaseSelect.Icon>

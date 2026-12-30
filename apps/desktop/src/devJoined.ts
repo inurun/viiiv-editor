@@ -2,6 +2,7 @@ import type { ScriptKey } from "@viiiv/client";
 
 import { subjectOfProject } from "./devProjects";
 import type { JoinedHost, Subject } from "./ipc";
+import { both } from "./devText";
 
 const KEY = "joined";
 
@@ -22,7 +23,7 @@ const commands: Record<string, (args: Args) => unknown> = {
     const id = here();
     if (id === null) return subjectOfProject();
     const host = load().find((found) => found.id === id);
-    if (!host) throw "this PC does not know that Host";
+    if (!host) throw both("this PC does not know that Host", "この PC はそのホストを知りません");
     return { type: "joined", host };
   },
   joined_hosts: () => load().map(({ id, name }) => ({ id, name })),

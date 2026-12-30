@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { wordsOf } from "@viiiv/i18n";
+
 import {
   describeCheck,
   markNotes,
@@ -53,23 +55,28 @@ test("a long start is cut without breaking a character", () => {
 });
 
 test("a check tells how far it is, why it failed and what it left out", () => {
+  const t = wordsOf("en");
   const check: CheckView = {
     number: 1,
     plugin: "p",
-    title: "Checking typos",
+    title: { en: "Checking typos", ja: "誤字のチェック" },
     state: "running",
     done: 200,
     total: 1_000,
     skipped: [{ reason: "longer than 500 characters", count: 1 }],
   };
-  assert.deepEqual(describeCheck(check), {
+  assert.deepEqual(describeCheck(t, check), {
     status: "Checking typos… 200 of 1,000 lines",
     skipped: ["1 line left out: longer than 500 characters"],
   });
-  const failed = describeCheck({ ...check, state: "failed", error: "Sign in" });
+  const failed = describeCheck(t, { ...check, state: "failed", error: "Sign in" });
   assert.equal(failed.status, "Checking typos: Sign in");
   assert.equal(
-    describeCheck({ ...check, state: "done" }).status,
+    describeCheck(t, { ...check, state: "done" }).status,
     "Checking typos: done, 1,000 lines",
+  );
+  assert.equal(
+    describeCheck(wordsOf("ja"), check).status,
+    "誤字のチェック：1,000 行中 200 行まで完了…",
   );
 });

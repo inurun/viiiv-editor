@@ -6,6 +6,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 use viiiv_host::{Reported, ScriptKey, save_private};
+use viiiv_plugin_host::Text;
+
+use crate::texts;
 
 /// What this PC keeps about one Host. The keys mean the same as in `packages/remote`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,7 +66,7 @@ impl Joined {
     pub(crate) fn find(&self, id: &str) -> Reported<JoinedHost> {
         let _turn = self.turn();
         let found = self.read()?.into_iter().find(|host| host.id == id);
-        found.ok_or_else(|| "this PC does not know that Host".to_owned())
+        found.ok_or_else(texts::unknown_host)
     }
 
     pub(crate) fn save(&self, host: JoinedHost) -> Reported<()> {
@@ -101,8 +104,8 @@ impl Joined {
         let _turn = self.turn();
         let mut hosts = self.read()?;
         change(&mut hosts);
-        let json = serde_json::to_vec_pretty(&hosts).map_err(|error| error.to_string())?;
-        save_private(&self.path, &json).map_err(|error| error.to_string())
+        let json = serde_json::to_vec_pretty(&hosts).map_err(io::Error::from)?;
+        save_private(&self.path, &json).map_err(Text::from)
     }
 
     fn read(&self) -> Reported<Vec<JoinedHost>> {
@@ -110,11 +113,11 @@ impl Joined {
             Ok(json) => serde_json::from_slice(&json).or_else(|_| {
                 warn!("damaged list of joined Hosts set aside");
                 let aside = self.path.with_added_extension("damaged");
-                fs::rename(&self.path, aside).map_err(|error| error.to_string())?;
+                fs::rename(&self.path, aside).map_err(Text::from)?;
                 Ok(Vec::new())
             }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error.into()),
         }
     }
 

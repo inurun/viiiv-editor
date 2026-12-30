@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use tracing_subscriber::fmt::MakeWriter;
 use viiiv_core::{ClientId, Kind, RowId, Ver};
 use viiiv_host::{Desk, Permit, ScriptKey, Seat, Session, default_script};
-use viiiv_plugin_host::{Event, PluginId, SlotValue, WasmHash};
+use viiiv_plugin_host::{Event, PluginId, SlotValue, Text, WasmHash};
 
 const PLUGIN: &str = "com.example.hostile";
 const SECRET: &str = "秘密の台詞";
@@ -190,7 +190,7 @@ impl Host {
         }
     }
 
-    fn install(&self, offer: &Value) -> Result<(), String> {
+    fn install(&self, offer: &Value) -> Result<(), Text> {
         let plugin = id(offer["id"].as_str().expect("an offer"));
         let sha256 = serde_json::from_value(offer["sha256"].clone()).unwrap();
         self.desk.install_plugin(&plugin, sha256, || true)
@@ -219,7 +219,7 @@ impl Host {
     }
 
     /// Makes the plugin write to the row after `row`.
-    fn write(&self, row: RowId) -> Result<(), String> {
+    fn write(&self, row: RowId) -> Result<(), Text> {
         let slot = "slider".to_owned();
         let value = SlotValue::Number(0.5);
         let event = Event::SlotChanged {
@@ -336,9 +336,19 @@ fn a_changed_or_mislabelled_file_is_refused_and_leaves_the_old_version() {
     let offer = host.offer();
     let changed = [&update[..], &[0]].concat();
     host.server.put("/0.2.0.wasm", changed);
-    assert!(host.install(&offer).unwrap_err().contains("SHA-256"));
+    assert!(
+        host.install(&offer)
+            .unwrap_err()
+            .get("en")
+            .contains("SHA-256")
+    );
     host.server.put("/0.2.0.wasm", vec![0; (16 << 20) + 1]);
-    assert!(host.install(&offer).unwrap_err().contains("too large"));
+    assert!(
+        host.install(&offer)
+            .unwrap_err()
+            .get("en")
+            .contains("too large")
+    );
     let mut fewer = entry(PLUGIN, "verified", "0.2.0", &update);
     fewer["surfaces"] = json!(["inspector"]);
     host.server.publish(&fewer);
@@ -449,7 +459,7 @@ fn a_plugin_from_another_source_inherits_no_approval() {
     assert_eq!(host.plugin()["approved"], json!([]));
     for release in ["none", "same-namespace"] {
         let error = sideload(&host, release).unwrap_err();
-        assert!(error.contains("already used"), "{error}");
+        assert!(error.get("en").contains("already used"), "{error}");
     }
 }
 
@@ -480,7 +490,10 @@ fn only_files_and_addresses_that_are_safe_to_ask_are_sideloaded() {
         r"\\?\UNC\server\share\plugin.wasm",
     ] {
         let error = host.desk.sideload_plugin(from, || true).unwrap_err();
-        assert!(error.contains("not an https URL or"), "{from}: {error}");
+        assert!(
+            error.get("en").contains("not an https URL or"),
+            "{from}: {error}"
+        );
     }
     let plugins = host.store()["plugins"].clone();
     let mut plugins = plugins.as_array().unwrap().iter();
@@ -497,7 +510,7 @@ fn nothing_on_this_pc_is_asked_unless_the_catalog_is_there_too() {
     for address in ["http://127.0.0.1", "https://127.0.0.1", "https://localhost"] {
         let from = format!("{address}:{port}/delete-all?x=1");
         let error = desk.sideload_plugin(&from, || true).unwrap_err();
-        assert!(error.contains("refused: "), "{from}: {error}");
+        assert!(error.get("en").contains("refused: "), "{from}: {error}");
     }
     let asked = listener.accept().unwrap_err();
     assert_eq!(asked.kind(), std::io::ErrorKind::WouldBlock);

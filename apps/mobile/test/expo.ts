@@ -6,6 +6,9 @@ export const getItem = (key: string) => store.get(key) ?? null;
 export const setItem = (key: string, value: string) => void store.set(key, value);
 export const deleteItemAsync = async (key: string) => void store.delete(key);
 
+export const device = { languages: ["ja-JP"] };
+export const getLocales = () => device.languages.map((languageTag) => ({ languageTag }));
+
 export const getRandomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 
 export const useCameraPermissions = () => [null, async () => ({ granted: false })];

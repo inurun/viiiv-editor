@@ -14,6 +14,7 @@ use crate::manifest::{Capability, Command, Folder, Manifest};
 use crate::note::{Check, CheckStep, RowNotes, Skipped};
 use crate::settings::Grant;
 use crate::surface::{Scope, Surface, View};
+use crate::text::Text;
 
 const MAX_WRITES: usize = 1_000;
 const MAX_NEW_ROWS: usize = 10_000;
@@ -61,14 +62,14 @@ pub enum Event {
     JobFinished {
         id: String,
         row: Option<RowId>,
-        output: std::result::Result<String, String>,
+        output: std::result::Result<String, Text>,
     },
     /// Asks for `Reply::part`.
     Export(ExportStep),
     /// Asks for one of `Reply::jobs` or none.
     Check(CheckStep),
     /// Asks for `Reply::notes` and `Reply::edits`, which are only about the ext of its rows.
-    Checked(CheckStep, std::result::Result<String, String>),
+    Checked(CheckStep, std::result::Result<String, Text>),
 }
 
 impl Event {
@@ -316,6 +317,7 @@ impl Access {
             }
             Event::JobFinished { id, row, output } => {
                 let row = row.map(|row| self.row(budget, script, row)).transpose()?;
+                let output = output.map_err(Into::into);
                 api::Event::JobFinished(api::JobResult { id, row, output })
             }
             Event::Export(step) => {
@@ -350,7 +352,7 @@ impl Access {
                 api::Event::Checked(api::CheckedRows {
                     options,
                     rows,
-                    output,
+                    output: output.map_err(Into::into),
                 })
             }
         })
@@ -478,7 +480,9 @@ impl Access {
                 }) => {
                     noted += notes.len();
                     let row = reply.seen.row(row)?;
-                    reply.notes.push(RowNotes::new(row, category, notes)?);
+                    reply
+                        .notes
+                        .push(RowNotes::new(row, category.try_into()?, notes)?);
                 }
                 api::Request::Skip(skipped) => reply.skipped.push(Skipped::new(skipped)?),
             }
@@ -594,7 +598,12 @@ impl Access {
                     return Err(Error::InvalidRequest("a check has no row".to_owned()));
                 }
                 let rows = rows.into_iter().map(|row| seen.check(row));
-                let check = Check::new(title, options, rows.collect::<Result<_>>()?, max_rows)?;
+                let check = Check::new(
+                    title.try_into()?,
+                    options,
+                    rows.collect::<Result<_>>()?,
+                    max_rows,
+                )?;
                 (None, Task::Check(check))
             }
         };

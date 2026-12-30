@@ -1,6 +1,7 @@
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { usePanel, type Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import { useAction } from "../action";
@@ -28,18 +29,22 @@ const keyOf = ({ plugin, value }: Pick) => `${plugin} ${value}`;
 
 type Props = { workspace: Workspace; isOnline: boolean; close: () => void; getPlugins: () => void };
 
-export const AddSpeakers = ({ isOpen, ...props }: Props & { isOpen: boolean }) => (
-  <Dialog
-    isOpen={isOpen}
-    onOpenChange={(open) => !open && props.close()}
-    shape="wide"
-    title="Add speakers"
-  >
-    <Picker {...props} />
-  </Dialog>
-);
+export const AddSpeakers = ({ isOpen, ...props }: Props & { isOpen: boolean }) => {
+  const t = useWords();
+  return (
+    <Dialog
+      isOpen={isOpen}
+      onOpenChange={(open) => !open && props.close()}
+      shape="wide"
+      title={t.cast.addTitle}
+    >
+      <Picker {...props} />
+    </Dialog>
+  );
+};
 
 function Picker({ workspace, isOnline, close, getPlugins }: Props) {
+  const t = useWords();
   const panel = usePanel(workspace.panels, PICKER.surface, PICKER.row);
   const names = usePluginNames();
   const canGetPlugins = usePluginsAt(PICKER.surface) !== null;
@@ -47,7 +52,7 @@ function Picker({ workspace, isOnline, close, getPlugins }: Props) {
   const [from, setFrom] = useState("all");
   const [picks, setPicks] = useState<readonly Pick[]>([]);
   const { mutate, error, isPending } = useAction();
-  if (!panel) return <p className="note">Loading…</p>;
+  if (!panel) return <p className="note">{t.loading}</p>;
 
   const cast = castIn(panel);
   const sources = panel.plugins.filter(
@@ -96,18 +101,18 @@ function Picker({ workspace, isOnline, close, getPlugins }: Props) {
       >
         <TextField
           isLabelHidden
-          label="Search or name"
+          label={t.cast.searchOrName}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search or name"
+          placeholder={t.cast.searchOrName}
           value={query}
         />
       </form>
       <div className="title">
         <Choice
-          label="Plugin"
+          label={t.surfaces["plugin-page"]}
           onChange={setFrom}
           options={[
-            { value: "all", label: "All" },
+            { value: "all", label: t.all },
             ...sources.map(({ plugin }) => ({ value: plugin, label: names.get(plugin) ?? plugin })),
           ]}
           value={from}
@@ -115,17 +120,17 @@ function Picker({ workspace, isOnline, close, getPlugins }: Props) {
         {canGetPlugins && (
           <Button className="end" look="quiet" onClick={getPlugins}>
             <PlusIcon />
-            Get Plugins
+            {t.plugin.get}
           </Button>
         )}
       </div>
       <div className="voices">
         {rows.length === 0 && (
-          <EmptyState title={voices.length === 0 ? "No voices yet" : "Nothing found"}>
-            <p className="note">Type a name to add a speaker without a voice.</p>
+          <EmptyState title={voices.length === 0 ? t.cast.noVoices : t.nothingFound}>
+            <p className="note">{t.cast.noVoicesNote}</p>
           </EmptyState>
         )}
-        <ul aria-label="Voices">
+        <ul aria-label={t.cast.voices}>
           {rows.map((pick) => (
             <li key={keyOf(pick)}>
               <button
@@ -139,7 +144,7 @@ function Picker({ workspace, isOnline, close, getPlugins }: Props) {
                 </span>
                 <span className="grow">{pick.name}</span>
                 <span className="note">
-                  {pick.plugin === null ? "Name only" : (names.get(pick.plugin) ?? pick.plugin)}
+                  {pick.plugin === null ? t.cast.nameOnly : (names.get(pick.plugin) ?? pick.plugin)}
                 </span>
               </button>
             </li>
@@ -161,7 +166,7 @@ function Picker({ workspace, isOnline, close, getPlugins }: Props) {
           look="strong"
           onClick={add}
         >
-          Add {picks.length}
+          {t.addCount(picks.length)}
         </Button>
       </div>
     </>

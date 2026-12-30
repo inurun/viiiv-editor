@@ -1,12 +1,16 @@
-import { PairingCodeError, readPairingCode, type Pairing } from "@viiiv/remote";
+import { everywhere, useWords } from "@viiiv/i18n";
+import { readPairingCode, type Pairing } from "@viiiv/remote";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { getRandomBytes } from "expo-crypto";
 import { useState } from "react";
 import { Button, StyleSheet, Text, TextInput, View } from "react-native";
 
+import { LanguageButton } from "./LanguageButton";
+
 export function PairingView({ pair }: { pair: (pairing: Pairing) => void }) {
+  const t = useWords();
   const [code, setCode] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [, requestCamera] = useCameraPermissions();
 
@@ -14,25 +18,23 @@ export function PairingView({ pair }: { pair: (pairing: Pairing) => void }) {
     try {
       pair(readPairingCode(text, getRandomBytes));
     } catch (reason) {
-      setError(reason instanceof PairingCodeError ? reason.message : String(reason));
+      setError(reason);
     }
   }
 
   async function scan() {
-    setError("");
+    setError(null);
     const { granted } = await requestCamera();
     setIsScanning(granted);
-    if (!granted) setError("カメラを使えません。コードを貼り付けてください。");
+    if (!granted) setError(everywhere((words) => words.mobile.noCamera));
   }
 
   return (
     <View style={styles.pairing}>
       <Text accessibilityRole="header" style={styles.title}>
-        PC と Pairing する
+        {t.mobile.pairTitle}
       </Text>
-      <Text>
-        PC の viiiv で「端末と招待」から「招待コードを作る」を押し、表示されたコードを読み取ります。
-      </Text>
+      <Text>{t.mobile.pairHowTo}</Text>
       {isScanning ? (
         <CameraView
           barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
@@ -40,10 +42,10 @@ export function PairingView({ pair }: { pair: (pairing: Pairing) => void }) {
           style={styles.camera}
         />
       ) : (
-        <Button onPress={() => void scan()} title="QR コードを読み取る" />
+        <Button onPress={() => void scan()} title={t.mobile.scan} />
       )}
       <TextInput
-        accessibilityLabel="Pairing コード"
+        accessibilityLabel={t.mobile.pairingCode}
         autoCapitalize="none"
         autoCorrect={false}
         onChangeText={setCode}
@@ -51,16 +53,13 @@ export function PairingView({ pair }: { pair: (pairing: Pairing) => void }) {
         style={styles.input}
         value={code}
       />
-      <Button
-        disabled={code.trim() === ""}
-        onPress={() => read(code)}
-        title="コードで Pairing する"
-      />
-      {error !== "" && (
+      <Button disabled={code.trim() === ""} onPress={() => read(code)} title={t.mobile.pair} />
+      {error !== null && (
         <Text accessibilityRole="alert" style={styles.error}>
-          {error}
+          {t.why(error)}
         </Text>
       )}
+      <LanguageButton />
     </View>
   );
 }

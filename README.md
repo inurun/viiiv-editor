@@ -5,6 +5,7 @@
 | [`apps/desktop/`](apps/desktop/) | Tauri and React client |
 | [`apps/mobile/`](apps/mobile/) | Expo client |
 | [`packages/ui-tree/`](packages/ui-tree/) | UI tree and slots shared by the clients |
+| [`packages/i18n/`](packages/i18n/) | Texts of the clients in every language |
 | [`packages/client/`](packages/client/) | Row and selection stores shared by the clients |
 | [`packages/remote/`](packages/remote/) | Encrypted connection of the mobile client, or of the desktop client on another PC, to the Host |
 | [`relay/`](relay/) | Cloudflare Worker that passes encrypted frames |

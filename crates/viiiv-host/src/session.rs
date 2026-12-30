@@ -7,27 +7,23 @@ use viiiv_core::{
     Body, ClientId, Commit, Durability, Edit, Error, ExtValue, FieldEdit, Handled, Kind, Namespace,
     NewRow, Op, Request, Result, Row, RowId, Script, Time, Ver,
 };
-use viiiv_plugin_host::{PluginId, RowNotes};
+use viiiv_plugin_host::{PluginId, RowNotes, Text};
 
 use crate::desk::Reported;
 use crate::notes::{Chosen, ListedNote, Listing, NoteView, Notes, NotesPage, NotesQuery, Review};
-
-/// Shown to the person whose edit is refused.
-pub(crate) const CONFLICT: &str = "another device changed this first";
+use crate::texts;
 
 /// Says what is wrong without a path of this PC, because devices see it too.
-pub fn describe(error: &Error) -> String {
+pub fn describe(error: &Error) -> Text {
     match error {
         Error::Corrupt { path, reason } => {
             let name = path.file_name().unwrap_or_default();
-            format!("{}: {reason}", name.display())
+            texts::corrupt(&name.display().to_string(), reason)
         }
-        Error::InUse(_) => "this Script is in use by another process".to_owned(),
-        error => error.to_string(),
+        Error::InUse(_) => texts::script_in_use(),
+        error => error.into(),
     }
 }
-
-const TOO_MUCH: &str = "this is too much to add at once";
 
 const MAX_COPIED_ROWS: usize = 10_000;
 const MAX_MOVED_ROWS: usize = 10_000;
@@ -215,7 +211,7 @@ impl Session {
         base: Ver,
     ) -> Reported<usize> {
         if query.is_empty() {
-            return Err("nothing to search for".to_owned());
+            return Err(texts::nothing_to_search());
         }
         let rows = self.script.rows().iter();
         let found = rows.filter(|row| row.text.contains(query));
@@ -244,7 +240,7 @@ impl Session {
         let edits = texts.map(|(id, text)| Edit::Field(FieldEdit::SetText { id, text }));
         let edits: Vec<_> = edits.collect();
         if added_bytes(&edits) > MAX_ADDED_BYTES {
-            return Err(TOO_MUCH.to_owned());
+            return Err(texts::too_much_to_add());
         }
         Ok(edits)
     }
@@ -326,7 +322,7 @@ impl Session {
     ) -> Reported<RowId> {
         let count = texts.len() as u64;
         if count == 0 {
-            return Err("nothing to insert".to_owned());
+            return Err(texts::nothing_to_insert());
         }
         let insertion = self.insertion(after, kind, texts, like, namespaces)?;
         // An insertion never conflicts, so what the author has seen does not matter.
@@ -420,7 +416,7 @@ impl Session {
             _ => Vec::new(),
         };
         if bytes_of(&ext).saturating_mul(texts.len()) > MAX_ADDED_BYTES {
-            return Err(TOO_MUCH.to_owned());
+            return Err(texts::too_much_to_add());
         }
         let rows = texts.into_iter().map(|text| NewRow {
             kind,
@@ -436,8 +432,7 @@ impl Session {
     pub fn duplication(&self, ids: &[RowId]) -> Reported<Vec<Edit>> {
         let found = self.in_order(ids);
         if found.len() > MAX_COPIED_ROWS {
-            let reason = format!("no more than {MAX_COPIED_ROWS} rows can be duplicated at once");
-            return Err(reason);
+            return Err(texts::too_many_to_duplicate(MAX_COPIED_ROWS));
         }
         let mut bytes = 0;
         let mut rows = Vec::with_capacity(found.len());
@@ -445,7 +440,7 @@ impl Session {
             let ext = self.ext_of(row.id, self.script.namespaces())?;
             bytes += row.text.len() + bytes_of(&ext);
             if bytes > MAX_ADDED_BYTES {
-                return Err(TOO_MUCH.to_owned());
+                return Err(texts::too_much_to_add());
             }
             rows.push(NewRow {
                 kind: row.kind,
@@ -462,8 +457,7 @@ impl Session {
     pub fn moving(&self, ids: &[RowId], after: Option<RowId>) -> Reported<Vec<Edit>> {
         let ids: Vec<_> = self.in_order(ids).iter().map(|row| row.id).collect();
         if ids.len() > MAX_MOVED_ROWS {
-            let reason = format!("no more than {MAX_MOVED_ROWS} rows can be moved at once");
-            return Err(reason);
+            return Err(texts::too_many_to_move(MAX_MOVED_ROWS));
         }
         let moved: HashSet<_> = ids.iter().copied().collect();
         let mut after = after.or(self.order.last().copied());
@@ -476,7 +470,7 @@ impl Session {
             self.script.rows().previous(*id) == expected
         });
         if is_in_place {
-            return Err("these rows are there already".to_owned());
+            return Err(texts::already_there());
         }
         let after = Some(after.unwrap_or(RowId::SCRIPT));
         Ok(vec![Edit::Move { ids, after }])
@@ -486,10 +480,10 @@ impl Session {
     pub fn merging(&self, ids: &[RowId]) -> Reported<Vec<Edit>> {
         let found = self.in_order(ids);
         let [first, others @ ..] = found.as_slice() else {
-            return Err("nothing to merge".to_owned());
+            return Err(texts::nothing_to_merge());
         };
         if others.is_empty() || found.iter().any(|row| row.kind != Kind::Line) {
-            return Err("only two or more lines can be merged".to_owned());
+            return Err(texts::not_mergeable());
         }
         let mut text = String::new();
         for row in &found {
@@ -545,7 +539,7 @@ impl Session {
         self.place(&mut edits);
         let commit = self.script.edit_since(author, edits, base);
         let commit = commit.map_err(|error| describe(&error))?;
-        let commit = commit.ok_or(CONFLICT)?;
+        let commit = commit.ok_or_else(texts::conflict)?;
         self.reindex(&commit);
         Ok(commit)
     }

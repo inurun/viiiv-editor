@@ -9,6 +9,8 @@ use viiiv_core::ExtValue;
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
 use crate::folder::{Place, is_inner_path, is_made, replace, resolve};
+use crate::text::Text;
+use crate::texts;
 
 const MAX_PATH_BYTES: usize = 256;
 const MAX_BODY_BYTES: u64 = 4 << 20;
@@ -158,30 +160,26 @@ impl HttpCall {
         })
     }
 
-    pub(crate) fn run(&self, limit: Duration) -> std::result::Result<String, String> {
+    pub(crate) fn run(&self, limit: Duration) -> std::result::Result<String, Text> {
         let Some((place, path)) = &self.save_as else {
             let bytes = self.send(limit, MAX_BODY_BYTES)?;
-            return String::from_utf8(bytes).map_err(|error| error.to_string());
+            return String::from_utf8(bytes).map_err(|error| texts::not_utf8(&error.to_string()));
         };
-        let file = place
-            .create()
-            .and_then(|folder| resolve(&folder, path))
-            .map_err(|error| error.to_string())?;
+        let file = place.create().and_then(|folder| resolve(&folder, path))?;
         if !is_made(&file) {
             let bytes = self.send(limit, MAX_SAVED_BYTES)?;
             if bytes.is_empty() {
-                return Err("the response is empty".to_owned());
+                return Err(texts::empty_response());
             }
             file.parent()
                 .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| replace(&file, &[&bytes]))
-                .map_err(|error| error.to_string())?;
+                .and_then(|()| replace(&file, &[&bytes]))?;
         }
         Ok(String::new())
     }
 
     /// Neither a redirect nor a proxy may lead to a server that nobody approved.
-    fn send(&self, limit: Duration, max_bytes: u64) -> std::result::Result<Vec<u8>, String> {
+    fn send(&self, limit: Duration, max_bytes: u64) -> std::result::Result<Vec<u8>, Text> {
         let config = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -200,18 +198,17 @@ impl HttpCall {
                 .content_type("application/json")
                 .send(body.as_json()),
         };
-        let mut response = response.map_err(|error| error.to_string())?;
+        let mut response = response?;
         let body = response.body_mut().with_config().limit(max_bytes);
         let bytes = body.read_to_vec();
         if response.status().is_success() {
-            return bytes.map_err(|error| error.to_string());
+            return Ok(bytes?);
         }
         let bytes = bytes.unwrap_or_default();
         let reason = String::from_utf8_lossy(&bytes);
         let reason: String = reason.chars().take(MAX_REASON_CHARS).collect();
-        Err(format!("{} {reason}", response.status())
-            .trim_end()
-            .to_owned())
+        let reason = format!("{} {reason}", response.status());
+        Err(Text::Plain(reason.trim_end().to_owned()))
     }
 }
 
@@ -333,7 +330,7 @@ mod tests {
             let (origin, server) = serve(response);
             let call = call(&origin, "/a", Some("v/1.wav"), root).unwrap();
             let error = call.run(Duration::from_secs(5)).unwrap_err();
-            assert!(error.contains(reason), "{error}");
+            assert!(error.get("en").contains(reason), "{error}");
             server.join().unwrap();
             assert!(!dir.path().join("v/1.wav").exists());
         }

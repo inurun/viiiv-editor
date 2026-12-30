@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 import type { Role, ScriptKey } from "@viiiv/client";
+import type { Text } from "@viiiv/i18n";
 
 const ROOT = join(import.meta.dirname, "../../..");
 const EXE = process.platform === "win32" ? ".exe" : "";
@@ -16,7 +17,7 @@ const CLI = join(ROOT, `target/debug/viiiv${EXE}`);
 const PLUGIN = join(ROOT, "target/wasm32-unknown-unknown/plugin/hostile_plugin.wasm");
 
 type View = {
-  link: { state: string; reason?: string };
+  link: { state: string; reason?: Text };
   devices: { id: string; name: string; isConnected: boolean; role: string }[];
   offer: { code: string; seconds: number } | null;
 };

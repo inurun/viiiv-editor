@@ -5,6 +5,8 @@ use ureq::tls::TlsConfig;
 use url::{Host, Url};
 
 use crate::error::{Error, Result};
+use crate::text::Text;
+use crate::texts;
 
 const MAX_REDIRECTS: usize = 5;
 
@@ -29,7 +31,10 @@ impl Address {
 
     /// Where `reference` leads from here. No server elsewhere can point the Host at this PC.
     pub(crate) fn follow(&self, reference: &str) -> Result<Self> {
-        let url = self.0.join(reference).map_err(|_| refused("not a URL"))?;
+        let url = self
+            .0
+            .join(reference)
+            .map_err(|_| Error::Download(texts::not_a_url()))?;
         Self::check(url, self.is_for_development())
     }
 
@@ -49,11 +54,11 @@ impl Address {
         match url.scheme() {
             "http" if is_for_development && is_here => {}
             "https" if !is_here => {}
-            "https" => return Err(refused("on this PC")),
-            _ => return Err(refused("not https")),
+            "https" => return Err(Error::Download(texts::on_this_pc())),
+            _ => return Err(Error::Download(texts::not_https())),
         }
         if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
-            return Err(refused("contains a user name, a password or a fragment"));
+            return Err(Error::Download(texts::unsafe_address()));
         }
         Ok(Self(url))
     }
@@ -69,8 +74,8 @@ impl Address {
     /// Checks every redirect like the address itself.
     pub(crate) fn fetch(&self, max_bytes: u64, limit: Duration) -> Result<Vec<u8>> {
         let failed = |error: ureq::Error| match error {
-            ureq::Error::BodyExceedsLimit(_) => refused("too large"),
-            error => Error::Download(error.to_string()),
+            ureq::Error::BodyExceedsLimit(_) => Error::Download(texts::download_too_large()),
+            error => Error::Download(error.into()),
         };
         let agent = agent(limit);
         let mut address = self.clone();
@@ -80,19 +85,20 @@ impl Address {
             if status.is_redirection() {
                 let location = response.headers().get("location");
                 let location = location.and_then(|location| location.to_str().ok());
-                address = address.follow(location.ok_or_else(|| refused("no location"))?)?;
+                address = address
+                    .follow(location.ok_or_else(|| Error::Download(texts::no_location()))?)?;
                 continue;
             }
             if status.as_u16() == 404 {
-                return Err(Error::Download("not published".to_owned()));
+                return Err(Error::Download(texts::not_published()));
             }
             if !status.is_success() {
-                return Err(Error::Download(status.to_string()));
+                return Err(Error::Download(Text::Plain(status.to_string())));
             }
             let body = response.body_mut().with_config().limit(max_bytes);
             return body.read_to_vec().map_err(failed);
         }
-        Err(refused("too many redirects"))
+        Err(Error::Download(texts::too_many_redirects()))
     }
 }
 
@@ -116,11 +122,7 @@ pub fn agent(limit: Duration) -> ureq::Agent {
 }
 
 fn url_of(text: &str) -> Result<Url> {
-    Url::parse(text.trim()).map_err(|_| refused("not a URL"))
-}
-
-fn refused(reason: &str) -> Error {
-    Error::Download(format!("refused: {reason}"))
+    Url::parse(text.trim()).map_err(|_| Error::Download(texts::not_a_url()))
 }
 
 #[cfg(test)]

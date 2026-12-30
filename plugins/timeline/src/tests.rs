@@ -34,7 +34,7 @@ fn context(data: Option<&str>) -> Context {
     }
 }
 
-fn change(slot: &str, value: SlotValue) -> Result<Vec<Request>, String> {
+fn change(slot: &str, value: SlotValue) -> Result<Vec<Request>, Text> {
     let slot = slot.into();
     let event = Event::SlotChanged(SlotChange {
         view: view(),
@@ -44,11 +44,11 @@ fn change(slot: &str, value: SlotValue) -> Result<Vec<Request>, String> {
     Timeline::update(event, context(None))
 }
 
-fn text(slot: &str, value: &str) -> Result<Vec<Request>, String> {
+fn text(slot: &str, value: &str) -> Result<Vec<Request>, Text> {
     change(slot, SlotValue::Text(value.into()))
 }
 
-fn press(action: &str, data: Option<&str>) -> Result<Vec<Request>, String> {
+fn press(action: &str, data: Option<&str>) -> Result<Vec<Request>, Text> {
     let action = action.into();
     let event = Event::Action(Action {
         view: view(),
@@ -57,7 +57,7 @@ fn press(action: &str, data: Option<&str>) -> Result<Vec<Request>, String> {
     Timeline::update(event, context(data))
 }
 
-fn time(requests: Result<Vec<Request>, String>) -> (u64, Option<u32>, Option<u32>) {
+fn time(requests: Result<Vec<Request>, Text>) -> (u64, Option<u32>, Option<u32>) {
     match &requests.unwrap()[..] {
         [Request::WriteTime(TimeWrite { row, time })] => (*row, time.start_ms, time.end_ms),
         other => panic!("{other:?}"),
@@ -68,13 +68,15 @@ fn time(requests: Result<Vec<Request>, String>) -> (u64, Option<u32>, Option<u32
 fn lines_show_their_time_and_the_position() {
     let nodes = Timeline::render(view(), context(Some(r#"{"positions":{"script-1":1500}}"#)));
     let find = |id: &str| nodes.iter().find(|node| node.id == id).map(|n| &n.kind);
-    assert!(matches!(find("start:2"), Some(UiKind::TextField(f)) if f.value == "0:01.000"));
-    assert!(matches!(find("end:3"), Some(UiKind::TextField(f)) if f.value.is_empty()));
+    assert!(
+        matches!(find("start:2"), Some(UiKind::TextField(f)) if f.value.get("en") == "0:01.000")
+    );
+    assert!(matches!(find("end:3"), Some(UiKind::TextField(f)) if f.value.get("en").is_empty()));
     assert!(find("start:1").is_none(), "a section has no time");
     assert!(
-        matches!(find("text:2"), Some(UiKind::Text(t)) if t.starts_with('▶') && t.ends_with('…'))
+        matches!(find("text:2"), Some(UiKind::Text(t)) if t.get("en").starts_with('▶') && t.get("en").ends_with('…'))
     );
-    assert!(matches!(find("text:3"), Some(UiKind::Text(t)) if !t.starts_with('▶')));
+    assert!(matches!(find("text:3"), Some(UiKind::Text(t)) if !t.get("en").starts_with('▶')));
     assert!(matches!(find("position"), Some(UiKind::Slider(s)) if s.value == 1_500.0));
     assert!(find("rest").is_some());
 }

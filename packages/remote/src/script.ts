@@ -26,12 +26,13 @@ import {
   type Time,
   type Workspace,
 } from "@viiiv/client";
+import { everywhere, textOf, type Text } from "@viiiv/i18n";
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import { encode, MAX_REQUEST_BYTES } from "./channel.ts";
 
-const TOO_LARGE = "This is more than can be sent at once (about 1 MB). Add it in smaller parts";
-const NOT_LOADED = "Some of these lines are not loaded here. Choose fewer of them";
+const TOO_LARGE = everywhere((t) => t.remote.tooLarge);
+const NOT_LOADED = everywhere((t) => t.remote.notLoaded);
 const FIRST_RANGE = { start: 0, count: 100 };
 
 // Shows of one connection. The Host tells how many it has answered.
@@ -81,7 +82,7 @@ export type PanelMessage = {
   type: "panel";
   at: ScriptKey;
   view: SurfaceView;
-  panel: Panel | null;
+  panel: Panel<Text> | null;
 };
 // Every panel that was asked for and did not come again is the same at `ver`.
 export type CurrentMessage = { type: "current"; at: ScriptKey; ver: number };
@@ -90,7 +91,7 @@ export type ReplyMessage = {
   type: "reply";
   client: string;
   seq: number;
-  error: string | null;
+  error: Text | null;
   // The last row of an insertion.
   inserted?: number;
 };
@@ -122,7 +123,7 @@ type Request = {
   base: number;
   action: Action;
   resolve: (inserted: number | null) => void;
-  reject: (reason: string) => void;
+  reject: (reason: Text) => void;
 };
 
 export type Script = ReturnType<typeof createScript>;
@@ -156,7 +157,7 @@ export function createScript({
   });
   const people = createPeople();
   const waiting = createValue(0);
-  const error = createValue("");
+  const error = createValue<Text>("");
   const history = createValue(NO_HISTORY);
   const review = createValue(NO_REVIEW);
   const notes = createValue<NotesList | null>(null);
@@ -220,7 +221,7 @@ export function createScript({
     try {
       return { inserted: await request(action, base) };
     } catch (reason) {
-      error.set(String(reason));
+      error.set(textOf(reason));
       return null;
     }
   }
@@ -377,7 +378,7 @@ export function createScript({
       if (message.error === null) answered?.resolve(message.inserted ?? null);
       else answered?.reject(message.error);
     },
-    close(reason: string) {
+    close(reason: Text) {
       for (const made of pending.splice(0)) made.reject(reason);
       waiting.set(0);
     },

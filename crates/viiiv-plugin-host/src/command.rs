@@ -10,6 +10,8 @@ use tempfile::TempDir;
 use crate::error::{Error, Result};
 use crate::folder::{Place, is_inner_path, resolve};
 use crate::manifest::{Argument, Command};
+use crate::text::Text;
+use crate::texts;
 
 const MAX_OUTPUT_BYTES: u64 = 4 << 20;
 const EXIT_POLL: Duration = Duration::from_millis(10);
@@ -78,14 +80,14 @@ impl CommandCall {
     }
 
     /// Blocks until the program exits or `limit` passes. Returns its standard output.
-    pub(crate) fn run(&self, limit: Duration) -> std::result::Result<String, String> {
+    pub(crate) fn run(&self, limit: Duration) -> std::result::Result<String, Text> {
         let deadline = Instant::now() + limit;
         let start = || {
             let folder = self.start_folder()?;
             let child = self.spawn(&folder)?;
             Ok((folder, child))
         };
-        let (_folder, mut child) = start().map_err(|error: io::Error| error.to_string())?;
+        let (_folder, mut child) = start().map_err(|error: io::Error| Text::from(error))?;
         let result = finish(&mut child, deadline);
         if result.is_err() {
             let _ = child.kill();
@@ -127,10 +129,9 @@ fn mismatch(command: &Command) -> Error {
     Error::InvalidRequest(format!("arguments of command {:?}", command.name))
 }
 
-fn finish(child: &mut Child, deadline: Instant) -> std::result::Result<String, String> {
-    let timeout = || "timed out".to_owned();
+fn finish(child: &mut Child, deadline: Instant) -> std::result::Result<String, Text> {
     let remaining = || deadline.saturating_duration_since(Instant::now());
-    let output = child.stdout.take().ok_or("no output")?;
+    let output = child.stdout.take().ok_or_else(texts::no_output)?;
     let (sender, receiver) = mpsc::channel();
     // A descendant can keep the pipe open after the program is killed, so the reader is not joined.
     std::thread::spawn(move || {
@@ -140,18 +141,18 @@ fn finish(child: &mut Child, deadline: Instant) -> std::result::Result<String, S
     });
     let bytes = receiver
         .recv_timeout(remaining())
-        .map_err(|_| timeout())?
-        .map_err(|error| error.to_string())?;
+        .map_err(|_| texts::timed_out())??;
     if bytes.len() as u64 > MAX_OUTPUT_BYTES {
-        return Err("returned too much output".to_owned());
+        return Err(texts::too_much_output());
     }
     loop {
-        match child.try_wait().map_err(|error| error.to_string())? {
+        match child.try_wait()? {
             Some(status) if status.success() => {
-                return String::from_utf8(bytes).map_err(|error| error.to_string());
+                return String::from_utf8(bytes)
+                    .map_err(|error| texts::not_utf8(&error.to_string()));
             }
-            Some(status) => return Err(status.to_string()),
-            None if remaining().is_zero() => return Err(timeout()),
+            Some(status) => return Err(texts::command_failed(&status.to_string())),
+            None if remaining().is_zero() => return Err(texts::timed_out()),
             None => std::thread::sleep(EXIT_POLL.min(remaining())),
         }
     }
@@ -195,11 +196,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn run(
-        program: &str,
-        args: Vec<Value>,
-        folder: PathBuf,
-    ) -> std::result::Result<String, String> {
+    fn run(program: &str, args: Vec<Value>, folder: PathBuf) -> std::result::Result<String, Text> {
         let work = tempfile::tempdir().unwrap();
         let call = CommandCall {
             program: program.into(),

@@ -156,7 +156,9 @@ fn a_check_changes_nothing_until_a_person_accepts_and_one_undo_takes_it_back() {
     let page = client.list(NoteKind::Suggestion, 0, 10);
     let places: Vec<_> = page.notes.iter().map(|listed| listed.index).collect();
     assert_eq!((places, page.total), (vec![3, 240], 2));
-    assert_eq!(page.categories, ["Typos"]);
+    assert_eq!(page.categories.len(), 1);
+    assert_eq!(page.categories[0].get("en"), "Typos");
+    assert_eq!(page.categories[0].get("ja"), "誤字");
     assert_eq!(client.list(NoteKind::Suggestion, 1, 10).notes[0].index, 240);
     let window = client.seat.with(|session| session.window(3, 1)).unwrap();
     assert_eq!(
@@ -275,14 +277,14 @@ fn the_reading_of_voicevox_is_checked_for_one_line_or_all() {
         ..REVIEW
     };
     let refused = client.press(at(rows[1]), "check-readings-line");
-    assert!(refused.unwrap_err().contains("no reading"));
+    assert!(refused.unwrap_err().get("en").contains("no reading"));
     client.press(at(rows[0]), "check-readings-line").unwrap();
     assert_eq!(client.wait_for_check().total, 1);
     assert_eq!(client.counts(), (0, 1));
     let check = client.check("check-readings");
     assert_eq!((check.skipped.len(), check.skipped[0].count), (1, 1));
     let page = client.list(NoteKind::Suggestion, 0, 1);
-    assert_eq!(page.notes[0].note.category, "Readings");
+    assert_eq!(page.notes[0].note.category.get("en"), "Readings");
     client.accept(&one(&page, 0)).unwrap();
     assert_eq!(client.text(rows[0]), "ヒトケのない道");
 }
@@ -303,14 +305,14 @@ fn a_check_that_fails_says_why_and_the_script_can_still_be_edited() {
         let check = client.check("check-typos");
         assert_eq!(check.state, CheckState::Failed);
         let error = check.error.unwrap();
-        assert!(error.contains(expected), "{error}");
-        assert!(!error.contains("secret"), "{error}");
-        words.insert(error);
+        assert!(error.get("en").contains(expected), "{error}");
+        assert!(!error.get("en").contains("secret"), "{error}");
+        words.insert(error.to_string());
         client.set_text(rows[0], &format!("teh {status}"));
     }
     assert_eq!(words.len(), 4);
     cloud.account.sign_out().unwrap();
     let error = client.check("check-typos").error.unwrap();
-    assert!(error.contains("Sign in"), "{error}");
+    assert!(error.get("en").contains("Sign in"), "{error}");
     assert_eq!(client.counts(), (0, 0));
 }

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
 use crate::folder::is_inner_path;
+use crate::text::Text;
 
 const MAX_NODES: usize = 1_000;
 const MAX_DEPTH: usize = 16;
@@ -46,13 +47,13 @@ pub struct Select {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
     pub value: String,
-    pub label: String,
+    pub label: Text,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Switch {
     pub slot: String,
-    pub label: String,
+    pub label: Text,
     pub value: bool,
 }
 
@@ -60,7 +61,7 @@ pub struct Switch {
 #[serde(rename_all = "camelCase")]
 pub struct ToggleGroup {
     pub slot: String,
-    pub label: String,
+    pub label: Text,
     pub values: Vec<String>,
     pub options: Vec<Choice>,
     pub is_multiple: bool,
@@ -70,16 +71,16 @@ pub struct ToggleGroup {
 #[serde(rename_all = "camelCase")]
 pub struct TextField {
     pub slot: String,
-    pub label: String,
-    pub value: String,
-    pub placeholder: String,
+    pub label: Text,
+    pub value: Text,
+    pub placeholder: Text,
     pub is_multiline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Audio {
-    pub label: String,
+    pub label: Text,
     pub artifact: String,
     pub action: String,
     /// Whether the Host has the artifact.
@@ -90,8 +91,8 @@ pub struct Audio {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum UiKind {
     Stack { direction: Direction },
-    Text { text: String },
-    Button { label: String, action: String },
+    Text { text: Text },
+    Button { label: Text, action: String },
     Slider(Slider),
     Select(Select),
     Canvas(Canvas),
@@ -126,6 +127,7 @@ pub enum Flaw {
     Choice,
     Items,
     Artifact,
+    Text,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -295,24 +297,48 @@ fn are_valid_choices<'a>(options: &[Choice], chosen: impl Iterator<Item = &'a St
         .all(|value| left.remove(value.as_str()))
 }
 
-fn choices(options: Vec<api::Choice>) -> Vec<Choice> {
+fn choices(options: Vec<api::Choice>) -> Result<Vec<Choice>> {
     let options = options.into_iter();
     options
-        .map(|api::Choice { value, label }| Choice { value, label })
+        .map(|api::Choice { value, label }| {
+            let label = label.try_into()?;
+            Ok(Choice { value, label })
+        })
         .collect()
 }
 
-impl From<api::UiNode> for UiNode {
-    fn from(node: api::UiNode) -> Self {
-        let kind = match node.kind {
+impl TryFrom<api::UiNode> for UiNode {
+    type Error = Error;
+
+    fn try_from(api::UiNode { id, parent, kind }: api::UiNode) -> Result<Self> {
+        match UiKind::try_from(kind) {
+            Ok(kind) => Ok(Self { id, parent, kind }),
+            Err(_) => Err(Error::InvalidUi {
+                flaw: Flaw::Text,
+                node: id,
+            }),
+        }
+    }
+}
+
+impl TryFrom<api::UiKind> for UiKind {
+    type Error = Error;
+
+    fn try_from(kind: api::UiKind) -> Result<Self> {
+        Ok(match kind {
             api::UiKind::Stack(direction) => UiKind::Stack {
                 direction: match direction {
                     api::Direction::Row => Direction::Row,
                     api::Direction::Column => Direction::Column,
                 },
             },
-            api::UiKind::Text(text) => UiKind::Text { text },
-            api::UiKind::Button(api::Button { label, action }) => UiKind::Button { label, action },
+            api::UiKind::Text(text) => UiKind::Text {
+                text: text.try_into()?,
+            },
+            api::UiKind::Button(api::Button { label, action }) => UiKind::Button {
+                label: label.try_into()?,
+                action,
+            },
             api::UiKind::Slider(slider) => UiKind::Slider(Slider {
                 slot: slider.slot,
                 value: slider.value,
@@ -323,29 +349,29 @@ impl From<api::UiNode> for UiNode {
             api::UiKind::Select(select) => UiKind::Select(Select {
                 slot: select.slot,
                 value: select.value,
-                options: choices(select.options),
+                options: choices(select.options)?,
             }),
             api::UiKind::Switch(switch) => UiKind::Switch(Switch {
                 slot: switch.slot,
-                label: switch.label,
+                label: switch.label.try_into()?,
                 value: switch.value,
             }),
             api::UiKind::ToggleGroup(group) => UiKind::ToggleGroup(ToggleGroup {
                 slot: group.slot,
-                label: group.label,
+                label: group.label.try_into()?,
                 values: group.values,
-                options: choices(group.options),
+                options: choices(group.options)?,
                 is_multiple: group.is_multiple,
             }),
             api::UiKind::TextField(field) => UiKind::TextField(TextField {
                 slot: field.slot,
-                label: field.label,
-                value: field.value,
-                placeholder: field.placeholder,
+                label: field.label.try_into()?,
+                value: field.value.try_into()?,
+                placeholder: field.placeholder.try_into()?,
                 is_multiline: field.is_multiline,
             }),
             api::UiKind::Audio(audio) => UiKind::Audio(Audio {
-                label: audio.label,
+                label: audio.label.try_into()?,
                 artifact: audio.artifact,
                 action: audio.action,
                 is_ready: false,
@@ -358,12 +384,7 @@ impl From<api::UiNode> for UiNode {
                 min: canvas.min,
                 max: canvas.max,
             }),
-        };
-        Self {
-            id: node.id,
-            parent: node.parent,
-            kind,
-        }
+        })
     }
 }
 

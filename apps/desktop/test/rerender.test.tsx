@@ -222,7 +222,9 @@ beforeEach(() => {
 });
 
 test("only the window is rendered out of 50,000 rows", () => {
-  expect(container.querySelector(`[aria-label="Script (${TOTAL} rows)"]`)).not.toBeNull();
+  expect(
+    container.querySelector(`[aria-label="Script (${TOTAL.toLocaleString("en")} rows)"]`),
+  ).not.toBeNull();
   expect(container.querySelectorAll("[data-row]")).toHaveLength(WINDOW);
 });
 

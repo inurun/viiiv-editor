@@ -1,0 +1,262 @@
+viiiv_plugin_host::texts! {
+    ["en", "ja"];
+
+    pub(crate) fn too_many_scripts() = [
+        "too many Scripts are in use. Close one on some device first",
+        "開いている台本が多すぎます。先にどれかの端末で台本を 1 つ閉じてください",
+    ];
+    pub(crate) fn not_allowed() = [
+        "this is not allowed anymore",
+        "この操作はもう許可されていません",
+    ];
+
+    pub(crate) fn signed_in_page() = [
+        "Go back to viiiv. You can close this tab.",
+        "viiiv に戻ってください。このタブは閉じてかまいません。",
+    ];
+    pub(crate) fn unusable_page() = [
+        "This page can’t be used. Sign in again from viiiv.",
+        "このページは使えません。viiiv からもう一度ログインしてください。",
+    ];
+
+    pub(crate) fn default_project() = ["Default Project", "最初のプロジェクト"];
+    pub(crate) fn not_a_project_id() = [
+        "not the ID of a Project",
+        "プロジェクトの ID ではありません",
+    ];
+    pub(crate) fn script_name(max: usize) = [
+        format!("a Script needs a name that can be a folder, of up to {max} characters"),
+        format!("台本の名前は、フォルダー名に使える {max} 文字以内にしてください"),
+    ];
+    pub(crate) fn project_name(max: usize) = [
+        format!("a Project needs a name of up to {max} characters"),
+        format!("プロジェクトの名前は 1〜{max} 文字にしてください"),
+    ];
+    pub(crate) fn name_taken() = [
+        "there is a Script of this name already",
+        "同じ名前の台本がすでにあります",
+    ];
+    /// The app knows it by the English text, and asks whether to make one there.
+    pub(crate) fn not_a_project() = [
+        "this folder is not a Project yet",
+        "このフォルダーはまだプロジェクトではありません",
+    ];
+    pub(crate) fn no_project() = [
+        "this Project does not exist",
+        "このプロジェクトはありません",
+    ];
+    /// Also the answer to a device that may not know that the script exists.
+    pub fn no_script() = ["this Script does not exist", "この台本はありません"];
+    pub(crate) fn another_project() = [
+        "this folder is another Project already",
+        "このフォルダーはすでに別のプロジェクトになっています",
+    ];
+    pub(crate) fn not_registered_to_move() = [
+        "only a registered folder can be somewhere else",
+        "場所を変えられるのは、追加したフォルダーだけです",
+    ];
+    pub(crate) fn not_registered_to_remove() = [
+        "only a registered folder can be taken off the list",
+        "一覧から外せるのは、追加したフォルダーだけです",
+    ];
+    pub(crate) fn not_a_full_path() = [
+        "a Project needs the full path of its folder",
+        "プロジェクトのフォルダーは絶対パスで指定してください",
+    ];
+    pub(crate) fn not_a_folder() = ["this is not a folder", "フォルダーではありません"];
+    pub(crate) fn a_script_folder() = [
+        "this is a Script. Choose the Project above `scripts`",
+        "これは台本のフォルダーです。`scripts` の上にあるプロジェクトのフォルダーを選んでください",
+    ];
+    pub(crate) fn own_folder() = [
+        "this folder belongs to viiiv itself",
+        "viiiv 自身が使っているフォルダーは選べません",
+    ];
+    pub(crate) fn too_many_projects() = [
+        "there are too many Projects",
+        "プロジェクトが多すぎます",
+    ];
+    pub(crate) fn too_many_scripts_in_project() = [
+        "there are too many Scripts in this Project",
+        "このプロジェクトには台本が多すぎます",
+    ];
+
+    pub(crate) fn no_asset() = ["this file does not exist", "このファイルはありません"];
+    pub(crate) fn asset_too_large() = [
+        "this file is too large to show here",
+        "ファイルが大きすぎるため、ここには表示できません",
+    ];
+
+    pub(crate) fn not_a_command(command: &str) = [
+        format!("not a command: {command:?}"),
+        format!("コマンドではありません：{command:?}"),
+    ];
+    pub(crate) fn too_many_keys() = [
+        "too many commands have keys of their own",
+        "キー割り当てを変えたコマンドが多すぎます",
+    ];
+
+    pub(crate) fn no_update() = [
+        "this update is not available",
+        "この更新はインストールできません",
+    ];
+    pub(crate) fn updates_not_configured() = [
+        "updates are not configured",
+        "このビルドでは更新を利用できません",
+    ];
+
+    pub(crate) fn not_offered() = [
+        "the store does not offer this anymore",
+        "このプラグインはもうストアにありません",
+    ];
+    pub(crate) fn no_catalog() = [
+        "no catalog",
+        "ストアのプラグイン一覧をまだ読み込んでいません",
+    ];
+    pub(crate) fn already_installed() = [
+        "this version or a newer one is installed",
+        "同じか、より新しいバージョンがすでに入っています",
+    ];
+    pub(crate) fn built_in() = [
+        "a built-in plugin can only be disabled",
+        "標準のプラグインは無効にできますが、削除はできません",
+    ];
+    pub(crate) fn not_enabled(id: &str) = [
+        format!("{id} is not enabled"),
+        format!("{id} は無効になっています"),
+    ];
+    pub(crate) fn not_installed(id: &str) = [
+        format!("{id} is not installed"),
+        format!("{id} はインストールされていません"),
+    ];
+    pub(crate) fn another_plugin() = ["another plugin", "別のプラグインです"];
+    pub(crate) fn not_a_plugin_file() = [
+        "not an https URL or the full path of a .wasm file",
+        "https の URL か、.wasm ファイルの絶対パスを指定してください",
+    ];
+    pub(crate) fn device_gone() = [
+        "the device that asked is gone",
+        "操作した端末との接続が切れました",
+    ];
+
+    pub(crate) fn plain_speaker() = ["Plain Speaker", "話者の割り当て"];
+    pub(crate) fn plain_speaker_does() = [
+        "Name who speaks each line",
+        "それぞれの行を誰が話すかを決めます",
+    ];
+    pub(crate) fn timeline() = ["Timeline", "タイムライン"];
+    pub(crate) fn timeline_does() = [
+        "Set when each line starts and ends",
+        "それぞれの行の開始と終了の時刻を決めます",
+    ];
+    pub(crate) fn templates() = ["Templates", "テンプレート"];
+    pub(crate) fn templates_does() = [
+        "Reuse script settings in other scripts",
+        "台本の設定をほかの台本でも使えるようにします",
+    ];
+    pub(crate) fn audio_export() = ["Audio Export", "音声の書き出し"];
+    pub(crate) fn audio_export_does() = [
+        "Join the audio of all lines into one WAV",
+        "すべての行の音声を 1 つの WAV にまとめます",
+    ];
+    pub(crate) fn subtitles() = ["Subtitles", "字幕"];
+    pub(crate) fn subtitles_does() = [
+        "Export and import SRT / VTT",
+        "SRT / VTT を書き出し、読み込みます",
+    ];
+    pub(crate) fn voicevox_does() = [
+        "Readings, intonation and voices from VOICEVOX Engine",
+        "VOICEVOX Engine で読みと抑揚を付け、音声を作ります",
+    ];
+    pub(crate) fn cloud_check() = ["Typo & Reading Check", "誤字と読みのチェック"];
+    pub(crate) fn cloud_check_does() = [
+        "Find typos and misreadings with the viiiv Cloud",
+        "viiiv Cloud で誤字と読み間違いを見つけます",
+    ];
+    pub(crate) fn cloud_prosody() = ["Cloud Prosody", "クラウド韻律"];
+    pub(crate) fn cloud_prosody_does() = [
+        "Expressive intonation and timing from the viiiv Cloud, for voices from VOICEVOX",
+        "viiiv Cloud で VOICEVOX の声に表情豊かな抑揚と間を付けます",
+    ];
+
+    pub(crate) fn too_many_notes() = [
+        "there are too many issues and suggestions. Accept or dismiss some of them first",
+        "指摘と提案が多すぎます。先にいくつか採用するか却下してください",
+    ];
+    /// Shown to the person whose edit is refused. The app knows it by the English text.
+    pub fn conflict() = [
+        "another device changed this first",
+        "先に別の端末で変更されました",
+    ];
+    pub(crate) fn corrupt(file: &str, reason: &str) = [
+        format!("{file}: {reason}"),
+        format!("ファイルが壊れています：{file}（{reason}）"),
+    ];
+    pub(crate) fn script_in_use() = [
+        "this Script is in use by another process",
+        "この台本はほかのプロセスが使っています",
+    ];
+    pub(crate) fn too_much_to_add() = [
+        "this is too much to add at once",
+        "一度に追加できる量を超えています",
+    ];
+    pub(crate) fn nothing_to_search() = [
+        "nothing to search for",
+        "検索する文字を入力してください",
+    ];
+    pub(crate) fn nothing_to_insert() = ["nothing to insert", "追加する内容がありません"];
+    pub(crate) fn too_many_to_duplicate(max: usize) = [
+        format!("no more than {max} rows can be duplicated at once"),
+        format!("一度に複製できるのは {max} 行までです"),
+    ];
+    pub(crate) fn too_many_to_move(max: usize) = [
+        format!("no more than {max} rows can be moved at once"),
+        format!("一度に移動できるのは {max} 行までです"),
+    ];
+    pub(crate) fn already_there() = [
+        "these rows are there already",
+        "選んだ行はすでにその位置にあります",
+    ];
+    pub(crate) fn nothing_to_merge() = ["nothing to merge", "結合する行がありません"];
+    pub(crate) fn not_mergeable() = [
+        "only two or more lines can be merged",
+        "結合できるのは 2 行以上の台詞だけです",
+    ];
+
+    pub(crate) fn script_closed() = ["the script was closed", "台本が閉じられました"];
+    pub(crate) fn no_open_script() = ["no script is open", "開いている台本がありません"];
+    pub(crate) fn too_many_to_change(max: usize) = [
+        format!("no more than {max} rows can change at once"),
+        format!("一度に変更できるのは {max} 行までです"),
+    ];
+    pub(crate) fn row_twice() = ["a row is there twice", "同じ行が重複しています"];
+    pub(crate) fn too_much_to_set() = [
+        "this is too much to set for so many rows at once",
+        "一度に多くの行へ設定するには大きすぎます",
+    ];
+    pub(crate) fn too_much_to_change() = [
+        "this changes too much at once",
+        "一度に変更できる量を超えています",
+    ];
+    pub(crate) fn row_kept_changing() = [
+        "the row kept changing",
+        "処理中に行が変更され続けたため、中止しました",
+    ];
+    pub(crate) fn script_kept_changing() = [
+        "the script kept changing",
+        "処理中に台本が変更され続けたため、中止しました",
+    ];
+    pub(crate) fn too_many_jobs() = [
+        "too many jobs in a row",
+        "プラグインの処理が続きすぎたため、止めました",
+    ];
+    pub(crate) fn plugin_reloaded() = [
+        "the plugin was loaded again",
+        "プラグインが読み込み直されました。もう一度お試しください",
+    ];
+    pub fn no_artifact(path: &str) = [
+        format!("{path} does not exist"),
+        format!("{path} がありません"),
+    ];
+    pub(crate) fn no_line() = ["the line is gone", "この行はもうありません"];
+}

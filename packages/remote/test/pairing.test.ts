@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { toBase64Url } from "../src/bytes.ts";
-import { PairingCodeError, readPairingCode } from "../src/pairing.ts";
+import { readPairingCode } from "../src/pairing.ts";
 
 const RELAY = "wss://relay.example.com";
 const random = (length: number) => new Uint8Array(length).fill(9);
@@ -26,6 +26,6 @@ test("a pairing code gives the Relay, the keys and a new key of the device", () 
 test("anything else is refused", () => {
   const others = ["", "viiiv1:", "viiiv1:abc", "https://example.com", code(""), code("https://a")];
   for (const text of [...others, code("wss://a/b"), code("wss://a@b"), code(RELAY).slice(0, 80)]) {
-    assert.throws(() => readPairingCode(text, random), PairingCodeError, text);
+    assert.throws(() => readPairingCode(text, random), { en: /code/, ja: /コード/ }, text);
   }
 });

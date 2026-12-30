@@ -1,11 +1,5 @@
-import {
-  COMMAND_WARNING,
-  partsOf,
-  runsCommand,
-  THIRD_PARTY_WARNING,
-  tierOf,
-  type Plugin,
-} from "@viiiv/client";
+import { partsOf, runsCommand, tierOf, type Plugin } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import type { ComponentProps } from "react";
 
 import { useAction } from "../action";
@@ -14,22 +8,31 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { ErrorText } from "../ui/Notice";
 
-export const capabilitiesOf = (capabilities: Plugin["pending"], endpoints: Plugin["endpoints"]) => (
-  <ul className="box parts">
-    {capabilities.map((capability) => {
-      const { verb, target, detail } = partsOf(capability, endpoints);
-      return (
-        <li className="part" key={JSON.stringify(capability)}>
-          <span className="note">{verb}</span>
-          <span className="grow">
-            {target}
-            {detail && <span className="note">{detail}</span>}
-          </span>
-        </li>
-      );
-    })}
-  </ul>
-);
+export const Capabilities = ({
+  capabilities,
+  endpoints,
+}: {
+  capabilities: Plugin["pending"];
+  endpoints: Plugin["endpoints"];
+}) => {
+  const t = useWords();
+  return (
+    <ul className="box parts">
+      {capabilities.map((capability) => {
+        const { verb, target, detail } = partsOf(t, capability, endpoints);
+        return (
+          <li className="part" key={JSON.stringify(capability)}>
+            <span className="note">{verb}</span>
+            <span className="grow">
+              {target}
+              {detail && <span className="note">{detail}</span>}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+};
 
 export function AccessDialog({
   plugin,
@@ -38,19 +41,20 @@ export function AccessDialog({
   ComponentProps<typeof Dialog>,
   "trigger" | "isOpen" | "onOpenChange"
 >) {
+  const t = useWords();
   const { id, name, version, tier, approved, pending, endpoints } = plugin;
   const { manager } = useHost();
   const approve = useAction();
   return (
-    <Dialog title={name} {...dialog}>
+    <Dialog title={t.say(name)} {...dialog}>
       <p className="note">
-        {tierOf(plugin)} · {version}
+        {tierOf(t, plugin)} · {version}
       </p>
-      {tier === "third-party" && <p className="warning">{THIRD_PARTY_WARNING}</p>}
-      <h3>{approved.length > 0 ? "New access" : "Access"}</h3>
-      {capabilitiesOf(pending, endpoints)}
-      {runsCommand(pending) && <p role="alert">{COMMAND_WARNING}</p>}
-      <p className="note">Saved on the PC. You can revoke it later.</p>
+      {tier === "third-party" && <p className="warning">{t.shop.thirdPartyWarning}</p>}
+      <h3>{approved.length > 0 ? t.access.titleNew : t.access.title}</h3>
+      <Capabilities capabilities={pending} endpoints={endpoints} />
+      {runsCommand(pending) && <p role="alert">{t.access.commandWarning}</p>}
+      <p className="note">{t.access.savedNote}</p>
       <ErrorText error={approve.error} />
       <div className="actions">
         <Button
@@ -58,7 +62,7 @@ export function AccessDialog({
           look="strong"
           onClick={() => approve.mutate(() => manager.approve(id, pending))}
         >
-          Allow
+          {t.access.allow}
         </Button>
       </div>
     </Dialog>
@@ -67,11 +71,12 @@ export function AccessDialog({
 
 // Goes away as soon as nothing is asked for anymore.
 export function AccessReview({ plugin }: { plugin: Plugin }) {
+  const t = useWords();
   if (!plugin.isEnabled || plugin.pending.length === 0) return null;
   return (
     <div className="access">
-      <span className="note">Needs access</span>
-      <AccessDialog plugin={plugin} trigger={<Button>Review access</Button>} />
+      <span className="note">{t.access.needed}</span>
+      <AccessDialog plugin={plugin} trigger={<Button>{t.access.review}</Button>} />
     </div>
   );
 }

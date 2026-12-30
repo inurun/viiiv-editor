@@ -1,10 +1,10 @@
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useValue } from "@viiiv/client";
+import { englishOf, textOf, useWords, type Words } from "@viiiv/i18n";
 import { use, useState } from "react";
 
 import { useAction } from "../action";
-import { formatDay } from "../day";
 import { projects as source } from "../host";
 import { ipc, type Project } from "../ipc";
 import { StayContext } from "../shell/model";
@@ -16,9 +16,9 @@ import { ErrorText } from "../ui/Notice";
 import { JoinedHosts, JoinForm } from "./JoinSettings";
 
 const DIALOGS = {
-  create: "New Project",
-  register: "Open folder",
-  join: "Join another PC",
+  create: (t: Words) => t.projectList.create,
+  register: (t: Words) => t.projectList.openFolder,
+  join: (t: Words) => t.join.another,
 };
 type DialogName = keyof typeof DIALOGS;
 
@@ -29,6 +29,7 @@ const register = async (path: string, canMake: boolean) =>
   ipc.openProject(await ipc.registerProject(path, canMake));
 
 export function ProjectsScreen({ shown }: { shown: string }) {
+  const t = useWords();
   const projects = useValue(source) ?? [];
   const stay = use(StayContext);
   const change = useAction();
@@ -42,23 +43,24 @@ export function ProjectsScreen({ shown }: { shown: string }) {
   return (
     <>
       <div className="title">
-        <h1>Projects</h1>
+        <h1>{t.projects}</h1>
         <Menu
           items={Object.entries(DIALOGS).map(([name, label]) => ({
-            label,
+            label: label(t),
             run: () => setDialog(name as DialogName),
           }))}
           trigger={
-            <IconButton label="Add Project">
+            <IconButton label={t.projectList.add}>
               <PlusIcon />
             </IconButton>
           }
         />
       </div>
       <ErrorText error={change.error} />
-      <ul aria-label="Projects" className="box">
+      <ul aria-label={t.projects} className="box">
         {projects.map((project) => {
-          const { id, name, path, openedMs, isMissing } = project;
+          const { id, path, openedMs, isMissing } = project;
+          const name = t.say(project.name);
           return (
             <li key={id}>
               <Button
@@ -71,20 +73,24 @@ export function ProjectsScreen({ shown }: { shown: string }) {
                 <strong>{name}</strong>
                 <span className="note end">
                   {isMissing
-                    ? "Folder not found"
+                    ? t.projectList.notFound
                     : id === shown
-                      ? "This window"
-                      : openedMs !== null && formatDay(openedMs)}
+                      ? t.projectList.thisWindow
+                      : openedMs !== null && t.day(openedMs)}
                 </span>
               </Button>
-              {isMissing && <Button onClick={() => setLocating(project)}>Locate</Button>}
+              {isMissing && (
+                <Button onClick={() => setLocating(project)}>{t.projectList.locate}</Button>
+              )}
               <Menu
                 items={[
-                  { label: "Rename…", run: () => setRenaming(project) },
-                  ...(path === null ? [] : [{ label: "Remove…", run: () => setRemoving(project) }]),
+                  { label: t.projectList.renameMenu, run: () => setRenaming(project) },
+                  ...(path === null
+                    ? []
+                    : [{ label: t.projectList.removeMenu, run: () => setRemoving(project) }]),
                 ]}
                 trigger={
-                  <IconButton label={`More about ${name}`}>
+                  <IconButton label={t.projectList.moreAbout(name)}>
                     <DotsThreeIcon />
                   </IconButton>
                 }
@@ -97,7 +103,7 @@ export function ProjectsScreen({ shown }: { shown: string }) {
       <Dialog
         isOpen={renaming !== null}
         onOpenChange={(isOpen) => !isOpen && setRenaming(null)}
-        title="Rename Project"
+        title={t.projectList.renameTitle}
       >
         {renaming && (
           <NameForm
@@ -105,24 +111,24 @@ export function ProjectsScreen({ shown }: { shown: string }) {
               await ipc.renameProject(renaming.id, name);
               setRenaming(null);
             }}
-            initial={renaming.name}
-            label="Project name"
-            submit="Rename"
+            initial={t.say(renaming.name)}
+            label={t.projectList.projectName}
+            submit={t.rename}
           />
         )}
       </Dialog>
       <ConfirmDialog
         isOpen={removing !== null}
-        label="Remove"
-        note="Removes it from this list. Its files stay."
+        label={t.remove}
+        note={t.projectList.removeNote}
         onOpenChange={(isOpen) => !isOpen && setRemoving(null)}
         run={() => removing && change.mutate(() => ipc.unregisterProject(removing.id))}
-        title={`Remove “${removing?.name ?? ""}”?`}
+        title={t.projectList.removeOf(t.say(removing?.name ?? ""))}
       />
       <Dialog
         isOpen={dialog !== null}
         onOpenChange={(isOpen) => !isOpen && close()}
-        title={dialog ? DIALOGS[dialog] : ""}
+        title={dialog ? DIALOGS[dialog](t) : ""}
       >
         {dialog === "create" && (
           <NameForm
@@ -130,7 +136,7 @@ export function ProjectsScreen({ shown }: { shown: string }) {
               await ipc.openProject(await ipc.createProject(name));
               close();
             }}
-            label="Project name"
+            label={t.projectList.projectName}
           />
         )}
         {dialog === "register" && (
@@ -139,14 +145,14 @@ export function ProjectsScreen({ shown }: { shown: string }) {
               try {
                 await register(path, false);
               } catch (reason) {
-                if (!String(reason).includes(NOT_A_PROJECT)) throw reason;
+                if (!englishOf(textOf(reason)).includes(NOT_A_PROJECT)) throw reason;
                 setPlain(path);
               }
               close();
             }}
-            label="Project folder"
-            placeholder="Full path of a folder on this PC"
-            submit="Open"
+            label={t.projectList.folder}
+            placeholder={t.projectList.folderHint}
+            submit={t.open}
           />
         )}
         {dialog === "join" && <JoinForm onJoined={close} />}
@@ -154,7 +160,7 @@ export function ProjectsScreen({ shown }: { shown: string }) {
       <Dialog
         isOpen={locating !== null}
         onOpenChange={(isOpen) => !isOpen && setLocating(null)}
-        title={`Locate ${locating?.name ?? ""}`}
+        title={t.projectList.locateOf(t.say(locating?.name ?? ""))}
       >
         {locating && (
           <NameForm
@@ -162,16 +168,16 @@ export function ProjectsScreen({ shown }: { shown: string }) {
               await ipc.relocateProject(locating.id, path);
               setLocating(null);
             }}
-            label="Project folder"
+            label={t.projectList.folder}
             placeholder={locating.path ?? undefined}
-            submit="Locate"
+            submit={t.projectList.locate}
           />
         )}
       </Dialog>
       <Dialog
         isOpen={plain !== null}
         onOpenChange={(isOpen) => !isOpen && setPlain(null)}
-        title="Not a Project yet"
+        title={t.projectList.notYet}
       >
         <p>
           <strong>
@@ -184,7 +190,7 @@ export function ProjectsScreen({ shown }: { shown: string }) {
         <p className="note">{plain}</p>
         <ErrorText error={change.error} />
         <div className="actions">
-          <Button onClick={() => setPlain(null)}>Cancel</Button>
+          <Button onClick={() => setPlain(null)}>{t.cancel}</Button>
           <Button
             disabled={change.isPending}
             look="strong"
@@ -193,7 +199,7 @@ export function ProjectsScreen({ shown }: { shown: string }) {
               change.mutate(() => register(plain, true), { onSuccess: () => setPlain(null) })
             }
           >
-            Create Project here
+            {t.projectList.createHere}
           </Button>
         </div>
       </Dialog>

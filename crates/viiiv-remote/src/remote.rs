@@ -7,7 +7,7 @@ use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 use viiiv_host::{Account, Desk, ProjectId, Reported, ScriptId, ScriptKey};
-use viiiv_plugin_host::is_shown;
+use viiiv_plugin_host::{Text, is_shown};
 
 use crate::channel::Refused;
 use crate::grant::{Grant, Scope};
@@ -15,6 +15,7 @@ use crate::guest::{Guest, Outlet, Standing, Visit};
 use crate::link::{self, Link, Route};
 use crate::pairing::{Offer, room};
 use crate::store::{Device, DeviceKey, KeyPair, Relay, Secret, Settings, Store, encode};
+use crate::texts;
 use crate::wire::FromDevice;
 
 pub const OFFICIAL_RELAY: &str = "wss://relay.viiiv.inurun.work";
@@ -241,7 +242,7 @@ impl Remote {
     /// Makes a new pairing code for one device, which gets `grant`. The one before does not work anymore.
     pub fn offer(&self, grant: Grant) -> Reported<()> {
         if grant.is_empty() {
-            return Err("choose what to share first".to_owned());
+            return Err(texts::nothing_shared());
         }
         self.change(|state| {
             let settings = state.store.settings();
@@ -507,7 +508,7 @@ impl Remote {
     }
 
     fn change<T>(&self, change: impl FnOnce(&mut State) -> io::Result<T>) -> Reported<T> {
-        let done = change(&mut self.state()).map_err(|error| error.to_string())?;
+        let done = change(&mut self.state()).map_err(Text::from)?;
         self.changed();
         Ok(done)
     }

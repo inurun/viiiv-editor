@@ -128,8 +128,8 @@ impl Sandbox {
         event: &api::Event,
         context: &api::Context,
     ) -> Result<Vec<api::Request>> {
-        self.call(|api, store| api.call_update(store, event, context))?
-            .map_err(Error::Refused)
+        let answer = self.call(|api, store| api.call_update(store, event, context))?;
+        answer.or_else(|reason| Err(Error::Refused(reason.try_into()?)))
     }
 
     fn call<T>(

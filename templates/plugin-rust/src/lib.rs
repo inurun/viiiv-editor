@@ -1,10 +1,16 @@
 use viiiv_plugin::{
     Button, Context, Direction, Event, ExtWrite, Guest, Manifest, Request, Row, Shortcut, Subject,
-    Surface, Tier, UiKind, UiNode, View, When,
+    Surface, Text, Tier, UiKind, UiNode, View, When,
 };
 
 const NAMESPACE: &str = "my-plugin";
 const TOGGLE: &str = "toggle";
+
+viiiv_plugin::texts! {
+    ["en", "ja"];
+
+    fn mark_the_line() = ["Mark the line", "行に印を付ける"];
+}
 
 struct MyPlugin;
 
@@ -19,7 +25,7 @@ impl Guest for MyPlugin {
             capabilities: Vec::new(),
             shortcuts: vec![Shortcut {
                 name: TOGGLE.into(),
-                title: "Mark the line".into(),
+                title: mark_the_line(),
                 description: None,
                 keys: Some("Mod+Shift+M".into()),
                 when: When::Row,
@@ -42,14 +48,14 @@ impl Guest for MyPlugin {
                 id: "toggle".into(),
                 parent: Some("root".into()),
                 kind: UiKind::Button(Button {
-                    label: label.into(),
+                    label: Text::plain(label),
                     action: TOGGLE.into(),
                 }),
             },
         ]
     }
 
-    fn update(event: Event, _context: Context) -> Result<Vec<Request>, String> {
+    fn update(event: Event, _context: Context) -> Result<Vec<Request>, Text> {
         let Event::Action(event) = event else {
             return Ok(Vec::new());
         };
@@ -105,7 +111,7 @@ mod tests {
         }]);
 
         let nodes = MyPlugin::render(marked.clone(), context());
-        assert!(matches!(&nodes[1].kind, UiKind::Button(button) if button.label == "★"));
+        assert!(matches!(&nodes[1].kind, UiKind::Button(button) if button.label.get("en") == "★"));
 
         let event = Event::Action(Action {
             view: marked,

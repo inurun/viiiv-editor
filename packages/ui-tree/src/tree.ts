@@ -4,12 +4,13 @@ const MAX_ITEMS = 2_000;
 
 type Range = { min: number; max: number };
 
-type Choice = { value: string; label: string };
+type Choice<T = string> = { value: string; label: T };
 
-export type UiNode = { id: string; parent: string | null } & (
+/** `T` is what a person reads: a string, or whatever holds it in several languages. */
+export type UiNode<T = string> = { id: string; parent: string | null } & (
   | { kind: "stack"; direction: "row" | "column" }
-  | { kind: "text"; text: string }
-  | { kind: "button"; label: string; action: string }
+  | { kind: "text"; text: T }
+  | { kind: "button"; label: T; action: string }
   | ({ kind: "slider"; slot: string; value: number; fallback: number } & Range)
   | ({
       kind: "canvas";
@@ -18,23 +19,23 @@ export type UiNode = { id: string; parent: string | null } & (
       fallback: number[];
       labels: string[];
     } & Range)
-  | { kind: "select"; slot: string; value: string | null; options: Choice[] }
-  | { kind: "audio"; label: string; artifact: string; action: string; isReady: boolean }
-  | { kind: "switch"; slot: string; label: string; value: boolean }
+  | { kind: "select"; slot: string; value: string | null; options: Choice<T>[] }
+  | { kind: "audio"; label: T; artifact: string; action: string; isReady: boolean }
+  | { kind: "switch"; slot: string; label: T; value: boolean }
   | {
       kind: "toggle-group";
       slot: string;
-      label: string;
+      label: T;
       values: string[];
-      options: Choice[];
+      options: Choice<T>[];
       isMultiple: boolean;
     }
   | {
       kind: "text-field";
       slot: string;
-      label: string;
-      value: string;
-      placeholder: string;
+      label: T;
+      value: T;
+      placeholder: T;
       isMultiline: boolean;
     }
 );

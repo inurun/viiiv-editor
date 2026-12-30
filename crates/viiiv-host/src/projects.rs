@@ -12,19 +12,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 use viiiv_core::{Kind, Namespace, Row, RowId, Script};
-use viiiv_plugin_host::{is_portable_name, is_shown};
+use viiiv_plugin_host::{FALLBACK, Text, is_portable_name, is_shown};
 
 use crate::assets::millis;
 use crate::desk::Reported;
 use crate::private::save_private;
 use crate::session::{Session, describe};
+use crate::texts;
 
 const LIST: &str = "projects.json";
 const PROJECTS: &str = "projects";
 const SCRIPTS: &str = "scripts";
 const SCRIPT_FILE: &str = "script.jsonl";
 const DEFAULT: &str = "default";
-const DEFAULT_NAME: &str = "Default Project";
 
 const MAX_NAME_CHARS: usize = 60;
 const MAX_PROJECTS: usize = 1_000;
@@ -35,14 +35,6 @@ const MAX_SPEAKERS: usize = 100;
 const MAX_CAST_BYTES: u64 = 1 << 20;
 /// No script can have such a name, so what is left of one is never shown.
 const DELETED: &str = ".deleted-";
-const NAME_TAKEN: &str = "there is a Script of this name already";
-
-/// The app knows it by this, and asks whether to make one there.
-const NOT_A_PROJECT: &str = "this folder is not a Project yet";
-
-pub(crate) const NO_PROJECT: &str = "this Project does not exist";
-/// Also the answer to a device that may not know that the script exists.
-pub const NO_SCRIPT: &str = "this Script does not exist";
 
 /// Names a folder that the Host has made or that a person has registered. It never holds a path.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -68,14 +60,14 @@ impl Default for ProjectId {
 }
 
 impl TryFrom<String> for ProjectId {
-    type Error = String;
+    type Error = Text;
 
-    fn try_from(id: String) -> Result<Self, String> {
+    fn try_from(id: String) -> Result<Self, Text> {
         let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
         if id.len() <= MAX_NAME_CHARS && id.chars().all(is_plain) && is_portable_name(&id) {
             Ok(Self(id.into()))
         } else {
-            Err("not the ID of a Project".to_owned())
+            Err(texts::not_a_project_id())
         }
     }
 }
@@ -104,16 +96,14 @@ impl Default for ScriptId {
 }
 
 impl TryFrom<String> for ScriptId {
-    type Error = String;
+    type Error = Text;
 
-    fn try_from(id: String) -> Result<Self, String> {
+    fn try_from(id: String) -> Result<Self, Text> {
         let is_name = is_portable_name(&id) && is_shown(&id, MAX_NAME_CHARS);
         if is_name && !id.starts_with(['.', ' ']) {
             Ok(Self(id.into()))
         } else {
-            Err(format!(
-                "a Script needs a name that can be a folder, of up to {MAX_NAME_CHARS} characters"
-            ))
+            Err(texts::script_name(MAX_NAME_CHARS))
         }
     }
 }
@@ -146,7 +136,7 @@ impl ScriptKey {
 #[serde(rename_all = "camelCase")]
 pub struct ProjectView {
     pub id: ProjectId,
-    pub name: String,
+    pub name: Text,
     /// Only for a folder that a person registered. No device may see it.
     pub path: Option<PathBuf>,
     pub scripts: Vec<ScriptId>,
@@ -168,7 +158,7 @@ pub struct ScriptView {
     length_ms: Option<u32>,
     edited_ms: Option<u64>,
     /// The names of those that the script itself has.
-    speakers: Vec<Box<str>>,
+    speakers: Vec<Text>,
     /// The first row that has the text that a person looks for.
     found: Option<Box<str>>,
 }
@@ -181,15 +171,15 @@ struct Cast {
 
 #[derive(Deserialize)]
 struct Speaker {
-    name: String,
+    name: Text,
 }
 
 impl Cast {
-    fn names(self) -> impl Iterator<Item = Box<str>> {
+    fn names(self) -> impl Iterator<Item = Text> {
         let names = self.speakers.into_iter().map(|speaker| speaker.name);
         names
             .take(MAX_SPEAKERS)
-            .map(|name| name.chars().take(MAX_NAME_CHARS).collect())
+            .map(|name| name.shortened(MAX_NAME_CHARS))
     }
 
     /// The ext of the script is the first one in its file, since no row has a lower ID.
@@ -231,7 +221,7 @@ impl ScriptView {
     fn of<'a>(
         id: ScriptId,
         edited_ms: Option<u64>,
-        speakers: Vec<Box<str>>,
+        speakers: Vec<Text>,
         rows: impl Iterator<Item = Cow<'a, Row>>,
         query: &str,
     ) -> Self {
@@ -313,11 +303,10 @@ impl Projects {
             if entries.iter().all(|entry| entry.id != id) {
                 let is_default = id == ProjectId::default();
                 let name = if is_default {
-                    DEFAULT_NAME
+                    texts::default_project().to_string()
                 } else {
-                    id.as_str()
+                    id.as_str().to_owned()
                 };
-                let name = name.to_owned();
                 entries.push(Entry {
                     id,
                     name,
@@ -351,8 +340,8 @@ impl Projects {
             scripts: scripts_in(&self.root_of(&entry)),
             is_missing: !self.root_of(&entry).is_dir(),
             opened_ms: entry.opened_ms,
+            name: shown_name(&entry),
             id: entry.id,
-            name: entry.name,
             path: entry.path,
         };
         entries.into_iter().map(view).collect()
@@ -375,7 +364,7 @@ impl Projects {
         }
         let is_new = scripts_of(&path).is_err();
         if is_new && !can_make {
-            return Err(NOT_A_PROJECT.to_owned());
+            return Err(texts::not_a_project());
         }
         let name = path.file_name().unwrap_or(path.as_os_str());
         let name = name.to_string_lossy();
@@ -391,14 +380,14 @@ impl Projects {
     /// Tells where a registered folder has gone.
     pub(crate) fn relocate(&self, id: &ProjectId, path: &str) -> Reported<()> {
         let path = self.folder(path)?;
-        scripts_of(&path).map_err(|_| NOT_A_PROJECT)?;
+        scripts_of(&path).map_err(|_| texts::not_a_project())?;
         let is_taken = |entry: &Entry| entry.id != *id && entry.path.as_ref() == Some(&path);
         if self.entries().iter().any(is_taken) {
-            return Err("this folder is another Project already".to_owned());
+            return Err(texts::another_project());
         }
         self.update(id, |entry| {
             if entry.path.is_none() {
-                return Err("only a registered folder can be somewhere else".to_owned());
+                return Err(texts::not_registered_to_move());
             }
             entry.path = Some(path);
             Ok(())
@@ -430,8 +419,8 @@ impl Projects {
         let mut entries = self.entries();
         let mut changed = entries.clone();
         let found = changed.iter_mut().find(|entry| entry.id == *id);
-        update(found.ok_or(NO_PROJECT)?)?;
-        self.save(&changed).map_err(|error| error.to_string())?;
+        update(found.ok_or_else(texts::no_project)?)?;
+        self.save(&changed).map_err(Text::from)?;
         *entries = changed;
         Ok(())
     }
@@ -472,19 +461,19 @@ impl Projects {
     fn folder(&self, path: &str) -> Reported<PathBuf> {
         let path = Path::new(path.trim());
         if !path.is_absolute() {
-            return Err("a Project needs the full path of its folder".to_owned());
+            return Err(texts::not_a_full_path());
         }
-        let path = path.canonicalize().map_err(|error| error.to_string())?;
+        let path = path.canonicalize().map_err(Text::from)?;
         if !path.is_dir() {
-            return Err("this is not a folder".to_owned());
+            return Err(texts::not_a_folder());
         }
         if path.join(SCRIPT_FILE).exists() {
-            return Err("this is a Script. Choose the Project above `scripts`".to_owned());
+            return Err(texts::a_script_folder());
         }
         // Otherwise a script or a plugin could get at the keys of this PC.
-        let own = self.dir.canonicalize().map_err(|error| error.to_string())?;
+        let own = self.dir.canonicalize().map_err(Text::from)?;
         if path.starts_with(&own) || own.starts_with(&path) {
-            return Err("this folder belongs to viiiv itself".to_owned());
+            return Err(texts::own_folder());
         }
         Ok(path)
     }
@@ -497,7 +486,7 @@ impl Projects {
     ) -> Reported<ProjectId> {
         let mut entries = self.entries();
         if entries.len() >= MAX_PROJECTS {
-            return Err("there are too many Projects".to_owned());
+            return Err(texts::too_many_projects());
         }
         let added = || {
             let id = ProjectId::random()?;
@@ -515,19 +504,19 @@ impl Projects {
             info!(is_managed = entry.path.is_none(), "project added");
             Ok(entry.id)
         };
-        added().map_err(|error: io::Error| error.to_string())
+        added().map_err(|error: io::Error| error.into())
     }
 
     /// Forgets a registered folder and leaves its files alone.
     pub(crate) fn unregister(&self, id: &ProjectId) -> Reported<()> {
         let mut entries = self.entries();
         let found = entries.iter().find(|entry| entry.id == *id);
-        if found.ok_or(NO_PROJECT)?.path.is_none() {
-            return Err("only a registered folder can be taken off the list".to_owned());
+        if found.ok_or_else(texts::no_project)?.path.is_none() {
+            return Err(texts::not_registered_to_remove());
         }
         let mut changed = entries.clone();
         changed.retain(|entry| entry.id != *id);
-        self.save(&changed).map_err(|error| error.to_string())?;
+        self.save(&changed).map_err(Text::from)?;
         *entries = changed;
         info!("project unregistered");
         Ok(())
@@ -537,13 +526,13 @@ impl Projects {
         // Held to the end, so that the limit counts scripts that are made at the same time.
         let entries = self.entries();
         let entry = entries.iter().find(|entry| entry.id == key.project);
-        let root = self.root_of(entry.ok_or(NO_PROJECT)?);
+        let root = self.root_of(entry.ok_or_else(texts::no_project)?);
         if scripts_in(&root).len() >= MAX_SCRIPTS {
-            return Err("there are too many Scripts in this Project".to_owned());
+            return Err(texts::too_many_scripts_in_project());
         }
         make_script(&root, &key.script).map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => NAME_TAKEN.to_owned(),
-            _ => error.to_string(),
+            io::ErrorKind::AlreadyExists => texts::name_taken(),
+            _ => error.into(),
         })?;
         info!("script created");
         Ok(())
@@ -560,7 +549,7 @@ impl Projects {
         // Held so that nobody makes a script of the new name meanwhile.
         let _entries = self.entries();
         let target = target_of(&folder, key, to)?;
-        fs::rename(&folder, &target).map_err(|error| error.to_string())?;
+        fs::rename(&folder, &target).map_err(Text::from)?;
         info!("script renamed");
         Ok(())
     }
@@ -570,9 +559,9 @@ impl Projects {
         let folder = self.find_unused(key)?;
         let _entries = self.entries();
         // It goes as a whole, even if something ends the app before all files are gone.
-        let id = ProjectId::random().map_err(|error| error.to_string())?;
+        let id = ProjectId::random().map_err(Text::from)?;
         let doomed = folder.with_file_name(format!("{DELETED}{}", id.as_str()));
-        fs::rename(&folder, &doomed).map_err(|error| error.to_string())?;
+        fs::rename(&folder, &doomed).map_err(Text::from)?;
         info!("script deleted");
         // What is left goes at the next start. A script without some of its files must not come back.
         if fs::remove_dir_all(&doomed).is_err() {
@@ -594,17 +583,17 @@ impl Projects {
     pub(crate) fn find(&self, key: &ScriptKey) -> Reported<PathBuf> {
         let entries = self.entries();
         let entry = entries.iter().find(|entry| entry.id == key.project);
-        let root = self.root_of(entry.ok_or(NO_SCRIPT)?);
+        let root = self.root_of(entry.ok_or_else(texts::no_script)?);
         drop(entries);
-        let scripts = scripts_of(&root).map_err(|_| NO_SCRIPT)?;
+        let scripts = scripts_of(&root).map_err(|_| texts::no_script())?;
         // A file system that ignores case would open one script under two names.
-        let mut names = folders(&scripts).map_err(|_| NO_SCRIPT)?;
+        let mut names = folders(&scripts).map_err(|_| texts::no_script())?;
         let folder = scripts.join(key.script.as_str());
         let is_there = names.any(|name| name == key.script.as_str());
         if is_there && folder.join(SCRIPT_FILE).is_file() {
             Ok(folder)
         } else {
-            Err(NO_SCRIPT.to_owned())
+            Err(texts::no_script())
         }
     }
 
@@ -612,7 +601,7 @@ impl Projects {
     pub(crate) fn root(&self, id: &ProjectId) -> Reported<PathBuf> {
         let entries = self.entries();
         let entry = entries.iter().find(|entry| entry.id == *id);
-        Ok(self.root_of(entry.ok_or(NO_PROJECT)?))
+        Ok(self.root_of(entry.ok_or_else(texts::no_project)?))
     }
 
     fn root_of(&self, entry: &Entry) -> PathBuf {
@@ -633,12 +622,20 @@ impl Projects {
     }
 }
 
+/// The name that the default project was made with is no choice of a person.
+fn shown_name(entry: &Entry) -> Text {
+    let default = texts::default_project();
+    if entry.id == ProjectId::default() && entry.name == default.get(FALLBACK) {
+        default
+    } else {
+        Text::Plain(entry.name.clone())
+    }
+}
+
 fn project_name(name: &str) -> Reported<String> {
     let name = name.trim();
     if name.is_empty() || !is_shown(name, MAX_NAME_CHARS) {
-        return Err(format!(
-            "a Project needs a name of up to {MAX_NAME_CHARS} characters"
-        ));
+        return Err(texts::project_name(MAX_NAME_CHARS));
     }
     Ok(name.to_owned())
 }
@@ -657,7 +654,7 @@ fn target_of(folder: &Path, key: &ScriptKey, to: &ScriptId) -> Reported<PathBuf>
     let full = |path: &Path| path.canonicalize().ok();
     let is_same = || full(&target) == full(folder);
     if key.script == *to || (target.symlink_metadata().is_ok() && !is_same()) {
-        return Err(NAME_TAKEN.to_owned());
+        return Err(texts::name_taken());
     }
     Ok(target)
 }
@@ -799,7 +796,13 @@ mod tests {
         let opened = Projects::open(dir.path()).unwrap();
         assert_eq!(opened.view(), projects.view());
         let names: Vec<_> = opened.view().into_iter().map(|view| view.name).collect();
-        assert_eq!(names[..2], [DEFAULT_NAME, "新しい作品"]);
+        assert_eq!(
+            names[..2],
+            [
+                texts::default_project(),
+                Text::Plain("新しい作品".to_owned())
+            ]
+        );
         assert_eq!(
             opened.view()[1].scripts,
             [script("default"), script("第1話")]
@@ -827,12 +830,12 @@ mod tests {
         projects.create_script(&named("a")).unwrap();
         for taken in ["a", "default"] {
             let refused = projects.rename_script(&named("a"), &script(taken));
-            assert_eq!(refused, Err(NAME_TAKEN.to_owned()), "{taken}");
+            assert_eq!(refused, Err(texts::name_taken()), "{taken}");
         }
         projects.rename_script(&named("a"), &script("A")).unwrap();
         assert_eq!(names(), [script("A"), script("default")]);
         let gone = projects.rename_script(&named("a"), &script("b"));
-        assert_eq!(gone, Err(NO_SCRIPT.to_owned()));
+        assert_eq!(gone, Err(texts::no_script()));
 
         let folder = projects.find(&named("A")).unwrap();
         let used = Session::open(&folder).unwrap();
@@ -939,7 +942,7 @@ mod tests {
         let (old, new) = (outside.path().join("old"), outside.path().join("new"));
         fs::create_dir(&old).unwrap();
         let refused = projects.register(old.to_str().unwrap(), false);
-        assert_eq!(refused, Err(NOT_A_PROJECT.to_owned()));
+        assert_eq!(refused, Err(texts::not_a_project()));
         assert!(!old.join(SCRIPTS).exists());
         let id = projects.register(old.to_str().unwrap(), true).unwrap();
         let find = |id: &ProjectId| {
@@ -952,7 +955,7 @@ mod tests {
         assert!(find(&id).opened_ms.is_some());
         assert!(projects.rename(&id, " ").is_err());
         projects.rename(&id, " 第2期 ").unwrap();
-        assert_eq!(find(&id).name, "第2期");
+        assert_eq!(find(&id).name.get("ja"), "第2期");
         assert!(old.is_dir());
 
         fs::rename(&old, &new).unwrap();

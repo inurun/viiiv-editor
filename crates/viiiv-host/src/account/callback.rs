@@ -4,6 +4,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use url::Url;
+use viiiv_plugin_host::FALLBACK;
+
+use crate::texts;
 
 const PATH: &str = "/callback";
 const POLL: Duration = Duration::from_millis(50);
@@ -12,10 +15,18 @@ const READ_LIMIT: Duration = Duration::from_secs(1);
 const MAX_HEAD_BYTES: usize = 16 << 10;
 
 /// Nothing from the request appears in it.
-const DONE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>viiiv</title>\
-<p>Go back to viiiv. You can close this tab.</p></html>";
-const NOT_FOUND: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>viiiv</title>\
-<p>This page can’t be used. Sign in again from viiiv.</p></html>";
+fn page(locale: &str, text: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"{locale}\"><meta charset=\"utf-8\"><title>viiiv</title>\
+         <p>{text}</p></html>"
+    )
+}
+
+struct Request {
+    target: String,
+    /// The language that the browser wants most, if there is a page in it.
+    locale: &'static str,
+}
 
 /// Waits on this PC for the browser to come back from the sign-in.
 pub(crate) struct Callback {
@@ -61,11 +72,14 @@ impl Callback {
 fn answer<T>(mut stream: TcpStream, take: impl Fn(&str) -> Option<T>) -> io::Result<Option<T>> {
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(READ_LIMIT))?;
-    let taken = target(&mut stream)?.and_then(|target| take(&target));
-    let (status, page) = match taken {
-        Some(_) => ("200 OK", DONE),
-        None => ("404 Not Found", NOT_FOUND),
+    let request = request(&mut stream)?;
+    let taken = request.as_ref().and_then(|it| take(&it.target));
+    let (status, text) = match taken {
+        Some(_) => ("200 OK", texts::signed_in_page()),
+        None => ("404 Not Found", texts::unusable_page()),
     };
+    let locale = request.map_or(FALLBACK, |request| request.locale);
+    let page = page(locale, text.get(locale));
     let length = page.len();
     let response = format!(
         "HTTP/1.1 {status}\r\n\
@@ -82,8 +96,8 @@ fn answer<T>(mut stream: TcpStream, take: impl Fn(&str) -> Option<T>) -> io::Res
     Ok(taken)
 }
 
-/// The target of a complete `GET` request.
-fn target(stream: &mut TcpStream) -> io::Result<Option<String>> {
+/// A complete `GET` request.
+fn request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
     let deadline = Instant::now() + READ_LIMIT;
     let mut head = Vec::new();
     let mut part = [0; 1 << 10];
@@ -104,5 +118,14 @@ fn target(stream: &mut TcpStream) -> io::Result<Option<String>> {
     let target = line
         .strip_prefix("GET ")
         .and_then(|rest| rest.split(' ').next());
-    Ok(target.map(str::to_owned))
+    let wanted = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("accept-language")
+            .then(|| value.trim().to_ascii_lowercase())
+    });
+    let is_japanese = wanted.is_some_and(|wanted| wanted.starts_with("ja"));
+    Ok(target.map(|target| Request {
+        target: target.to_owned(),
+        locale: if is_japanese { "ja" } else { FALLBACK },
+    }))
 }

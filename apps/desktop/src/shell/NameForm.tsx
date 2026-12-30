@@ -1,3 +1,4 @@
+import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import { useAction } from "../action";
@@ -9,7 +10,7 @@ import { ErrorText } from "../ui/Notice";
 export function NameForm({
   label,
   placeholder,
-  submit = "Create",
+  submit,
   initial = "",
   create,
 }: {
@@ -19,6 +20,7 @@ export function NameForm({
   initial?: string;
   create: (name: string) => Promise<void>;
 }) {
+  const t = useWords();
   const [name, setName] = useState(initial);
   const action = useAction();
   return (
@@ -36,7 +38,7 @@ export function NameForm({
       <TextField
         end={
           <Button disabled={action.isPending} type="submit">
-            {submit}
+            {submit ?? t.create}
           </Button>
         }
         label={label}

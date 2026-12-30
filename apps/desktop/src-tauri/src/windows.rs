@@ -9,6 +9,7 @@ use viiiv_host::{
 };
 
 use crate::joined::{Joined, JoinedHost};
+use crate::texts;
 
 /// The window that `tauri.conf.json` opens. It shows the default project.
 const MAIN: &str = "main";
@@ -47,7 +48,7 @@ pub(crate) fn project_of(label: &str) -> Reported<ProjectId> {
         return Ok(ProjectId::default());
     }
     let id = label.strip_prefix(PROJECT);
-    let id = id.ok_or("this window does not show a Project of this PC")?;
+    let id = id.ok_or_else(texts::no_own_project)?;
     id.to_owned().try_into()
 }
 
@@ -65,14 +66,14 @@ pub(crate) fn joined_label(id: &str) -> Reported<String> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte));
     if !is_id {
-        return Err("not the ID of a Host".to_owned());
+        return Err(texts::not_a_host_id());
     }
     Ok(format!("{JOINED}{id}"))
 }
 
 pub(crate) fn joined_id(label: &str) -> Reported<&str> {
     let id = label.strip_prefix(JOINED);
-    id.ok_or_else(|| "this window does not show the Host of another PC".to_owned())
+    id.ok_or_else(texts::no_joined_host)
 }
 
 pub(crate) fn may_call(label: &str, command: &str) -> bool {
@@ -104,26 +105,26 @@ pub(crate) fn open<R: Runtime>(app: &AppHandle<R>, label: &str, title: &str) -> 
             .build()
             .map(|_| ()),
     };
-    opened.map_err(|error| error.to_string())
+    opened.map_err(|error| texts::failed(&error.to_string()))
 }
 
 pub(crate) fn close<R: Runtime>(app: &AppHandle<R>, label: &str) -> Reported<()> {
     let window = app.get_webview_window(label);
     let closed = window.map_or(Ok(()), |window| window.destroy());
-    closed.map_err(|error| error.to_string())
+    closed.map_err(|error| texts::failed(&error.to_string()))
 }
 
 pub(crate) fn rename<R: Runtime>(app: &AppHandle<R>, label: &str, title: &str) -> Reported<()> {
     // The main window has the name of the app.
     let window = app.get_webview_window(label).filter(|_| label != MAIN);
     let renamed = window.map_or(Ok(()), |window| window.set_title(title));
-    renamed.map_err(|error| error.to_string())
+    renamed.map_err(|error| texts::failed(&error.to_string()))
 }
 
 pub(crate) fn reload<R: Runtime>(app: &AppHandle<R>, label: &str) -> Reported<()> {
     let window = app.get_webview_window(label);
     let reloaded = window.map_or(Ok(()), |window| window.eval("location.reload()"));
-    reloaded.map_err(|error| error.to_string())
+    reloaded.map_err(|error| texts::failed(&error.to_string()))
 }
 
 /// Where each window is, by its label.

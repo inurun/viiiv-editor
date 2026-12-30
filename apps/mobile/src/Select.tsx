@@ -1,4 +1,5 @@
 import { useSlot } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import type { Slots, UiNode } from "@viiiv/ui-tree";
 import { useState } from "react";
 import {
@@ -17,8 +18,6 @@ const OPTION_HEIGHT = 44;
 
 type Option = { value: string | null; label: string };
 
-const NONE: Option = { value: null, label: "（なし）" };
-
 export function Select({
   node,
   slots,
@@ -26,10 +25,13 @@ export function Select({
   node: Extract<UiNode, { kind: "select" }>;
   slots: Slots;
 }) {
+  const t = useWords();
   const slot = useSlot(slots, node.slot);
   const [isOpen, setIsOpen] = useState(false);
   const value = slot ? slot.value : node.value;
-  const chosen = node.options.find((option) => option.value === value) ?? NONE;
+  const chosen = node.options.find((option) => option.value === value) ?? {
+    label: t.none,
+  };
 
   function choose(next: string | null) {
     setIsOpen(false);
@@ -41,7 +43,7 @@ export function Select({
   return (
     <>
       <Pressable
-        accessibilityHint="選択肢を開く"
+        accessibilityHint={t.mobile.openOptions}
         accessibilityRole="button"
         onPress={() => setIsOpen(true)}
         style={styles.chosen}
@@ -76,24 +78,25 @@ function Options({
   choose: (value: string | null) => void;
   close: () => void;
 }) {
+  const t = useWords();
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLowerCase();
   const found = options.filter(({ label }) => label.toLowerCase().includes(wanted));
   return (
     <View style={styles.options}>
-      <Button onPress={close} title="閉じる" />
+      <Button onPress={close} title={t.close} />
       {options.length >= SEARCHED_FROM && (
         <TextInput
-          accessibilityLabel="選択肢を検索"
+          accessibilityLabel={t.mobile.searchOptions}
           autoCorrect={false}
           onChangeText={setQuery}
-          placeholder="検索"
+          placeholder={t.search}
           style={styles.search}
           value={query}
         />
       )}
       <FlatList
-        data={wanted === "" ? [NONE, ...found] : found}
+        data={wanted === "" ? [{ value: null, label: t.none }, ...found] : found}
         getItemLayout={(_, index) => ({
           length: OPTION_HEIGHT,
           offset: OPTION_HEIGHT * index,

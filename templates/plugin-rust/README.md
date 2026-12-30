@@ -23,6 +23,7 @@ viiiv plugin check my-plugin.wasm
 ## 守ること
 
 - 表示する場所は `surfaces` に宣言する。宣言していない Surface では呼ばれない
+- 人が読む文字は `Text` で返す。言葉は `texts!` に言語ごとに書き、英語（`en`）は必ず入れる。名前や記号のように全言語で同じものは `Text::plain` にする。どの言語で見るかは端末ごとに違うので、Plugin には届かない
 - キーで始められる操作は `shortcuts` に宣言する。`surface` のボタンを押したときと同じ `action` が届く。`keys` は候補で、人が選んだキー、本体の既定のキー、信頼の高い区分の Plugin が先になる
 - 行の状態は行の Ext に、Script 全体の設定は Script の Ext（`row` が none の `write-ext`）に置く。取り直せる一覧などは Plugin Data（`write-data`）に置く。Host はいつでもインスタンスを作り直す
 - どんな `text` と Ext でも panic しない。自分の Ext も外部で書き換えられる

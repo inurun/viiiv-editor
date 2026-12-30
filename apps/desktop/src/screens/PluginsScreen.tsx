@@ -1,18 +1,11 @@
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import {
-  describeMove,
-  REMOVAL_NOTE,
-  SURFACES,
-  tierOf,
-  useValue,
-  type Plugin,
-  type Workspace,
-} from "@viiiv/client";
+import { tierOf, useValue, type Plugin, type Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import { useAction } from "../action";
 import { useHost } from "../host";
-import { AccessReview, capabilitiesOf } from "../plugin/AccessReview";
+import { AccessReview, Capabilities } from "../plugin/AccessReview";
 import { PluginPanels } from "../plugin/PluginPanels";
 import { Button } from "../ui/Button";
 import { Confirm } from "../ui/Dialog";
@@ -20,7 +13,7 @@ import { TextField } from "../ui/Field";
 import { EmptyState, ErrorText } from "../ui/Notice";
 import { Switch } from "../ui/Switch";
 import { PluginArt } from "./PluginArt";
-import { InstallButton, isAbout } from "./StoreScreen";
+import { InstallButton, isAbout, labelsOf } from "./StoreScreen";
 
 type Props = {
   // What a plugin shows about itself still needs a Script to act in.
@@ -29,15 +22,16 @@ type Props = {
 };
 
 export function PluginsScreen({ query, ...props }: Props & { query: string }) {
+  const t = useWords();
   const store = useValue(useHost().store);
   const [shown, setShown] = useState<string | null>(null);
   const plugin = store?.plugins.find(({ id }) => id === shown);
-  if (!store) return <EmptyState title="Only an owner of the PC can manage Plugins" />;
+  if (!store) return <EmptyState title={t.shop.onlyOwnersManage} />;
   if (plugin) return <PluginDetail back={() => setShown(null)} plugin={plugin} {...props} />;
-  const found = store.plugins.filter((it) => isAbout(it, query));
-  if (found.length === 0) return <EmptyState title="Nothing found" />;
+  const found = store.plugins.filter((it) => isAbout(t, it, query));
+  if (found.length === 0) return <EmptyState title={t.nothingFound} />;
   return (
-    <ul aria-label="Installed Plugins" className="box">
+    <ul aria-label={t.plugin.installedList} className="box">
       {found.map((it) => (
         <PluginRow key={it.id} plugin={it} show={() => setShown(it.id)} />
       ))}
@@ -52,6 +46,7 @@ function EnableSwitch({
   plugin: Plugin;
   isLabelHidden?: boolean;
 }) {
+  const t = useWords();
   const { manager } = useHost();
   const change = useAction();
   return (
@@ -60,7 +55,7 @@ function EnableSwitch({
         isDisabled={change.isPending}
         isLabelHidden={isLabelHidden}
         isOn={isEnabled}
-        label="Enabled"
+        label={t.plugin.enabled}
         onChange={(isOn) => change.mutate(() => manager.enable(id, isOn))}
       />
       <ErrorText error={change.error} />
@@ -68,18 +63,21 @@ function EnableSwitch({
   );
 }
 
-const PluginRow = ({ plugin, show }: { plugin: Plugin; show: () => void }) => (
-  <li aria-label={plugin.id}>
-    <PluginArt name={plugin.name} size="small" />
-    <Button className="grow" look="quiet" onClick={show}>
-      <strong>{plugin.name}</strong>
-      <span className="note">{plugin.description}</span>
-    </Button>
-    <AccessReview plugin={plugin} />
-    {plugin.update && <InstallButton label="Update" offer={plugin.update} />}
-    <EnableSwitch isLabelHidden plugin={plugin} />
-  </li>
-);
+const PluginRow = ({ plugin, show }: { plugin: Plugin; show: () => void }) => {
+  const t = useWords();
+  return (
+    <li aria-label={plugin.id}>
+      <PluginArt name={t.say(plugin.name)} size="small" />
+      <Button className="grow" look="quiet" onClick={show}>
+        <strong>{t.say(plugin.name)}</strong>
+        <span className="note">{t.say(plugin.description)}</span>
+      </Button>
+      <AccessReview plugin={plugin} />
+      {plugin.update && <InstallButton label={t.plugin.update} offer={plugin.update} />}
+      <EnableSwitch isLabelHidden plugin={plugin} />
+    </li>
+  );
+};
 
 function PluginDetail({
   plugin,
@@ -87,7 +85,9 @@ function PluginDetail({
   workspace,
   isOnline,
 }: Props & { plugin: Plugin; back: () => void }) {
-  const { id, name, description, version, tier, surfaces, isEnabled } = plugin;
+  const t = useWords();
+  const { id, version, tier, surfaces, isEnabled } = plugin;
+  const [name, description] = [t.say(plugin.name), t.say(plugin.description)];
   const { approved, pending, endpoints, update, movedTo } = plugin;
   const { manager } = useHost();
   const change = useAction();
@@ -95,7 +95,7 @@ function PluginDetail({
     <article aria-label={id}>
       <Button look="quiet" onClick={back}>
         <CaretLeftIcon />
-        Plugins
+        {t.plugins}
       </Button>
       <PluginArt name={name} size="large" />
       <div className="title">
@@ -103,12 +103,12 @@ function PluginDetail({
           <h2>{name}</h2>
           <p className="note">
             {description && `${description} · `}
-            {tierOf(plugin)}
+            {tierOf(t, plugin)}
           </p>
         </div>
-        {update && <InstallButton label={`Update to ${update.version}`} offer={update} />}
+        {update && <InstallButton label={t.updateTo(update.version)} offer={update} />}
       </div>
-      {movedTo && <p>{describeMove(movedTo)}</p>}
+      {movedTo && <p>{t.shop.moved(t.tiers[movedTo])}</p>}
       <ErrorText error={change.error} />
 
       <ul className="box">
@@ -116,28 +116,30 @@ function PluginDetail({
           <EnableSwitch plugin={plugin} />
         </li>
         <li>
-          <span className="grow">Adds</span>
-          <span className="note">{surfaces.map((surface) => SURFACES[surface]).join(", ")}</span>
+          <span className="grow">{t.plugin.adds}</span>
+          <span className="note">{labelsOf(t, surfaces)}</span>
         </li>
         {isEnabled && pending.length > 0 && (
           <li>
-            <span className="grow">Waiting for access</span>
+            <span className="grow">{t.access.waiting}</span>
             <AccessReview plugin={plugin} />
           </li>
         )}
         <li>
-          <span className="grow">Access</span>
-          {approved.length === 0 && <span className="note">None</span>}
+          <span className="grow">{t.access.title}</span>
+          {approved.length === 0 && <span className="note">{t.none}</span>}
           {approved.length > 0 && (
-            <Button onClick={() => change.mutate(() => manager.revoke(id))}>Revoke</Button>
+            <Button onClick={() => change.mutate(() => manager.revoke(id))}>
+              {t.access.revoke}
+            </Button>
           )}
-          {approved.length > 0 && capabilitiesOf(approved, endpoints)}
+          {approved.length > 0 && <Capabilities capabilities={approved} endpoints={endpoints} />}
         </li>
         {isEnabled &&
           endpoints.map(({ name: endpoint, origin, declared }) => (
             // An uncontrolled field shows the origin that the Host made of the input.
             <li key={`${endpoint} ${origin}`}>
-              <span className="grow">Address ({endpoint})</span>
+              <span className="grow">{t.plugin.address(endpoint)}</span>
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -147,7 +149,7 @@ function PluginDetail({
               >
                 <TextField
                   defaultValue={origin}
-                  end={<Button type="submit">Change</Button>}
+                  end={<Button type="submit">{t.change}</Button>}
                   isLabelHidden
                   label={endpoint}
                   name="origin"
@@ -157,7 +159,7 @@ function PluginDetail({
             </li>
           ))}
         <li>
-          <span className="grow">Version</span>
+          <span className="grow">{t.version}</span>
           <span className="note">{version}</span>
         </li>
         <li>
@@ -169,8 +171,8 @@ function PluginDetail({
             <span className="grow" />
             <Confirm
               isBusy={change.isPending}
-              label="Remove"
-              note={REMOVAL_NOTE}
+              label={t.remove}
+              note={t.shop.removalNote}
               run={() => change.mutate(() => manager.remove(id))}
             />
           </li>
@@ -179,7 +181,7 @@ function PluginDetail({
 
       {isEnabled && surfaces.includes("plugin-page") && (
         <>
-          <h3>Options</h3>
+          <h3>{t.plugin.options}</h3>
           {workspace ? (
             <PluginPanels
               isOnline={isOnline}
@@ -190,7 +192,7 @@ function PluginDetail({
               workspace={workspace}
             />
           ) : (
-            <p className="note">Open a script to see them</p>
+            <p className="note">{t.plugin.openScriptForOptions}</p>
           )}
         </>
       )}

@@ -4,7 +4,6 @@ import {
   isForOwners,
   isSameView,
   scoped,
-  SURFACES,
   usePanel,
   useSelected,
   useValue,
@@ -13,6 +12,7 @@ import {
   type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
+import { useWords, type Words } from "@viiiv/i18n";
 import { buildTree } from "@viiiv/ui-tree";
 import { useMemo, useState, type ReactNode } from "react";
 
@@ -59,10 +59,11 @@ export function PluginPanels({
   isOnline: boolean;
   shape?: Shape;
 }) {
+  const t = useWords();
   const panel = usePanel(workspace.panels, surface, row);
   const selected = useSelected(workspace.selection);
   const names = usePluginNames();
-  if (!panel) return shape === "inline" ? null : <p className="note">Loading…</p>;
+  if (!panel) return shape === "inline" ? null : <p className="note">{t.loading}</p>;
 
   const view = panel.view;
   const shown = panel.plugins.filter(
@@ -83,19 +84,17 @@ export function PluginPanels({
 
   return (
     <div
-      aria-label={SURFACES[surface]}
+      aria-label={t.surfaces[surface]}
       className={`panels ${shape}`}
       inert={!isOnline || isStale}
       role="group"
     >
-      {shown.length === 0 && shape !== "inline" && (
-        <EmptyState title="No Plugin shows anything here" />
-      )}
+      {shown.length === 0 && shape !== "inline" && <EmptyState title={t.plugin.nothingHere} />}
       {(shape === "inline" || shape === "bare") && bodies.map(({ body }) => body)}
       {shape === "sections" &&
         bodies.map(({ plugin, body }) => (
           <section aria-busy={plugin.isBusy} aria-label={plugin.plugin} key={plugin.plugin}>
-            {bodies.length > 1 && <h3>{titleOf(plugin, names)}</h3>}
+            {bodies.length > 1 && <h3>{titleOf(t, plugin, names)}</h3>}
             {body}
           </section>
         ))}
@@ -103,7 +102,7 @@ export function PluginPanels({
         <Folds
           folds={bodies.map(({ plugin, body }) => ({
             id: plugin.plugin,
-            title: titleOf(plugin, names),
+            title: titleOf(t, plugin, names),
             isBusy: plugin.isBusy,
             body,
           }))}
@@ -145,12 +144,15 @@ export function Folds({ folds }: { folds: readonly Fold[] }) {
 }
 
 export function usePluginNames(): ReadonlyMap<string, string> {
+  const t = useWords();
   const store = useValue(useHost().store);
-  return new Map(store?.plugins.map(({ id, name }) => [id, name]));
+  return new Map(store?.plugins.map(({ id, name }) => [id, t.say(name)]));
 }
 
-const titleOf = ({ plugin, isBusy }: PluginPanel, names: ReadonlyMap<string, string>) =>
-  `${names.get(plugin) ?? plugin}${isBusy ? " (working…)" : ""}`;
+function titleOf(t: Words, { plugin, isBusy }: PluginPanel, names: ReadonlyMap<string, string>) {
+  const name = names.get(plugin) ?? plugin;
+  return isBusy ? t.plugin.working(name) : name;
+}
 
 export function PluginBody({
   view,
@@ -161,11 +163,12 @@ export function PluginBody({
   shown: PluginPanel;
   workspace: Workspace;
 }) {
+  const t = useWords();
   const { store: source, manager } = useHost();
   const store = useValue(source);
   const { plugin: id, tree: nodes, error, isStopped } = shown;
   const plugin = store?.plugins.find((found) => found.id === id);
-  const [playError, setPlayError] = useState("");
+  const [playError, setPlayError] = useState<unknown>(null);
   const tree = useMemo(() => nodes && buildTree(scoped(view, id, nodes)), [view, id, nodes]);
 
   return (
@@ -175,10 +178,8 @@ export function PluginBody({
         <TreeView
           act={(action) => workspace.act(view, id, action)}
           play={(artifact) => {
-            setPlayError("");
-            play(() => workspace.artifact(id, artifact), artifact).catch((reason) =>
-              setPlayError(String(reason)),
-            );
+            setPlayError(null);
+            play(() => workspace.artifact(id, artifact), artifact).catch(setPlayError);
           }}
           slots={workspace.slots}
           tree={tree}
@@ -186,7 +187,7 @@ export function PluginBody({
       )}
       <ErrorText error={error ?? playError} />
       {isStopped && store && (
-        <Button onClick={() => void manager.reload(id).catch(() => {})}>Reload Plugin</Button>
+        <Button onClick={() => void manager.reload(id).catch(() => {})}>{t.plugin.reload}</Button>
       )}
     </div>
   );

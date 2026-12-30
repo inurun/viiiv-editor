@@ -6,6 +6,8 @@ use crate::command::CommandCall;
 use crate::export::Export;
 use crate::http::HttpCall;
 use crate::note::Check;
+use crate::text::Text;
+use crate::texts;
 
 /// An approved task that the Host runs outside the plugin.
 #[derive(Debug)]
@@ -65,13 +67,11 @@ impl Job {
     }
 
     /// Blocks until the task ends or `limit` passes.
-    pub fn run(&self, limit: Duration) -> Result<String, String> {
+    pub fn run(&self, limit: Duration) -> Result<String, Text> {
         match &self.task {
             Task::Command(call) => call.run(limit),
             Task::Http(call) => call.run(limit),
-            Task::Export(_) | Task::Cloud(_) | Task::Check(_) => {
-                Err("this needs the Host".to_owned())
-            }
+            Task::Export(_) | Task::Cloud(_) | Task::Check(_) => Err(texts::needs_the_host()),
         }
     }
 }

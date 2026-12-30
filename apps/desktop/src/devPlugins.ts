@@ -1,23 +1,22 @@
-import {
-  SURFACES,
-  type Capability,
-  type Row,
-  type Shortcut,
-  type Surface,
-  type Time,
-} from "@viiiv/client";
-import type { SlotValue, UiNode } from "@viiiv/ui-tree";
+import { type Capability, type Row, type Shortcut, type Surface, type Time } from "@viiiv/client";
+import { englishOf, wordsOf, type Text } from "@viiiv/i18n";
+import type { SlotValue, UiNode as Node } from "@viiiv/ui-tree";
 
-import type { DevCheck } from "./devNotes";
+import { PROSODIC, READINGS, TYPOS, type DevCheck } from "./devNotes";
+import { both } from "./devText";
 
-const NO_FILES = "The development Host writes no files";
+type UiNode = Node<Text>;
+
+const NO_FILES = both(
+  "The development Host writes no files",
+  "開発用のホストはファイルを書き出しません",
+);
 const SAMPLE_RATE = 8_000;
 const MORA_SECONDS = 0.15;
 const ENGINE = "http://127.0.0.1:50021";
-const SPEAKERS = ["Narration", "Speaker A", "Speaker B", "Speaker C"];
 const STYLES = [
-  { value: "1", label: "Test voice (low)", base: 4.6 },
-  { value: "2", label: "Test voice (high)", base: 5.4 },
+  { value: "1", label: both("Test voice (low)", "テスト用の声（低）"), base: 4.6 },
+  { value: "2", label: both("Test voice (high)", "テスト用の声（高）"), base: 5.4 },
 ];
 
 // Each value belongs to one plugin, as ext does. The Script itself is the row 0.
@@ -67,7 +66,7 @@ export type DevPlugin = {
 };
 
 const shortcut = (
-  title: string,
+  title: Text,
   keys: string | null,
   when: Shortcut["when"],
   surface: Surface,
@@ -84,7 +83,7 @@ const stack = (id: string, parent: string | null, direction: "row" | "column"): 
   kind: "stack",
   direction,
 });
-const button = (action: string, parent: string, label: string): UiNode => ({
+const button = (action: string, parent: string, label: Text): UiNode => ({
   id: action,
   parent,
   kind: "button",
@@ -95,9 +94,9 @@ const button = (action: string, parent: string, label: string): UiNode => ({
 const field = (
   slot: string,
   parent: string,
-  label: string,
-  value: string,
-  placeholder: string,
+  label: Text,
+  value: Text,
+  placeholder: Text,
   isMultiline = false,
 ): UiNode => ({
   id: slot,
@@ -114,13 +113,13 @@ const audio = (artifact: string, parent: string): UiNode => ({
   id: "audio",
   parent,
   kind: "audio",
-  label: "Play",
+  label: both("Play", "再生"),
   artifact,
   action: "synthesize",
   isReady: artifacts.has(artifact),
 });
 
-const caption = (id: string, parent: string, shown: string): UiNode => ({
+const caption = (id: string, parent: string, shown: Text): UiNode => ({
   id,
   parent,
   kind: "text",
@@ -128,9 +127,14 @@ const caption = (id: string, parent: string, shown: string): UiNode => ({
 });
 
 export const SPEAKER = "viiiv.plain-speaker";
-type Speaker = { id: string; name: string; voices?: Record<string, string> };
+type Speaker = { id: string; name: Text; voices?: Record<string, string> };
 export const castOf = (settings: Ext) => settings[SPEAKER] as Speaker[] | undefined;
-const usualCast = SPEAKERS.map((name): Speaker => ({ id: name, name }));
+const usualCast = [
+  both("Narration", "ナレーション"),
+  both("Speaker A", "話者 A"),
+  both("Speaker B", "話者 B"),
+  both("Speaker C", "話者 C"),
+].map((name): Speaker => ({ id: englishOf(name), name }));
 
 export const speaker: DevPlugin = {
   capabilities: [],
@@ -142,10 +146,16 @@ export const speaker: DevPlugin = {
         stack("root", null, "column"),
         ...cast.flatMap(({ id, name }) => [
           stack(`speaker:${id}`, "root", "row"),
-          field(`name:${id}`, `speaker:${id}`, "Speaker name", name, "Name"),
-          button(`remove:${id}`, `speaker:${id}`, "Remove"),
+          field(
+            `name:${id}`,
+            `speaker:${id}`,
+            both("Speaker name", "話者名"),
+            name,
+            both("Name", "名前"),
+          ),
+          button(`remove:${id}`, `speaker:${id}`, both("Remove", "削除")),
         ]),
-        button("add", "root", "Add speaker"),
+        button("add", "root", both("Add speaker", "話者を追加")),
       ];
     }
     const root = stack("root", null, "row");
@@ -162,7 +172,7 @@ export const speaker: DevPlugin = {
         parent: "root",
         kind: "toggle-group",
         slot: "speaker",
-        label: "Speaker",
+        label: both("Speaker", "話者"),
         values: cast.flatMap(({ id }) => (id === assigned ? [id] : [])),
         options: cast.map(({ id, name }) => ({ value: id, label: name })),
         isMultiple: false,
@@ -171,8 +181,9 @@ export const speaker: DevPlugin = {
   },
   act(_, action, { settings }) {
     const cast = castOf(settings) ?? usualCast;
-    const name = `Speaker ${cast.length + 1}`;
-    if (action === "add") return { ext: [...cast, { id: name, name }] };
+    const number = cast.length + 1;
+    const name = both(`Speaker ${number}`, `話者 ${number}`);
+    if (action === "add") return { ext: [...cast, { id: englishOf(name), name }] };
     return { ext: cast.filter(({ id }) => action !== `remove:${id}`) };
   },
   setSlot(_, slot, value, { settings }) {
@@ -181,7 +192,8 @@ export const speaker: DevPlugin = {
     if (slot === "add") {
       return { ext: [...cast, ...(value as string[]).map((it) => JSON.parse(it) as Speaker)] };
     }
-    if (typeof value !== "string" || value.trim() === "") throw "Enter a name";
+    if (typeof value !== "string" || value.trim() === "")
+      throw both("Enter a name", "名前を入力してください");
     return { ext: cast.map((it) => (slot === `name:${it.id}` ? { ...it, name: value } : it)) };
   },
 };
@@ -263,9 +275,30 @@ function voiceOf(ext: Ext, settings: Ext): Voice | undefined {
 export const voicevox: DevPlugin = {
   surfaces: ["speaker-picker", "settings-page", "line-row", "inspector"],
   shortcuts: [
-    shortcut("Get reading", "Mod+Shift+R", "line", "inspector", "read", "get-reading"),
-    shortcut("Make voice", "Mod+Shift+P", "line", "inspector", "synthesize", "make-voice"),
-    shortcut("Reset intonation", null, "line", "inspector", "reset", "reset-intonation"),
+    shortcut(
+      both("Get reading", "読みを取得"),
+      "Mod+Shift+R",
+      "line",
+      "inspector",
+      "read",
+      "get-reading",
+    ),
+    shortcut(
+      both("Make voice", "音声を作る"),
+      "Mod+Shift+P",
+      "line",
+      "inspector",
+      "synthesize",
+      "make-voice",
+    ),
+    shortcut(
+      both("Reset intonation", "抑揚を元に戻す"),
+      null,
+      "line",
+      "inspector",
+      "reset",
+      "reset-intonation",
+    ),
   ],
   capabilities: [
     { "read-ext": "speaker" },
@@ -287,14 +320,16 @@ export const voicevox: DevPlugin = {
     const { kind, text: line, ext } = row;
     const root = stack("root", null, "column");
     if (surface === "settings-page") {
-      const label = "Use the prosody from the viiiv Cloud";
+      const label = both("Use the prosody from the viiiv Cloud", "viiiv Cloud の韻律を使う");
       const value = !ignoresProsody(settings);
       return [
         root,
         { id: "use-prosody", parent: "root", kind: "switch", slot: "use-prosody", label, value },
       ];
     }
-    const list = hasSpeakers ? "Refresh voices" : "Load voices";
+    const list = hasSpeakers
+      ? both("Refresh voices", "声の一覧を更新")
+      : both("Load voices", "声の一覧を読み込む");
     if (surface === "speaker-picker") {
       const voices = hasSpeakers ? STYLES : [];
       return [
@@ -325,13 +360,23 @@ export const voicevox: DevPlugin = {
     if (!voice || line === "") return nodes;
     if (prosodyOf(row, {}) !== undefined) {
       const note = ignoresProsody(settings)
-        ? "The prosody from the viiiv Cloud is turned off in the script settings"
+        ? both(
+            "The prosody from the viiiv Cloud is turned off in the script settings",
+            "viiiv Cloud の韻律は、台本の設定でオフになっています",
+          )
         : isRead(voice, row, settings)
-          ? "Speaks with the prosody from the viiiv Cloud. The script settings can turn it off"
-          : "The prosody from the viiiv Cloud is not in the voice yet";
+          ? both(
+              "Speaks with the prosody from the viiiv Cloud. The script settings can turn it off",
+              "viiiv Cloud の韻律で話します。台本の設定でオフにできます",
+            )
+          : both(
+              "The prosody from the viiiv Cloud is not in the voice yet",
+              "viiiv Cloud の韻律は、まだ音声に反映されていません",
+            );
       nodes.push(caption("prosody", "root", note));
     }
-    if (!isRead(voice, row, settings)) return [...nodes, button("read", "root", "Get reading")];
+    if (!isRead(voice, row, settings))
+      return [...nodes, button("read", "root", both("Get reading", "読みを取得"))];
     const artifact = artifactOf(voice);
     nodes.push(
       {
@@ -348,7 +393,8 @@ export const voicevox: DevPlugin = {
       stack("controls", "root", "row"),
       audio(artifact, "controls"),
     );
-    if (voice.pitch) nodes.push(button("reset", "controls", "Reset intonation"));
+    if (voice.pitch)
+      nodes.push(button("reset", "controls", both("Reset intonation", "抑揚を元に戻す")));
     return nodes;
   },
   act(row, action, { settings }) {
@@ -361,14 +407,15 @@ export const voicevox: DevPlugin = {
         },
       };
     }
-    if (!voice) throw "Choose a voice";
+    if (!voice) throw both("Choose a voice", "声を選んでください");
     if (action === "read") {
       return { job: () => ({ ext: readAs(voice, row, settings) }) };
     }
     if (action === "reset") return { ext: { ...voice, pitch: undefined } };
     return {
       job() {
-        if (row.text.includes("!!")) throw "Can’t connect to VOICEVOX Engine";
+        if (row.text.includes("!!"))
+          throw both("Can’t connect to VOICEVOX Engine", "VOICEVOX Engine に接続できません");
         const read = isRead(voice, row, settings) ? voice : readAs(voice, row, settings);
         artifacts.set(artifactOf(read), synthesize(read.pitch ?? original(read)));
         return read === voice ? {} : { ext: read };
@@ -390,9 +437,9 @@ export const voicevox: DevPlugin = {
 
 const seconds = (ms: number | undefined) => (ms === undefined ? "" : String(ms / 1_000));
 
-const CHECKS: Record<string, { category: string; title: string }> = {
-  "check-typos": { category: "Typos", title: "Checking typos" },
-  "check-readings": { category: "Readings", title: "Checking readings" },
+const CHECKS: Record<string, { category: Text; title: Text }> = {
+  "check-typos": { category: TYPOS, title: both("Checking typos", "誤字のチェック") },
+  "check-readings": { category: READINGS, title: both("Checking readings", "読みのチェック") },
 };
 
 export const cloudCheck: DevPlugin = {
@@ -402,20 +449,52 @@ export const cloudCheck: DevPlugin = {
   ],
   surfaces: ["review-panel"],
   shortcuts: [
-    shortcut("Check typos", "Mod+Shift+T", "script", "review-panel", "check-typos"),
-    shortcut("Check readings", "Mod+Shift+Y", "script", "review-panel", "check-readings"),
-    shortcut("Check typos in this line", null, "line", "review-panel", "check-typos-line"),
-    shortcut("Check the reading of this line", null, "line", "review-panel", "check-readings-line"),
+    shortcut(
+      both("Check typos", "誤字をチェック"),
+      "Mod+Shift+T",
+      "script",
+      "review-panel",
+      "check-typos",
+    ),
+    shortcut(
+      both("Check readings", "読みをチェック"),
+      "Mod+Shift+Y",
+      "script",
+      "review-panel",
+      "check-readings",
+    ),
+    shortcut(
+      both("Check typos in this line", "この行の誤字をチェック"),
+      null,
+      "line",
+      "review-panel",
+      "check-typos-line",
+    ),
+    shortcut(
+      both("Check the reading of this line", "この行の読みをチェック"),
+      null,
+      "line",
+      "review-panel",
+      "check-readings-line",
+    ),
   ],
   render: (_, { selected = null }) => [
     stack("root", null, "row"),
-    button("check-typos", "root", "Check typos"),
-    button("check-readings", "root", "Check readings"),
+    button("check-typos", "root", both("Check typos", "誤字をチェック")),
+    button("check-readings", "root", both("Check readings", "読みをチェック")),
     ...(selected === null
       ? []
       : [
-          button("check-typos-line", "root", "Check typos in this line"),
-          button("check-readings-line", "root", "Check the reading of this line"),
+          button(
+            "check-typos-line",
+            "root",
+            both("Check typos in this line", "この行の誤字をチェック"),
+          ),
+          button(
+            "check-readings-line",
+            "root",
+            both("Check the reading of this line", "この行の読みをチェック"),
+          ),
         ]),
   ],
   act(_, action, { rows, selected }) {
@@ -424,15 +503,22 @@ export const cloudCheck: DevPlugin = {
     const wanted = rows.filter(
       ({ id, kind, text }) => kind === "line" && text !== "" && (!isLine || id === selected),
     );
-    if (wanted.length === 0) throw "There is nothing to check";
+    if (wanted.length === 0)
+      throw both("There is nothing to check", "チェックするものがありません");
     return { check: { category, title, rows: wanted.map(({ id }) => id) } };
   },
   setSlot: () => ({}),
 };
 
-const PROSODY_STYLES = ["Plain", "Happy", "Angry", "Sad", "Surprised", "Whispering", "Sleepy"].map(
-  (label) => ({ value: label.toLowerCase(), label }),
-);
+const PROSODY_STYLES = [
+  both("Plain", "標準"),
+  both("Happy", "喜び"),
+  both("Angry", "怒り"),
+  both("Sad", "悲しみ"),
+  both("Surprised", "驚き"),
+  both("Whispering", "ささやき"),
+  both("Sleepy", "眠たげ"),
+].map((label) => ({ value: englishOf(label).toLowerCase(), label }));
 
 type Word = { surface: string; reading: string; accent: string };
 type Setup = { style?: string; words?: Record<string, Word> };
@@ -440,10 +526,10 @@ const setupOf = (settings: Ext) => (settings[PROSODY] ?? {}) as Setup;
 
 function chooseStyle(style: string | undefined): UiNode[] {
   const isOwn = style !== undefined && !PROSODY_STYLES.some(({ value }) => value === style);
-  const own = isOwn ? [{ value: "own", label: "Own words" }] : [];
+  const own = isOwn ? [{ value: "own", label: both("Own words", "自由記述") }] : [];
   return [
     stack("styles", "root", "row"),
-    caption("style-label", "styles", "Style"),
+    caption("style-label", "styles", both("Style", "スタイル")),
     {
       id: "style",
       parent: "styles",
@@ -455,9 +541,9 @@ function chooseStyle(style: string | undefined): UiNode[] {
     field(
       "own-style",
       "root",
-      "Style in own words",
+      both("Style in own words", "スタイルを文章で指定"),
       isOwn ? style : "",
-      "Calm and slow, in Japanese",
+      both("Calm and slow, in Japanese", "落ち着いて、ゆっくりと"),
     ),
   ];
 }
@@ -476,22 +562,31 @@ function extract(row: DevRow, settings: Ext): Prosodic {
   return { ...line, isOff: undefined, prosody, unreadable: undefined };
 }
 
-const CANNOT_READ =
-  "The viiiv Cloud can’t read this line. Change the text or add its words to the dictionary";
+const CANNOT_READ = both(
+  "The viiiv Cloud can’t read this line. Change the text or add its words to the dictionary",
+  "viiiv Cloud はこの行を読めません。台詞を変えるか、単語を辞書に追加してください",
+);
+const IS_OFF = both("The prosody is turned off", "韻律はオフになっています");
+const IS_FRESH = both("The prosody is up to date", "韻律は最新です");
+const TEXT_CHANGED = both(
+  "The text has changed, so the prosody is not used. Extract it again",
+  "台詞が変わったため、韻律は使われません。もう一度抽出してください",
+);
 const isUnreadable = (row: DevRow) => row.text.includes("???");
 
 function stateOf(row: DevRow, settings: Ext) {
   const { prosody, isOff, unreadable } = prosodicOf(row.ext);
   if (!isOff && unreadable === row.text) return CANNOT_READ;
-  if (!prosody) return "No prosody yet";
-  if (isOff) return "The prosody is turned off";
-  if (prosody.text !== row.text) {
-    return "The text has changed, so the prosody is not used. Extract it again";
-  }
+  if (!prosody) return both("No prosody yet", "韻律はまだありません");
+  if (isOff) return IS_OFF;
+  if (prosody.text !== row.text) return TEXT_CHANGED;
   const { style, words } = extract(row, settings).prosody!;
   return prosody.style === style && prosody.words === words
-    ? "The prosody is up to date"
-    : "The style or the dictionary has changed. Extract the prosody again to hear it";
+    ? IS_FRESH
+    : both(
+        "The style or the dictionary has changed. Extract the prosody again to hear it",
+        "スタイルか辞書が変わりました。反映するには韻律をもう一度抽出してください",
+      );
 }
 
 const heard = (row: DevRow, settings: Ext): Prosodic =>
@@ -501,28 +596,63 @@ export const cloudProsody: DevPlugin = {
   capabilities: [{ "call-cloud": ["/v1/prosody/extract"] }],
   surfaces: ["inspector", "review-panel", "settings-page"],
   shortcuts: [
-    shortcut("Extract prosody", null, "script", "review-panel", "extract-all", "extract"),
-    shortcut("Extract prosody of this line", null, "line", "inspector", "extract", "extract-line"),
+    shortcut(
+      both("Extract prosody", "韻律を抽出"),
+      null,
+      "script",
+      "review-panel",
+      "extract-all",
+      "extract",
+    ),
+    shortcut(
+      both("Extract prosody of this line", "この行の韻律を抽出"),
+      null,
+      "line",
+      "inspector",
+      "extract",
+      "extract-line",
+    ),
   ],
   render(row, { surface, settings }) {
     const root = stack("root", null, "column");
-    if (surface === "review-panel") return [root, button("extract-all", "root", "Extract prosody")];
+    if (surface === "review-panel")
+      return [root, button("extract-all", "root", both("Extract prosody", "韻律を抽出"))];
     if (surface === "settings-page") {
       const { style, words = {} } = setupOf(settings);
-      const note =
-        "Dictionary. The accent is the mora after which the pitch falls, or 0 if it stays";
+      const note = both(
+        "Dictionary. The accent is the mora after which the pitch falls, or 0 if it stays",
+        "辞書。アクセントには、直後で音が下がるモーラの番号を入れます。下がらない語は 0 です",
+      );
       return [
         root,
         ...chooseStyle(style),
         caption("dictionary", "root", note),
         ...Object.entries(words).flatMap(([id, { surface: word, reading, accent }]) => [
           stack(`word:${id}`, "root", "row"),
-          field(`surface:${id}`, `word:${id}`, "Word", word, "As in the text"),
-          field(`reading:${id}`, `word:${id}`, "Reading", reading, "In kana"),
-          field(`accent:${id}`, `word:${id}`, "Accent", accent, "Automatic"),
-          button(`remove-word:${id}`, `word:${id}`, "Remove"),
+          field(
+            `surface:${id}`,
+            `word:${id}`,
+            both("Word", "単語"),
+            word,
+            both("As in the text", "台詞での表記"),
+          ),
+          field(
+            `reading:${id}`,
+            `word:${id}`,
+            both("Reading", "読み"),
+            reading,
+            both("In kana", "かな"),
+          ),
+          field(
+            `accent:${id}`,
+            `word:${id}`,
+            both("Accent", "アクセント"),
+            accent,
+            both("Automatic", "自動"),
+          ),
+          button(`remove-word:${id}`, `word:${id}`, both("Remove", "削除")),
         ]),
-        button("add-word", "root", "Add word"),
+        button("add-word", "root", both("Add word", "単語を追加")),
       ];
     }
     if (row.kind === "section") return [root];
@@ -534,16 +664,22 @@ export const cloudProsody: DevPlugin = {
         parent: "root",
         kind: "switch",
         slot: "use",
-        label: "Use for the voice",
+        label: both("Use for the voice", "音声に使う"),
         value: !isOff,
       });
     }
     if (row.text === "" && !prosody) return nodes;
     nodes.push(stack("controls", "root", "row"));
     if (row.text !== "") {
-      nodes.push(button("extract", "controls", prosody ? "Extract again" : "Extract prosody"));
+      nodes.push(
+        button(
+          "extract",
+          "controls",
+          prosody ? both("Extract again", "もう一度抽出") : both("Extract prosody", "韻律を抽出"),
+        ),
+      );
     }
-    if (prosody) nodes.push(button("clear", "controls", "Clear prosody"));
+    if (prosody) nodes.push(button("clear", "controls", both("Clear prosody", "韻律を消去")));
     return nodes;
   },
   act(row, action, { rows, settings }) {
@@ -560,20 +696,21 @@ export const cloudProsody: DevPlugin = {
       const lines = rows.filter(({ kind, text }) => kind === "line" && text !== "");
       const reasonOf = (line: DevRow) => {
         const state = stateOf(line, settings);
-        if (state === CANNOT_READ) return "the viiiv Cloud can’t read these lines";
-        if (state.endsWith("up to date")) return "prosody is up to date";
-        return state.endsWith("turned off") ? "prosody is turned off" : null;
+        if (state === CANNOT_READ)
+          return both("the viiiv Cloud can’t read these lines", "viiiv Cloud が読めない行です");
+        if (state === IS_FRESH) return both("prosody is up to date", "韻律が最新です");
+        return state === IS_OFF ? both("prosody is turned off", "韻律がオフです") : null;
       };
       const wanted = lines.filter((line) => reasonOf(line) === null);
-      const counts = new Map<string, number>();
+      const counts = new Map<Text, number>();
       for (const line of lines) {
         const reason = reasonOf(line);
         if (reason !== null) counts.set(reason, (counts.get(reason) ?? 0) + 1);
       }
       return {
         check: {
-          category: "Prosody",
-          title: "Extracting prosody",
+          category: PROSODIC,
+          title: both("Extracting prosody", "韻律の抽出"),
           rows: wanted.map(({ id }) => id),
           maxRows: 32,
           skipped: [...counts].map(([reason, count]) => ({ reason, count })),
@@ -609,7 +746,7 @@ export const timeline: DevPlugin = {
   render: ({ ext }, { rows }) => [
     stack("root", null, "column"),
     stack("time", "root", "row"),
-    caption("label", "time", "Position"),
+    caption("label", "time", both("Position", "再生位置")),
     {
       id: "position",
       parent: "time",
@@ -626,8 +763,20 @@ export const timeline: DevPlugin = {
       .flatMap(({ id, text: line, time }) => [
         stack(`row:${id}`, "root", "row"),
         caption(`text:${id}`, `row:${id}`, line),
-        field(`startMs:${id}`, `row:${id}`, "Start", seconds(time?.startMs), "s"),
-        field(`endMs:${id}`, `row:${id}`, "End", seconds(time?.endMs), "s"),
+        field(
+          `startMs:${id}`,
+          `row:${id}`,
+          both("Start", "開始"),
+          seconds(time?.startMs),
+          both("s", "秒"),
+        ),
+        field(
+          `endMs:${id}`,
+          `row:${id}`,
+          both("End", "終了"),
+          seconds(time?.endMs),
+          both("s", "秒"),
+        ),
       ]),
   ],
   act: () => ({}),
@@ -637,9 +786,10 @@ export const timeline: DevPlugin = {
     const { [end]: _old, ...time } =
       rows.find((row) => row.id === Number(id))?.time ?? ({} as Time);
     const ms = Math.round(Number(value) * 1_000);
-    if (Number.isNaN(ms)) throw "Enter a time in seconds";
+    if (Number.isNaN(ms)) throw both("Enter a time in seconds", "時刻を秒で入力してください");
     const next: Time = value ? { ...time, [end]: ms } : time;
-    if ((next.endMs ?? Infinity) < (next.startMs ?? 0)) throw "The end would come before the start";
+    if ((next.endMs ?? Infinity) < (next.startMs ?? 0))
+      throw both("The end would come before the start", "終了が開始より前になります");
     return { time: { row: Number(id), time: next } };
   },
 };
@@ -649,7 +799,15 @@ type Subtitle = { format: string; skip: boolean; draft?: string };
 export const subtitle: DevPlugin = {
   capabilities: [],
   surfaces: ["export-target"],
-  shortcuts: [shortcut("Export subtitles", "Mod+Shift+S", "script", "export-target", "export")],
+  shortcuts: [
+    shortcut(
+      both("Export subtitles", "字幕を書き出す"),
+      "Mod+Shift+S",
+      "script",
+      "export-target",
+      "export",
+    ),
+  ],
   render({ ext }) {
     const { format, skip, draft } = subtitleOf(ext);
     return [
@@ -659,7 +817,7 @@ export const subtitle: DevPlugin = {
         parent: "root",
         kind: "toggle-group",
         slot: "format",
-        label: "Format",
+        label: both("Format", "形式"),
         values: [format],
         options: ["SRT", "VTT"].map((label) => ({ value: label.toLowerCase(), label })),
         isMultiple: false,
@@ -669,19 +827,21 @@ export const subtitle: DevPlugin = {
         parent: "root",
         kind: "switch",
         slot: "skip",
-        label: "Skip lines without a time",
+        label: both("Skip lines without a time", "時刻のない行を飛ばす"),
         value: skip,
       },
-      button("export", "root", "Export"),
+      button("export", "root", both("Export", "書き出す")),
       field(
         "paste",
         "root",
-        "Import SRT / VTT",
+        both("Import SRT / VTT", "SRT / VTT を読み込む"),
         draft ?? "",
-        "Paste the contents of a subtitle file",
+        both("Paste the contents of a subtitle file", "字幕ファイルの内容を貼り付けてください"),
         true,
       ),
-      ...(draft ? [button("import", "root", "Add to the end of the script")] : []),
+      ...(draft
+        ? [button("import", "root", both("Add to the end of the script", "台本の末尾に追加"))]
+        : []),
     ];
   },
   act({ ext }, action) {
@@ -705,12 +865,24 @@ const subtitleOf = (ext: DevRow["ext"]) =>
 export const audioExport: DevPlugin = {
   capabilities: ["read-voices"],
   surfaces: ["export-target"],
-  shortcuts: [shortcut("Export audio", "Mod+Shift+A", "script", "export-target", "export")],
+  shortcuts: [
+    shortcut(
+      both("Export audio", "音声を書き出す"),
+      "Mod+Shift+A",
+      "script",
+      "export-target",
+      "export",
+    ),
+  ],
   render({ ext }) {
     const { gap = 0.3, skip = false } = (ext["viiiv.audio-export"] ?? {}) as AudioExport;
     return [
       stack("root", null, "column"),
-      caption("gap-label", "root", `Gap between lines ${gap.toFixed(1)} s`),
+      caption(
+        "gap-label",
+        "root",
+        both(`Gap between lines ${gap.toFixed(1)} s`, `行の間 ${gap.toFixed(1)} 秒`),
+      ),
       {
         id: "gap",
         parent: "root",
@@ -726,10 +898,10 @@ export const audioExport: DevPlugin = {
         parent: "root",
         kind: "switch",
         slot: "skip",
-        label: "Skip lines without audio",
+        label: both("Skip lines without audio", "音声のない行を飛ばす"),
         value: skip,
       },
-      button("export", "root", "Export WAV"),
+      button("export", "root", both("Export WAV", "WAV を書き出す")),
     ];
   },
   act: () => ({ file: "default.wav" }),
@@ -747,16 +919,30 @@ export const templates: DevPlugin = {
   surfaces: ["settings-page", "plugin-page"],
   render(_, { surface }) {
     const isSettings = surface === "settings-page";
-    const [action, label] = isSettings ? ["apply", "Use in this script"] : ["remove", "Remove"];
+    const [action, label] = isSettings
+      ? ["apply", both("Use in this script", "この台本に適用")]
+      : ["remove", both("Remove", "削除")];
     return [
       stack("root", null, "column"),
-      ...(saved.size === 0 ? [caption("empty", "root", "No templates yet")] : []),
+      ...(saved.size === 0
+        ? [caption("empty", "root", both("No templates yet", "テンプレートはまだありません"))]
+        : []),
       ...[...saved.keys()].flatMap((name) => [
         stack(`template:${name}`, "root", "row"),
         caption(`name:${name}`, `template:${name}`, name),
         button(`${action}:${name}`, `template:${name}`, label!),
       ]),
-      ...(isSettings ? [field("save", "root", "Save as template", "", "Template name")] : []),
+      ...(isSettings
+        ? [
+            field(
+              "save",
+              "root",
+              both("Save as template", "テンプレートとして保存"),
+              "",
+              both("Template name", "テンプレート名"),
+            ),
+          ]
+        : []),
     ];
   },
   act(_, action) {
@@ -771,7 +957,7 @@ export const templates: DevPlugin = {
   },
 };
 
-const EVERYWHERE = Object.keys(SURFACES) as Surface[];
+const EVERYWHERE = Object.keys(wordsOf("en").surfaces) as Surface[];
 
 // Shows something at every surface, to see that each has its place.
 export const everywhere: DevPlugin = {
@@ -779,18 +965,40 @@ export const everywhere: DevPlugin = {
   surfaces: EVERYWHERE,
   // The app keeps both keys for itself.
   shortcuts: [
-    shortcut("Apply", "Mod+Z", "row", "inspector", "accept"),
-    shortcut("Apply to the script", "Mod+D", "script", "bottom-panel", "accept", "apply"),
+    shortcut(both("Apply", "適用"), "Mod+Z", "row", "inspector", "accept"),
+    shortcut(
+      both("Apply to the script", "台本に適用"),
+      "Mod+D",
+      "script",
+      "bottom-panel",
+      "accept",
+      "apply",
+    ),
   ],
   render: ({ kind, ext }, { surface }) => [
     stack("root", null, surface.startsWith("line-") ? "row" : "column"),
     ...(kind === "section" && surface.startsWith("line-")
       ? []
       : [
-          caption("text", "root", `Example: ${SURFACES[surface]}`),
+          caption(
+            "text",
+            "root",
+            both(
+              `Example: ${wordsOf("en").surfaces[surface]}`,
+              `例：${wordsOf("ja").surfaces[surface]}`,
+            ),
+          ),
           ...(surface === "line-row"
             ? []
-            : [button("accept", "root", ext["com.example.everywhere"] ? "Applied" : "Apply")]),
+            : [
+                button(
+                  "accept",
+                  "root",
+                  ext["com.example.everywhere"]
+                    ? both("Applied", "適用済み")
+                    : both("Apply", "適用"),
+                ),
+              ]),
         ]),
   ],
   act: () => ({ ext: true }),

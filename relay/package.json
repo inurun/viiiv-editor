@@ -15,6 +15,7 @@
   "devDependencies": {
     "@types/node": "~26.6.0",
     "@viiiv/client": "workspace:*",
+    "@viiiv/i18n": "workspace:*",
     "@viiiv/remote": "workspace:*",
     "cf": "^1.4.0",
     "typescript": "~6.0.3",

@@ -7,6 +7,7 @@ mod link;
 mod pairing;
 mod remote;
 mod store;
+mod texts;
 mod wire;
 
 pub use grant::{Grant, Scope};

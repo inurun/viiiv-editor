@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { englishOf } from "@viiiv/i18n";
 import { NO_REVIEW } from "@viiiv/client";
 
 import { createScript, createShows, type RowsMessage } from "../src/script.ts";
@@ -55,7 +56,7 @@ test("a request that the Host would hang up on is refused here, and the next one
   // Three bytes each, so the number of characters alone would let it through.
   const large = "あ".repeat(400_000);
   assert.equal(await insert(1, "line", [large]), null);
-  assert.match(error.get(), /smaller parts/);
+  assert.match(englishOf(error.get()), /smaller parts/);
   assert.deepEqual([sent.length, waiting.get(), script.isSettled()], [before, 0, true]);
   slots.input("text:1", large);
   await slots.commit("text:1");
@@ -113,7 +114,7 @@ test("several rows are changed by one request, and their texts are told only if 
   assert.deepEqual(await texts([2, 1]), ["1", "2"]);
   assert.equal(error.get(), "");
   assert.equal(await texts([1, 9]), null);
-  assert.match(error.get(), /not loaded/);
+  assert.match(englishOf(error.get()), /not loaded/);
 });
 
 test("the list of notes is asked for with the rows, and what is chosen in it is sent once", async () => {

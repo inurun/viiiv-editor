@@ -1,5 +1,4 @@
 import {
-  ROLES,
   textSlot,
   usePeople,
   useRow,
@@ -8,6 +7,7 @@ import {
   useValue,
   type Workspace,
 } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { Button, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { PanelView } from "./PanelView";
@@ -43,6 +43,7 @@ export function Editor({ workspace, isOnline, host }: Props) {
 }
 
 function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+  const t = useWords();
   const { insert, remove, undo, redo } = workspace;
   const selected = useSelected(workspace.selection);
   const waiting = useValue(workspace.waiting);
@@ -54,28 +55,27 @@ function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
         <Button
           disabled={!isOnline}
           onPress={() => void insert(selected, "line", [""])}
-          title="行を追加"
+          title={t.mobile.addLine}
         />
         <Button
           disabled={!isOnline || selected === null}
           onPress={() => selected !== null && void remove([selected])}
-          title="削除"
+          title={t.delete}
         />
-        <Button disabled={!isOnline} onPress={undo} title="元に戻す" />
-        <Button disabled={!isOnline} onPress={redo} title="やり直す" />
-        <Text accessibilityLabel={waiting > 0 ? "保存中" : "保存済み"}>
+        <Button disabled={!isOnline} onPress={undo} title={t.commands["core.undo"]} />
+        <Button disabled={!isOnline} onPress={redo} title={t.commands["core.redo"]} />
+        <Text accessibilityLabel={waiting > 0 ? t.mobile.saving : t.mobile.saved}>
           {waiting > 0 ? "…" : "✓"}
         </Text>
       </View>
       {people.length > 0 && (
         <Text style={styles.people}>
-          開いている人：
-          {people.map(({ name, role }) => `${name}（${ROLES[role]}）`).join("、")}
+          {t.mobile.people(t.list(people.map(({ name, role }) => t.aside(name, t.roles[role]))))}
         </Text>
       )}
       {error !== "" && (
         <Text accessibilityRole="alert" style={styles.error}>
-          {error}
+          {t.say(error)}
         </Text>
       )}
     </View>
@@ -83,6 +83,7 @@ function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
 }
 
 function Selected({ workspace, isOnline, host }: Props) {
+  const t = useWords();
   const { rows, slots } = workspace;
   const selected = useSelected(workspace.selection);
   const row = useRow(rows, selected);
@@ -93,7 +94,7 @@ function Selected({ workspace, isOnline, host }: Props) {
       {/* A reused input could deliver an unconfirmed IME composition to the next row. */}
       {row && (
         <TextInput
-          accessibilityLabel="台詞"
+          accessibilityLabel={t.editor.line}
           editable={isOnline}
           key={selected}
           onChangeText={(text) => slots.input(key, text)}

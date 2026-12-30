@@ -225,7 +225,8 @@ fn render(
     context: &api::Context,
 ) -> Result<UiTree> {
     let nodes = sandbox.render(view, context)?;
-    let nodes: Vec<_> = nodes.into_iter().map(UiNode::from).collect();
+    let nodes = nodes.into_iter().map(UiNode::try_from);
+    let nodes = nodes.collect::<Result<Vec<_>>>()?;
     let artifacts = access.place(Folder::Artifacts);
     let has = |path: &str| matches!(artifacts.find(path), Ok(Some(_)));
     UiTree::try_from(nodes)?.mark_ready(has)

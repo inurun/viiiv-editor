@@ -1,3 +1,4 @@
+import type { Catalog, Text, Words } from "@viiiv/i18n";
 import type { UiNode } from "@viiiv/ui-tree";
 
 import type { Note } from "./notes.ts";
@@ -7,23 +8,7 @@ export type Kind = "line" | "section";
 // `time` is missing if neither its start nor its end is set, and `notes` if there are none.
 export type Row = { id: number; kind: Kind; text: string; time?: Time; notes?: Note[] };
 
-export const SURFACES = {
-  "speaker-picker": "Speakers",
-  "line-form": "Line form",
-  "line-row": "Line marks",
-  "line-popover": "Proposals",
-  inspector: "Inspector",
-  drawer: "Fine-tune",
-  "bottom-panel": "Timeline",
-  "timeline-track": "Tracks",
-  "review-panel": "Checks",
-  "mode-view": "Mode",
-  "export-target": "Export",
-  "settings-page": "Script settings",
-  "plugin-page": "Plugin",
-  modal: "Dialog",
-};
-export type Surface = keyof typeof SURFACES;
+export type Surface = keyof Catalog["surfaces"];
 
 // They show what belongs to other Scripts too, so the Host answers nobody else there.
 const FOR_OWNERS: readonly Surface[] = ["settings-page", "plugin-page"];
@@ -60,16 +45,65 @@ export type ExportView = {
   atMs?: number;
 };
 
-export type PluginPanel = {
+// `T` is `Text` as it comes from the Host, which knows of no language.
+export type PluginPanel<T = string> = {
   plugin: string;
-  tree: UiNode[] | null;
-  error: string | null;
+  tree: UiNode<T>[] | null;
+  error: T | null;
   isStopped: boolean;
   isBusy: boolean;
   export?: ExportView;
 };
 // `row` is what the view is about, which is null if that is the Script.
-export type Panel = { ver: number; view: SurfaceView; row: Row | null; plugins: PluginPanel[] };
+export type Panel<T = string> = {
+  ver: number;
+  view: SurfaceView;
+  row: Row | null;
+  plugins: PluginPanel<T>[];
+};
+
+function nodeIn({ say }: Words, node: UiNode<Text>): UiNode {
+  switch (node.kind) {
+    case "text":
+      return { ...node, text: say(node.text) };
+    case "button":
+    case "audio":
+    case "switch":
+      return { ...node, label: say(node.label) };
+    case "select":
+      return { ...node, options: optionsIn(say, node.options) };
+    case "toggle-group":
+      return { ...node, label: say(node.label), options: optionsIn(say, node.options) };
+    case "text-field":
+      return {
+        ...node,
+        label: say(node.label),
+        value: say(node.value),
+        placeholder: say(node.placeholder),
+      };
+    default:
+      return node;
+  }
+}
+
+const optionsIn = (say: Words["say"], options: readonly { value: string; label: Text }[]) =>
+  options.map(({ value, label }) => ({ value, label: say(label) }));
+
+const shown = new WeakMap<Panel<Text>, { t: Words; panel: Panel }>();
+
+// The panel in one language. It is the same one until the Host sends another or the language changes.
+export function panelIn(t: Words, panel: Panel<Text>): Panel {
+  const known = shown.get(panel);
+  if (known?.t === t) return known.panel;
+  const plugins = panel.plugins.map((it) => ({
+    ...it,
+    tree: it.tree && it.tree.map((node) => nodeIn(t, node)),
+    error: it.error && t.say(it.error),
+  }));
+  const made = { ...panel, plugins };
+  shown.set(panel, { t, panel: made });
+  return made;
+}
 
 export type SlotTarget =
   | { type: "text"; row: number }

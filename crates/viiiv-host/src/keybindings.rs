@@ -6,10 +6,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
 use tracing::warn;
-use viiiv_plugin_host::Keys;
+use viiiv_plugin_host::{Keys, Text};
 
 use crate::desk::{Reported, Watchers};
 use crate::private::save_private;
+use crate::texts;
 
 /// More than `MAX_COMMANDS` need.
 const MAX_BYTES: u64 = 1 << 20;
@@ -46,7 +47,7 @@ impl Keybindings {
     /// `None` leaves the command without keys.
     pub fn choose(&self, command: String, keys: Option<Keys>) -> Reported<()> {
         if !is_command(&command) {
-            return Err(format!("not a command: {command:?}"));
+            return Err(texts::not_a_command(&command));
         }
         self.change(|chosen| {
             chosen.insert(command, keys);
@@ -75,10 +76,10 @@ impl Keybindings {
             let mut chosen = self.read()?;
             change(&mut chosen);
             if chosen.len() > MAX_COMMANDS {
-                return Err("too many commands have keys of their own".to_owned());
+                return Err(texts::too_many_keys());
             }
-            let json = serde_json::to_vec_pretty(&chosen).map_err(|error| error.to_string())?;
-            save_private(&self.path, &json).map_err(|error| error.to_string())?;
+            let json = serde_json::to_vec_pretty(&chosen).map_err(io::Error::from)?;
+            save_private(&self.path, &json).map_err(Text::from)?;
         }
         self.watchers.tell();
         Ok(())
@@ -91,14 +92,14 @@ impl Keybindings {
         match read {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Chosen::new()),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => return Err(error.into()),
         }
         let is_whole = json.len() as u64 <= MAX_BYTES;
         let entries = is_whole.then(|| serde_json::from_slice(&json).ok());
         let Some(entries): Option<BTreeMap<String, Value>> = entries.flatten() else {
             warn!("damaged keybindings set aside");
             let aside = self.path.with_added_extension("damaged");
-            fs::rename(&self.path, aside).map_err(|error| error.to_string())?;
+            fs::rename(&self.path, aside).map_err(Text::from)?;
             return Ok(Chosen::new());
         };
         let count = entries.len();

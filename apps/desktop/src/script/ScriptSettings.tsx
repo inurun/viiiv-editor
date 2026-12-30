@@ -1,6 +1,7 @@
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { SURFACES, type Workspace } from "@viiiv/client";
+import { type Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import { PluginPanels, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
@@ -31,6 +32,7 @@ export function ScriptSettings({
   initial?: string;
   isNew?: boolean;
 }) {
+  const t = useWords();
   const pages = usePluginsAt("settings-page") ?? [];
   const canGetPlugins = usePluginsAt("speaker-picker") !== null;
   const speakers = useSpeakers();
@@ -43,28 +45,28 @@ export function ScriptSettings({
       isOpen={isOpen}
       onOpenChange={setIsOpen}
       shape="panes"
-      title={isNew ? "New script" : "Script settings"}
+      title={isNew ? t.scriptPage.create : t.scriptPage.settings}
     >
       <Tabs
         initial={initial}
         isVertical
-        label="Script settings"
+        label={t.scriptPage.settings}
         tabs={[
           {
             id: "speakers",
-            label: "Speakers",
+            label: t.speakers,
             content: (
               <>
                 <div className="title">
-                  <h2>Speakers</h2>
+                  <h2>{t.speakers}</h2>
                   <Button look="quiet" onClick={() => setIsAdding(true)}>
                     <MagnifyingGlassIcon />
-                    Find voices
+                    {t.scriptPage.findVoices}
                   </Button>
                   {canGetPlugins && (
                     <Button look="quiet" onClick={getPlugins}>
                       <PlusIcon />
-                      Get Plugins
+                      {t.plugin.get}
                     </Button>
                   )}
                 </div>
@@ -74,10 +76,10 @@ export function ScriptSettings({
           },
           ...pages.map(({ id, name }) => ({
             id,
-            label: name,
+            label: t.say(name),
             content: (
               <>
-                <h2>{name}</h2>
+                <h2>{t.say(name)}</h2>
                 <PluginPanels {...shown} only={[id]} shape="bare" surface="settings-page" />
               </>
             ),
@@ -86,7 +88,7 @@ export function ScriptSettings({
             ? [
                 {
                   id: "modal",
-                  label: SURFACES.modal,
+                  label: t.surfaces.modal,
                   content: <PluginPanels {...shown} surface="modal" />,
                 },
               ]
@@ -95,10 +97,10 @@ export function ScriptSettings({
       />
       {(isNew || session) && (
         <div className="actions">
-          {session && <Button onClick={session.flush}>Write to file now</Button>}
+          {session && <Button onClick={session.flush}>{t.scriptPage.writeNow}</Button>}
           {isNew && (
             <Button look="strong" onClick={() => setIsOpen(false)}>
-              Create
+              {t.create}
             </Button>
           )}
         </div>

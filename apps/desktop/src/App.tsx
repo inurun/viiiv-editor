@@ -19,10 +19,10 @@ const queries = new QueryClient({
 
 export function App() {
   const [subject, setSubject] = useState<Subject | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {
-    ipc.subject().then(setSubject, (reason) => setError(String(reason)));
+    ipc.subject().then(setSubject, setError);
   }, []);
 
   return (

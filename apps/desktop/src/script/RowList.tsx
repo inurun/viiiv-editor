@@ -4,8 +4,6 @@ import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
   formatClock,
-  plural,
-  ROLES,
   textSlot,
   TOP,
   useIsSelected,
@@ -23,6 +21,7 @@ import {
   type View,
   type Workspace,
 } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { rangeAround, visibleRange } from "@viiiv/ui-tree";
 import {
   memo,
@@ -108,6 +107,7 @@ export function RowList({
   onScroll: (index: number) => void;
   ref: RefObject<HTMLDivElement | null>;
 }) {
+  const t = useWords();
   const { rows } = workspace;
   const [moves] = useState(createMoves);
   const stopDrag = useRef(() => {});
@@ -198,7 +198,7 @@ export function RowList({
 
   return (
     <div
-      aria-label={`Script (${plural(view.total, "row")})`}
+      aria-label={t.editor.script(view.total)}
       className="rows"
       onPointerDown={({ button, pointerType, target, clientX, clientY }) => {
         if (!isOnline || button !== 0 || pointerType === "touch" || !ref.current) return;
@@ -222,7 +222,7 @@ export function RowList({
             {isOnline && view.start === 0 && view.total > 0 && after !== TOP && (
               <InsertButton
                 isTop
-                label="Insert a line at the start"
+                label={t.editor.insertFirst}
                 run={() => actions.writeBefore(view.ids[0]!, "line")}
               />
             )}
@@ -290,6 +290,7 @@ function RowMenu({
   rows: Workspace["rows"];
   children: ReactNode;
 }) {
+  const t = useWords();
   const [row, setRow] = useState<number | null>(null);
   const picked = usePicks(picks);
   // The menu of a picked row is about all of them.
@@ -319,7 +320,7 @@ function RowMenu({
         ...(playFrom
           ? [
               {
-                label: "Play from here",
+                label: t.commands["editor.playFromHere"],
                 keys: keys.play,
                 isDisabled,
                 run: on(playFrom),
@@ -327,55 +328,55 @@ function RowMenu({
             ]
           : []),
         {
-          label: "Copy",
+          label: t.copy,
           keys: keys.copy,
           isDisabled: row === null,
           run: () => actions.copy(chosen),
         },
         {
-          label: "Duplicate",
+          label: t.commands["editor.duplicateLines"],
           keys: keys.duplicate,
           isDisabled,
           run: () => void actions.duplicate(chosen),
         },
         {
-          label: "Merge",
+          label: t.editor.merge,
           keys: keys.merge,
           isDisabled: isDisabled || !canMerge,
           run: () => void actions.merge(chosen),
         },
         {
-          label: "Move up",
+          label: t.commands["editor.moveLinesUp"],
           keys: keys.up,
           isDisabled: isDisabled || above === null,
           run: () => void actions.shift(chosen, -1),
         },
         {
-          label: "Move down",
+          label: t.commands["editor.moveLinesDown"],
           keys: keys.down,
           isDisabled: isDisabled || below === null,
           run: () => void actions.shift(chosen, 1),
         },
         {
-          label: "Add line above",
+          label: t.commands["editor.insertLineAbove"],
           keys: keys.above,
           isDisabled,
           run: on((id) => actions.writeBefore(id, "line")),
         },
         {
-          label: "Add line below",
+          label: t.commands["editor.insertLineBelow"],
           keys: keys.below,
           isDisabled,
           run: on((id) => actions.writeAfter(id, "line")),
         },
         {
-          label: "Section from here",
+          label: t.commands["editor.insertSectionAbove"],
           keys: keys.section,
           isDisabled,
           run: on((id) => actions.writeBefore(id, "section")),
         },
         {
-          label: isOne ? "Delete" : `Delete ${plural(chosen.length, "line")}`,
+          label: isOne ? t.delete : t.editor.deleteLines(chosen.length),
           keys: keys.remove,
           isDisabled,
           run: () => void actions.remove(chosen),
@@ -405,6 +406,7 @@ const Line = memo(function Line({
   heard,
   moves,
 }: ListProps & { id: number; hasMarks: boolean; moves: Moves }) {
+  const t = useWords();
   const { rows, slots, selection, people, select } = workspace;
   const key = textSlot(id);
   const row = useRow(rows, id);
@@ -429,12 +431,12 @@ const Line = memo(function Line({
     >
       {(isLine || row.time?.startMs !== undefined) && (
         <button
-          aria-label={`Start of row ${id}`}
+          aria-label={t.editor.startOf(id)}
           className="start time note"
           disabled={!isOnline}
           onClick={() => actions.editStart(id)}
           tabIndex={-1}
-          title={row.time?.startMs === undefined ? "Set the start" : "Change the start"}
+          title={row.time?.startMs === undefined ? t.editor.setStart : t.editor.changeStart}
           type="button"
         >
           {row.time?.startMs === undefined ? "–:––" : formatClock(row.time.startMs)}
@@ -449,7 +451,7 @@ const Line = memo(function Line({
       </Avatar>
       <span className="text">
         <input
-          aria-label={`row ${id}`}
+          aria-label={t.editor.rowLabel(id)}
           data-editing={slot?.state === "editing" || undefined}
           onBlur={() => slots.commit(key)}
           onChange={(event) => slots.input(key, event.target.value)}
@@ -463,7 +465,7 @@ const Line = memo(function Line({
             void slots.commit(key);
             actions.writeAfter(id, "line");
           }}
-          placeholder={isLine ? "Line" : "Section"}
+          placeholder={t.editor[row.kind]}
           readOnly={!isOnline}
           value={text}
         />
@@ -493,19 +495,19 @@ const Line = memo(function Line({
         <NoteCard id={id} notes={notes} text={text} workspace={workspace} />
       )}
       {isOnline && (
-        <InsertButton
-          label={`Insert a line below row ${id}`}
-          run={() => actions.writeAfter(id, "line")}
-        />
+        <InsertButton label={t.editor.insertBelow(id)} run={() => actions.writeAfter(id, "line")} />
       )}
     </div>
   );
 });
 
-const Length = ({ time: { startMs, endMs } }: { time: Time }) =>
-  startMs === undefined || endMs === undefined ? null : (
-    <span className="time note">{((endMs - startMs) / 1_000).toFixed(1)}s</span>
+function Length({ time: { startMs, endMs } }: { time: Time }) {
+  const t = useWords();
+  if (startMs === undefined || endMs === undefined) return null;
+  return (
+    <span className="time note">{t.time.seconds(((endMs - startMs) / 1_000).toFixed(1))}</span>
   );
+}
 
 // Who speaks, and what a person presses to mark the row.
 function Avatar({
@@ -519,12 +521,13 @@ function Avatar({
   workspace: Workspace;
   children: ReactNode;
 }) {
+  const t = useWords();
   const isPicked = useIsPicked(picks, id);
   return (
     <span className="avatar">
       {children}
       <button
-        aria-label={`Pick row ${id}`}
+        aria-label={t.editor.pick(id)}
         aria-pressed={isPicked}
         className="pick"
         onClick={(event) => {
@@ -540,11 +543,14 @@ function Avatar({
   );
 }
 
-export const PresenceTag = ({ person, isShort }: { person: Person; isShort?: boolean }) => (
-  <span className="person" title={`${person.name} (${ROLES[person.role]})`}>
-    {isShort ? Array.from(person.name)[0] : person.name}
-  </span>
-);
+export const PresenceTag = ({ person, isShort }: { person: Person; isShort?: boolean }) => {
+  const t = useWords();
+  return (
+    <span className="person" title={t.aside(person.name, t.roles[person.role])}>
+      {isShort ? Array.from(person.name)[0] : person.name}
+    </span>
+  );
+};
 
 function Marks({
   id,
@@ -567,19 +573,22 @@ function Marks({
 
 // There is no room for a reason in a row, so it is in the title.
 function Mark({ shown, view, workspace }: Parameters<typeof PluginBody>[0]) {
+  const t = useWords();
   const audio = shown.tree?.find((node) => node.kind === "audio");
   const hasFailed = !shown.isBusy && shown.error !== null && audio !== undefined;
   return (
     <>
-      {shown.isBusy && <CircleNotchIcon aria-label="Working" className="spinner" role="img" />}
+      {shown.isBusy && (
+        <CircleNotchIcon aria-label={t.editor.working} className="spinner" role="img" />
+      )}
       {hasFailed && (
         <Button
           className="failed"
           onClick={() => workspace.act(view, shown.plugin, audio.action)}
-          title={`${shown.error}. Press to try again`}
+          title={t.editor.failedNote(t.why(shown.error))}
         >
           <ArrowsClockwiseIcon />
-          Failed
+          {t.failed}
         </Button>
       )}
       {/* It stays, because it plays what a person waits for. */}

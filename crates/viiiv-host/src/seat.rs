@@ -9,7 +9,7 @@ use tracing::{info, warn};
 use viiiv_core::{ClientId, Namespace, RowId, Ver};
 use viiiv_plugin_host::{
     Answer, Capability, Error, Event, Export, ExportPart, ExportStep, Failure, Job, Piece, Plugin,
-    PluginId, Reply, RowRange, Seen, SlotValue, Surface, UiKind, UiTree, View, Voice,
+    PluginId, Reply, RowRange, Seen, SlotValue, Surface, Text, UiKind, UiTree, View, Voice,
 };
 
 use crate::assets::millis;
@@ -19,6 +19,7 @@ use crate::people::{Change, People, Place, Role};
 use crate::permit::Permit;
 use crate::projects::{ScriptKey, ScriptView};
 use crate::session::{MAX_ADDED_BYTES, RowView, Session, added_bytes, describe};
+use crate::texts;
 
 mod check;
 mod voices;
@@ -51,7 +52,7 @@ struct Open {
     session: Session,
     plugins: HashMap<PluginId, Arc<Plugin>>,
     running: Vec<Running>,
-    failures: HashMap<(PluginId, Option<RowId>), String>,
+    failures: HashMap<(PluginId, Option<RowId>), Text>,
     /// The last one of each plugin.
     exports: HashMap<PluginId, ExportView>,
     /// Only of lines that were asked about. Nothing for those that have no voice.
@@ -156,7 +157,7 @@ impl Opened {
     fn with_opening<T>(&self, opening: u64, run: impl FnOnce(&mut Open) -> T) -> Reported<T> {
         let mut open = self.lock();
         let open = open.as_mut().filter(|open| open.number == opening);
-        Ok(run(open.ok_or("the script was closed")?))
+        Ok(run(open.ok_or_else(texts::script_closed)?))
     }
 
     // A panic may leave the row index behind the script, so the script has to be loaded again.
@@ -240,10 +241,10 @@ impl SlotsChange {
     pub fn check(&self) -> Reported<()> {
         let count = self.rows.len();
         if count > MAX_EVENTS {
-            return Err(format!("no more than {MAX_EVENTS} rows can change at once"));
+            return Err(texts::too_many_to_change(MAX_EVENTS));
         }
         if self.rows.iter().collect::<HashSet<_>>().len() < count {
-            return Err("a row is there twice".to_owned());
+            return Err(texts::row_twice());
         }
         let bytes = match &self.value {
             SlotValue::Unset | SlotValue::Boolean(_) | SlotValue::Number(_) => size_of::<f64>(),
@@ -255,7 +256,7 @@ impl SlotsChange {
             }
         };
         if (bytes + self.slot.len()).saturating_mul(count) > MAX_SLOTS_BYTES {
-            return Err("this is too much to set for so many rows at once".to_owned());
+            return Err(texts::too_much_to_set());
         }
         Ok(())
     }
@@ -316,7 +317,7 @@ pub struct Panel {
 struct PluginPanel {
     plugin: PluginId,
     tree: Option<UiTree>,
-    error: Option<String>,
+    error: Option<Text>,
     /// The plugin does not answer until it is loaded again.
     is_stopped: bool,
     is_busy: bool,
@@ -418,12 +419,12 @@ impl Seat {
     }
 
     /// Runs `change`, which may commit, and tells every watcher.
-    pub fn edit<T, E: ToString>(
+    pub fn edit<T, E: Into<Text>>(
         &self,
         by: &ClientId,
         change: impl FnOnce(&mut Session) -> Result<T, E>,
     ) -> Reported<T> {
-        let changed = self.with(change)?.map_err(|error| error.to_string())?;
+        let changed = self.with(change)?.map_err(Into::into)?;
         self.changed(Some(by));
         Ok(changed)
     }
@@ -526,11 +527,11 @@ impl Seat {
 
     pub fn artifact(&self, id: &PluginId, path: &str) -> Reported<PathBuf> {
         let file = self.target(id)?.plugin.artifact(path);
-        let file = file.map_err(|error| error.to_string())?;
+        let file = file.map_err(Text::from)?;
         file.ok_or_else(|| {
             // Somebody has removed it, perhaps together with others.
             let _ = self.with(|session| session.touch(RowId::SCRIPT));
-            format!("{path} does not exist")
+            texts::no_artifact(path)
         })
     }
 
@@ -588,13 +589,13 @@ impl Seat {
                     }
                     plugin.update(script, event).map(Some)
                 })?;
-                let Some(answer) = answer.map_err(|error| error.to_string())? else {
+                let Some(answer) = answer.map_err(Text::from)? else {
                     return Ok(None);
                 };
                 let reply = wait(Ok(answer))?;
                 bytes += added_bytes(&reply.edits);
                 if events.len() > 1 && bytes > MAX_ADDED_BYTES {
-                    return Err("this changes too much at once".to_owned());
+                    return Err(texts::too_much_to_change());
                 }
                 seen.push(reply.seen);
                 all.edits.extend(reply.edits);
@@ -623,7 +624,7 @@ impl Seat {
                 return performed.map(Some);
             }
         }
-        Err("the row kept changing".to_owned())
+        Err(texts::row_kept_changing())
     }
 
     fn perform(
@@ -647,11 +648,11 @@ impl Seat {
         let others = open.running.iter().filter(|other| other.key.plugin == *id);
         let others = others.filter(|other| !is_replaced(other)).count();
         if others + reply.jobs.len() > MAX_JOBS {
-            return Err(Error::Busy.to_string());
+            return Err(Error::Busy.into());
         }
         // Comes first because it can be made again, while a commit cannot be taken back if this fails.
         if let Some(data) = reply.data {
-            plugin.write_data(data).map_err(|error| error.to_string())?;
+            plugin.write_data(data).map_err(Text::from)?;
             if gives_voices(plugin) {
                 open.session.touch(RowId::SCRIPT);
             }
@@ -664,7 +665,7 @@ impl Seat {
         let mut added = Vec::with_capacity(reply.jobs.len());
         for job in reply.jobs {
             let seen = plugin.see(open.session.script(), job.row());
-            let seen = seen.map_err(|error| error.to_string())?;
+            let seen = seen.map_err(Text::from)?;
             let ticket = self.0.desk.next_number();
             if let Some(check) = job.check() {
                 open.show_check(ticket, id, check);
@@ -756,7 +757,7 @@ impl Seat {
             let permit = cause.permit.clone();
             let result = match (is_latest, cause.chain.checked_sub(1)) {
                 (false, _) => Ok(()),
-                (true, None) => Err("too many jobs in a row".to_owned()),
+                (true, None) => Err(texts::too_many_jobs()),
                 (true, Some(chain)) => {
                     let event = Event::JobFinished {
                         id: key.id.clone(),
@@ -783,7 +784,7 @@ impl Seat {
                 if let Err(error) = result
                     && permit.run(|| ()).is_ok()
                 {
-                    let error = error.chars().take(MAX_FAILURE_CHARS).collect();
+                    let error = error.shortened(MAX_FAILURE_CHARS);
                     open.failures.insert((key.plugin, key.row), error);
                 }
             });
@@ -875,11 +876,11 @@ impl Seat {
                 permit.run(|| ())?;
                 let half = |part: f64| tell(None, 50.0 + part * 50.0);
                 let written = export.write(&last.head, &pieces, half);
-                written.map_err(|error| error.to_string())?;
+                written.map_err(Text::from)?;
                 return Ok(last.state.unwrap_or_default());
             }
         }
-        Err("the script kept changing".to_owned())
+        Err(texts::script_kept_changing())
     }
 
     /// Nothing if the script changed meanwhile.
@@ -1011,7 +1012,7 @@ impl Seat {
                     error = error.kind(),
                     "plugin not loaded"
                 );
-                error.to_string()
+                Text::from(error)
             })?;
         let plugin = Arc::new(plugin);
         let version = &plugin.manifest().version;
@@ -1062,7 +1063,7 @@ impl Seat {
             });
             self.0.script.is_loaded.store(true, Ordering::Release);
         }
-        Ok(run(current.as_mut().ok_or("no script is open")?))
+        Ok(run(current.as_mut().ok_or_else(texts::no_open_script)?))
     }
 
     fn with_target<T>(&self, target: &Target, run: impl FnOnce(&mut Open) -> T) -> Reported<T> {
@@ -1071,7 +1072,7 @@ impl Seat {
             if loaded.is_some_and(|plugin| Arc::ptr_eq(plugin, &target.plugin)) {
                 Ok(run(open))
             } else {
-                Err("the plugin was loaded again".to_owned())
+                Err(texts::plugin_reloaded())
             }
         })?
     }
@@ -1083,7 +1084,7 @@ impl Open {
         keys.any(|key| key.plugin == *plugin && (key.row.is_none() || key.row == row))
     }
 
-    fn failure(&self, plugin: &PluginId, row: Option<RowId>) -> Option<String> {
+    fn failure(&self, plugin: &PluginId, row: Option<RowId>) -> Option<Text> {
         let find = |row| self.failures.get(&(plugin.clone(), row));
         find(row).or_else(|| find(None)).cloned()
     }
@@ -1092,7 +1093,7 @@ impl Open {
 fn wait<T>(answer: viiiv_plugin_host::Result<Answer<T>>) -> Reported<T> {
     let failed = Err(Error::Failed(Failure::Trap));
     let answer = answer.and_then(|answer| answer.recv().unwrap_or(failed));
-    answer.map_err(|error| error.to_string())
+    answer.map_err(Text::from)
 }
 
 fn gives_voices(plugin: &Plugin) -> bool {
@@ -1103,7 +1104,7 @@ struct Asked {
     plugin: PluginId,
     tree: Reported<viiiv_plugin_host::Result<Answer<UiTree>>>,
     is_busy: bool,
-    failure: Option<String>,
+    failure: Option<Text>,
     export: Option<ExportView>,
 }
 
@@ -1117,7 +1118,7 @@ impl From<Asked> for PluginPanel {
         let is_stopped = matches!(tree, Ok(Err(Error::Failed(_))));
         let (tree, error) = match tree {
             Ok(Ok(tree)) => (Some(tree), asked.failure),
-            Ok(Err(error)) => (None, Some(error.to_string())),
+            Ok(Err(error)) => (None, Some(error.into())),
             Err(error) => (None, Some(error)),
         };
         Self {

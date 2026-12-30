@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use viiiv_core::{ClientId, Kind, RowId, Time, Ver};
-use viiiv_plugin_host::{Error, LineVoice, PluginId, Surface, VoiceFile};
+use viiiv_plugin_host::{Error, LineVoice, PluginId, Surface, Text, VoiceFile};
 
 use super::{Cause, Events, MAX_ATTEMPTS, MAX_EVENTS, MAX_STEP_ROWS, Open, Seat, Target};
 use crate::desk::Reported;
 use crate::permit::Permit;
+use crate::texts;
 
 /// Before a line without a start, like an export with its first options.
 const GAP_MS: u64 = 300;
@@ -82,7 +83,7 @@ pub struct FailedVoices {
     /// The first of them, with its place in the script and what went wrong.
     pub row: RowId,
     pub index: usize,
-    pub reason: String,
+    pub reason: Text,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -194,7 +195,7 @@ impl Seat {
     pub fn heard(&self, row: Option<RowId>, ms: u64) -> Reported<Heard> {
         self.ask_for_voices()?;
         self.with_open(|open| {
-            let from = row.map(|row| open.session.index_of(row).ok_or("the line is gone"));
+            let from = row.map(|row| open.session.index_of(row).ok_or_else(texts::no_line));
             let from = from.transpose()?;
             let (mut found, mut length_ms) = (None, 0);
             for line in open.places() {
@@ -328,7 +329,7 @@ impl Seat {
         })??;
         let voices = match answer.and_then(|answer| answer.recv().unwrap_or(Err(Error::Busy))) {
             Ok(voices) => voices,
-            Err(Error::Busy) => return Err(Error::Busy.to_string()),
+            Err(Error::Busy) => return Err(Error::Busy.into()),
             // A plugin that fails must not keep the lines of the others silent.
             Err(_) => return Ok(()),
         };

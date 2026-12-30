@@ -28,7 +28,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Pairing の QR コードを読み取るために使います。",
+          "cameraPermission": "Reads the QR code that pairs this device with your PC.",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }
@@ -38,7 +38,25 @@
         {
           "faceIDPermission": false
         }
+      ],
+      [
+        "expo-localization",
+        {
+          "supportedLocales": ["en", "ja"]
+        }
       ]
-    ]
+    ],
+    "locales": {
+      "en": {
+        "ios": {
+          "NSCameraUsageDescription": "Reads the QR code that pairs this device with your PC."
+        }
+      },
+      "ja": {
+        "ios": {
+          "NSCameraUsageDescription": "ペアリングの QR コードを読み取るために使います。"
+        }
+      }
+    }
   }
 }

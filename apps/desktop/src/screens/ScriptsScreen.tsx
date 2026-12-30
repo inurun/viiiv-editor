@@ -3,10 +3,10 @@ import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import type { Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useEffect, useState } from "react";
 
 import { useAction } from "../action";
-import { formatDay } from "../day";
 import type { ScriptView } from "../ipc";
 import type { Model } from "../shell/model";
 import { NameForm } from "../shell/NameForm";
@@ -74,6 +74,7 @@ export function ScriptsScreen({
   open: (script: string) => void;
   create: ((start: Start) => void) | undefined;
 }) {
+  const t = useWords();
   const starts = useStarts(workspace);
   const [order, setOrder] = useState<Order>("edited");
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -105,8 +106,8 @@ export function ScriptsScreen({
   return (
     <>
       {create && query === "" && (
-        <section aria-label="New script">
-          <h2>New script</h2>
+        <section aria-label={t.scriptPage.create}>
+          <h2>{t.scriptPage.create}</h2>
           <div className="starts">
             {starts.map(({ template, label }) => (
               <Button key={template ?? ""} onClick={() => create({ template })}>
@@ -119,16 +120,16 @@ export function ScriptsScreen({
       )}
       <ErrorText error={error ?? removal.error} />
       {found.length === 0 ? (
-        <EmptyState title={scripts.length === 0 ? "No scripts yet" : "Nothing found"} />
+        <EmptyState title={scripts.length === 0 ? t.shell.noScripts : t.nothingFound} />
       ) : (
-        <table aria-label="Scripts" className="table">
+        <table aria-label={t.scriptList} className="table">
           <thead>
             <tr>
-              {sortable("name", "Name")}
-              {describe && <th>Speakers</th>}
-              {describe && <th>Length</th>}
-              {describe && sortable("edited", "Edited")}
-              {manage && <th aria-label="Actions" />}
+              {sortable("name", t.name)}
+              {describe && <th>{t.speakers}</th>}
+              {describe && <th>{t.scriptPage.length}</th>}
+              {describe && sortable("edited", t.scriptPage.edited)}
+              {manage && <th aria-label={t.scriptPage.actions} />}
             </tr>
           </thead>
           <tbody>
@@ -149,10 +150,13 @@ export function ScriptsScreen({
                       {speakers.slice(0, MAX_SPEAKERS).map((name, at) => (
                         // Two may have the same name.
                         // oxlint-disable-next-line react/no-array-index-key
-                        <Initial key={at} name={name} />
+                        <Initial key={at} name={t.say(name)} />
                       ))}
                       {speakers.length > MAX_SPEAKERS && (
-                        <span className="note" title={speakers.slice(MAX_SPEAKERS).join(", ")}>
+                        <span
+                          className="note"
+                          title={t.list(speakers.slice(MAX_SPEAKERS).map(t.say))}
+                        >
                           +{speakers.length - MAX_SPEAKERS}
                         </span>
                       )}
@@ -162,18 +166,16 @@ export function ScriptsScreen({
                 {describe && (
                   <td className="time note">{lengthMs > 0 ? formatLength(lengthMs) : "–"}</td>
                 )}
-                {describe && (
-                  <td className="note">{editedMs === null ? "–" : formatDay(editedMs)}</td>
-                )}
+                {describe && <td className="note">{editedMs === null ? "–" : t.day(editedMs)}</td>}
                 {manage && (
                   <td className="more">
                     <Menu
                       items={[
-                        { label: "Rename…", run: () => setRenaming(id) },
-                        { label: "Delete…", run: () => setRemoving(id) },
+                        { label: t.projectList.renameMenu, run: () => setRenaming(id) },
+                        { label: t.projectList.deleteMenu, run: () => setRemoving(id) },
                       ]}
                       trigger={
-                        <IconButton label={`More about ${id}`}>
+                        <IconButton label={t.projectList.moreAbout(id)}>
                           <DotsThreeIcon />
                         </IconButton>
                       }
@@ -190,7 +192,7 @@ export function ScriptsScreen({
           <Dialog
             isOpen={renaming !== null}
             onOpenChange={(isOpen) => !isOpen && setRenaming(null)}
-            title="Rename script"
+            title={t.scriptPage.renameTitle}
           >
             {renaming !== null && (
               <NameForm
@@ -199,18 +201,18 @@ export function ScriptsScreen({
                   setRenaming(null);
                 }}
                 initial={renaming}
-                label="Name"
-                submit="Rename"
+                label={t.name}
+                submit={t.rename}
               />
             )}
           </Dialog>
           <ConfirmDialog
             isOpen={removing !== null}
-            label="Delete"
-            note="Its lines and what Plugins saved in it are deleted for everyone. This can’t be undone."
+            label={t.delete}
+            note={t.scriptPage.deleteNote}
             onOpenChange={(isOpen) => !isOpen && setRemoving(null)}
             run={() => removing !== null && removal.mutate(() => manage.remove(removing))}
-            title={`Delete “${removing ?? ""}”?`}
+            title={t.scriptPage.deleteOf(removing ?? "")}
           />
         </>
       )}

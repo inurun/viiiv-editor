@@ -3,6 +3,7 @@ import { ArrowUpIcon } from "@phosphor-icons/react/dist/csr/ArrowUp";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretRightIcon } from "@phosphor-icons/react/dist/csr/CaretRight";
 import { ListIcon } from "@phosphor-icons/react/dist/csr/List";
+import { useWords, type Words } from "@viiiv/i18n";
 import { useState } from "react";
 
 import type { Match } from "../ipc";
@@ -15,23 +16,30 @@ import type { Find, Jump } from "./find";
 // The Host tells no more than these.
 const MAX_MATCHES = 100;
 
-const countOf = ({ length }: readonly Match[]) => `${length}${length >= MAX_MATCHES ? "+" : ""}`;
+const countOf = (t: Words, { length }: readonly Match[]) =>
+  `${t.count(length)}${length >= MAX_MATCHES ? "+" : ""}`;
 
-const Replacement = ({ find }: { find: Find }) => (
-  <TextField
-    isLabelHidden
-    label="Replace with"
-    onValueChange={find.setReplacement}
-    placeholder="Replace with"
-    value={find.replacement}
-  />
-);
+const Replacement = ({ find }: { find: Find }) => {
+  const t = useWords();
+  return (
+    <TextField
+      isLabelHidden
+      label={t.find.replaceWith}
+      onValueChange={find.setReplacement}
+      placeholder={t.find.replaceWith}
+      value={find.replacement}
+    />
+  );
+};
 
-const ReplaceAll = ({ find }: { find: Find }) => (
-  <Button disabled={find.query === "" || find.isPending} onClick={find.replaceAll}>
-    Replace all
-  </Button>
-);
+const ReplaceAll = ({ find }: { find: Find }) => {
+  const t = useWords();
+  return (
+    <Button disabled={find.query === "" || find.isPending} onClick={find.replaceAll}>
+      {t.find.replaceAll}
+    </Button>
+  );
+};
 
 // Lies over the Script, which moves from one match to the next.
 export function FindBar({
@@ -43,12 +51,13 @@ export function FindBar({
   openPanel: () => void;
   close: () => void;
 }) {
+  const t = useWords();
   const [isReplacing, setIsReplacing] = useState(false);
   const { matches, at } = find;
   const current = matches?.[at];
   return (
     <form
-      aria-label="Find and replace"
+      aria-label={t.find.title}
       className="find-bar"
       onKeyDown={(event) => !isComposing(event) && event.key === "Escape" && close()}
       onSubmit={(event) => {
@@ -59,7 +68,7 @@ export function FindBar({
     >
       <IconButton
         aria-expanded={isReplacing}
-        label="Show replace"
+        label={t.find.showReplace}
         onClick={() => setIsReplacing(!isReplacing)}
       >
         {isReplacing ? <CaretDownIcon /> : <CaretRightIcon />}
@@ -71,24 +80,24 @@ export function FindBar({
             // oxlint-disable-next-line jsx-a11y/no-autofocus
             autoFocus
             isLabelHidden
-            label="Find"
+            label={t.find.find}
             onValueChange={find.setQuery}
-            placeholder="Find"
+            placeholder={t.find.find}
             value={find.query}
           />
           <span className="count" role="status">
-            {matches && (matches.length === 0 ? "0" : `${at + 1}/${countOf(matches)}`)}
+            {matches && (matches.length === 0 ? "0" : `${at + 1}/${countOf(t, matches)}`)}
           </span>
-          <IconButton disabled={!current} label="Previous" onClick={() => find.step(-1)}>
+          <IconButton disabled={!current} label={t.find.previous} onClick={() => find.step(-1)}>
             <ArrowUpIcon />
           </IconButton>
-          <IconButton label="Next" type="submit">
+          <IconButton label={t.find.next} type="submit">
             <ArrowDownIcon />
           </IconButton>
-          <IconButton label="Show all results" onClick={openPanel}>
+          <IconButton label={t.find.showAll} onClick={openPanel}>
             <ListIcon />
           </IconButton>
-          <CloseButton label="Close find" onClick={close} />
+          <CloseButton label={t.find.close} onClick={close} />
         </div>
         {isReplacing && (
           <div className="inline">
@@ -97,7 +106,7 @@ export function FindBar({
               disabled={!current || !find.canReplace}
               onClick={() => current && find.replace(current)}
             >
-              Replace
+              {t.find.replace}
             </Button>
             <ReplaceAll find={find} />
           </div>
@@ -109,11 +118,12 @@ export function FindBar({
 }
 
 export function FindPanel({ find, jump }: { find: Find; jump: Jump }) {
+  const t = useWords();
   const { matches, query } = find;
   return (
     <>
       <form
-        aria-label="Find in script"
+        aria-label={t.find.inScript}
         className="inline"
         onSubmit={(event) => {
           event.preventDefault();
@@ -123,25 +133,25 @@ export function FindPanel({ find, jump }: { find: Find; jump: Jump }) {
       >
         <TextField
           isLabelHidden
-          label="Find"
+          label={t.find.find}
           onValueChange={find.setQuery}
-          placeholder="Find"
+          placeholder={t.find.find}
           required
           value={query}
         />
         <Replacement find={find} />
-        <Button type="submit">Find</Button>
+        <Button type="submit">{t.find.find}</Button>
         <ReplaceAll find={find} />
-        {matches && <span className="note end">{countOf(matches)} results</span>}
+        {matches && <span className="note end">{t.find.results(countOf(t, matches))}</span>}
       </form>
       <ErrorText error={find.error} />
-      {matches?.length === 0 && <EmptyState title="Nothing found" />}
+      {matches?.length === 0 && <EmptyState title={t.nothingFound} />}
       <ul className="matches">
         {matches?.map((match) => (
           <li key={match.id}>
             <MatchButton jump={jump} match={match} query={find.found} />
             <Button disabled={!find.canReplace} onClick={() => find.replace(match)}>
-              Replace
+              {t.find.replace}
             </Button>
           </li>
         ))}
@@ -159,13 +169,14 @@ export function MatchButton({
   jump: Jump;
   query?: string;
 }) {
+  const t = useWords();
   const { index, text } = match;
   const at = query === "" ? -1 : text.indexOf(query);
   return (
     <Button look="quiet" onClick={() => jump(match)}>
       <span className="time note">{index + 1}</span>
       {at < 0 ? (
-        <span>{text || "(empty)"}</span>
+        <span>{text || t.empty}</span>
       ) : (
         <span>
           {text.slice(0, at)}

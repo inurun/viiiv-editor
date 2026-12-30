@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useWords } from "@viiiv/i18n";
 import { useEffect, useState } from "react";
 import { encode } from "uqr";
 
@@ -10,14 +11,6 @@ import { TextField } from "../ui/Field";
 import { ErrorText } from "../ui/Notice";
 
 const REMOTE = ["remote"];
-
-const LINKS = {
-  off: "Off",
-  connecting: "Connecting…",
-  online: "Connected",
-  signedOut: "Sign in needed",
-  failed: "Can’t connect",
-};
 
 function useRemote() {
   const queries = useQueryClient();
@@ -47,9 +40,15 @@ type ShareProps = {
 };
 
 export function ShareButton(props: ShareProps) {
+  const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
   return (
-    <Dialog isOpen={isOpen} onOpenChange={setIsOpen} title="Share" trigger={<Button>Share</Button>}>
+    <Dialog
+      isOpen={isOpen}
+      onOpenChange={setIsOpen}
+      title={t.share.title}
+      trigger={<Button>{t.share.title}</Button>}
+    >
       <Share
         {...props}
         openRelay={() => {
@@ -62,12 +61,13 @@ export function ShareButton(props: ShareProps) {
 }
 
 export function Share({ projects, suggested, openRelay }: ShareProps) {
+  const t = useWords();
   const { remote, change } = useRemote();
   if (!remote) return null;
   const { link, offer } = remote;
   const isOnline = link.state === "online";
   return (
-    <section aria-label="Share">
+    <section aria-label={t.share.title}>
       {offer ? (
         <Offer
           cancel={() => change.mutate(ipc.cancelPairing)}
@@ -79,14 +79,14 @@ export function Share({ projects, suggested, openRelay }: ShareProps) {
         <>
           {!isOnline && (
             <div className="warning">
-              <p>Sharing needs a Relay.</p>
-              <Button onClick={openRelay}>Set up Relay</Button>
+              <p>{t.share.needsRelay}</p>
+              <Button onClick={openRelay}>{t.share.setUpRelay}</Button>
             </div>
           )}
           <GrantForm
             initial={suggested}
             isDisabled={!isOnline}
-            label="Create code"
+            label={t.share.createCode}
             projects={projects}
             submit={(grant) => change.mutate(() => ipc.offerPairing(grant))}
           />
@@ -98,13 +98,14 @@ export function Share({ projects, suggested, openRelay }: ShareProps) {
 }
 
 export function DeviceSettings(props: ShareProps) {
+  const t = useWords();
   const { projects } = props;
   const { remote, change } = useRemote();
   if (!remote) return null;
   return (
-    <section aria-label="Devices">
+    <section aria-label={t.share.devices}>
       <div className="title">
-        <h2>Devices</h2>
+        <h2>{t.share.devices}</h2>
         <ShareButton {...props} />
       </div>
       <Devices
@@ -119,13 +120,14 @@ export function DeviceSettings(props: ShareProps) {
 }
 
 export function RelaySettings() {
+  const t = useWords();
   const { remote, change } = useRemote();
   if (!remote) return null;
   const { relay, link, devices } = remote;
   const isOfficial = relay === OFFICIAL_RELAY;
   return (
-    <section aria-label="Relay">
-      <h2>Relay: {LINKS[link.state]}</h2>
+    <section aria-label={t.relay.title}>
+      <h2>{t.relay.titleWithState(t.relay.states[link.state])}</h2>
       <form
         // An uncontrolled field shows the address that the Host made of the input.
         key={relay}
@@ -137,27 +139,23 @@ export function RelaySettings() {
       >
         <TextField
           defaultValue={isOfficial ? "" : (relay ?? "")}
-          end={<Button type="submit">Change</Button>}
-          label="Your own Relay"
+          end={<Button type="submit">{t.change}</Button>}
+          label={t.relay.own}
           name="relay"
-          placeholder="wss://… (empty turns it off)"
+          placeholder={t.relay.ownHint}
         />
       </form>
       {isOfficial ? (
-        <p>Using the official Relay.</p>
+        <p>{t.relay.usingOfficial}</p>
       ) : (
         <Button onClick={() => change.mutate(() => ipc.setRelay(OFFICIAL_RELAY))}>
-          Use the official Relay
+          {t.relay.useOfficial}
         </Button>
       )}
-      {link.state === "signedOut" && (
-        <p role="alert">The official Relay needs an account. Your own Relay works without one.</p>
-      )}
+      {link.state === "signedOut" && <p role="alert">{t.relay.signedOutNote}</p>}
       {link.state === "failed" && <ErrorText error={link.reason} />}
       <ErrorText error={change.error} />
-      {devices.length > 0 && (
-        <p className="note">After you change the Relay, share a new code with each device.</p>
-      )}
+      {devices.length > 0 && <p className="note">{t.relay.changedNote}</p>}
     </section>
   );
 }
@@ -171,27 +169,28 @@ function Offer({
   projects: readonly Project[];
   cancel: () => void;
 }) {
+  const t = useWords();
   const { code } = offer;
   const left = useCountdown(offer);
   const copy = useMutation({ mutationFn: () => navigator.clipboard.writeText(code) });
   return (
     <>
-      <p className="note">{describeGrant(offer, projects)}</p>
+      <p className="note">{describeGrant(t, offer, projects)}</p>
       <QrCode text={code} />
       <p className="note count" role="timer">
-        1 device · {left}
+        {t.share.oneDevice(left)}
       </p>
       <TextField
-        end={<Button onClick={() => copy.mutate()}>{copy.isSuccess ? "Copied" : "Copy"}</Button>}
-        label="Code"
+        end={<Button onClick={() => copy.mutate()}>{copy.isSuccess ? t.copied : t.copy}</Button>}
+        label={t.join.code}
         onFocus={(event) => event.currentTarget.select()}
         readOnly
         value={code}
       />
-      <p className="note">Scan it with Mobile, or paste it into “Join another PC” on another PC.</p>
+      <p className="note">{t.share.codeNote}</p>
       <ErrorText error={copy.error} />
       <div className="actions">
-        <Button onClick={cancel}>Cancel</Button>
+        <Button onClick={cancel}>{t.cancel}</Button>
       </div>
     </>
   );
@@ -210,12 +209,13 @@ function useCountdown(offer: NonNullable<Remote["offer"]>) {
 }
 
 function QrCode({ text }: { text: string }) {
+  const t = useWords();
   const { data, size } = encode(text, { border: 4 });
   const path = data.flatMap((row, y) =>
     row.map((isDark, x) => (isDark ? `M${x} ${y}h1v1h-1z` : "")),
   );
   return (
-    <svg aria-label="QR code" className="qr" role="img" viewBox={`0 0 ${size} ${size}`}>
+    <svg aria-label={t.share.qrCode} className="qr" role="img" viewBox={`0 0 ${size} ${size}`}>
       <path d={path.join("")} />
     </svg>
   );
@@ -228,47 +228,51 @@ type DevicesProps = {
   setGrant: (id: string, grant: Grant) => void;
 };
 
-const Devices = ({ devices, projects, revoke, setGrant }: DevicesProps) =>
-  devices.length === 0 ? (
-    <p className="note">No devices yet.</p>
+const Devices = ({ devices, projects, revoke, setGrant }: DevicesProps) => {
+  const t = useWords();
+  return devices.length === 0 ? (
+    <p className="note">{t.share.noDevices}</p>
   ) : (
-    <ul aria-label="Devices" className="box">
+    <ul aria-label={t.share.devices} className="box">
       {devices.map((device) => (
         <li key={device.id}>
           <span className="grow">
             <strong>{device.name}</strong>{" "}
             <span className="note">
-              {device.isConnected ? "Online" : "Offline"} · {describeGrant(device, projects)}
+              {device.isConnected ? t.share.online : t.share.offline} ·{" "}
+              {describeGrant(t, device, projects)}
             </span>
           </span>
           <AccessOfDevice device={device} projects={projects} setGrant={setGrant} />
           <Confirm
             isIcon
-            label="Remove"
-            note={`${device.name} can’t connect again without a new code.`}
+            label={t.remove}
+            note={t.share.removeNote(device.name)}
             run={() => revoke(device.id)}
           />
         </li>
       ))}
     </ul>
   );
+};
 
 function AccessOfDevice({
   device,
   projects,
   setGrant,
 }: Pick<DevicesProps, "projects" | "setGrant"> & { device: Remote["devices"][number] }) {
+  const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
   return (
     <Dialog
       isOpen={isOpen}
       onOpenChange={setIsOpen}
-      title={`Access of ${device.name}`}
-      trigger={<Button>Access</Button>}
+      title={t.share.accessOf(device.name)}
+      trigger={<Button>{t.share.access}</Button>}
     >
       <GrantForm
         initial={device}
-        label="Save"
+        label={t.save}
         projects={projects}
         submit={(grant) => {
           setGrant(device.id, grant);

@@ -1,4 +1,5 @@
 import { useValue, type ScriptKey } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import type { Access, RemoteHost, SharedProject } from "@viiiv/remote";
 import { useState } from "react";
 import { Button, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -15,19 +16,20 @@ const NO_ACCESS: Access = { role: "guest", canCreateProjects: false, projects: [
 
 // Shows which Script is open, and lets a person go to another one or make it.
 export function ScriptButton({ host, isOnline }: { host: ScriptAccess; isOnline: boolean }) {
+  const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
   const { projects, canCreateProjects } = useValue(host.access) ?? NO_ACCESS;
   const at = useValue(host.workspace)?.at;
   const project = projects.find(({ id }) => id === at?.projectId);
-  const title = at ? `${project?.name ?? ""} / ${at.scriptId}` : "Script を選ぶ";
+  const title = at ? `${t.say(project?.name ?? "")} / ${at.scriptId}` : t.mobile.chooseScript;
   const close = () => setIsOpen(false);
 
   return (
     <>
       <Button onPress={() => setIsOpen(true)} title={`${title} ▾`} />
-      <Sheet close={close} isOpen={isOpen} title="Project と Script">
+      <Sheet close={close} isOpen={isOpen} title={t.mobile.projectsAndScripts}>
         <ScrollView contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled">
-          {projects.length === 0 && <Text>共有されている Script はありません。</Text>}
+          {projects.length === 0 && <Text>{t.mobile.nothingShared}</Text>}
           {projects.map((shared) => (
             <Project
               at={at}
@@ -43,7 +45,7 @@ export function ScriptButton({ host, isOnline }: { host: ScriptAccess; isOnline:
               create={host.createProject}
               done={close}
               isOnline={isOnline}
-              label="新しい Project"
+              label={t.projectList.create}
             />
           )}
         </ScrollView>
@@ -65,10 +67,11 @@ function Project({
   isOnline: boolean;
   close: () => void;
 }) {
+  const t = useWords();
   return (
     <View style={styles.project}>
       <Text accessibilityRole="header" style={styles.name}>
-        {name}
+        {t.say(name)}
       </Text>
       {scripts.map((scriptId) => {
         const isShown = at?.projectId === projectId && at.scriptId === scriptId;
@@ -93,7 +96,7 @@ function Project({
           create={(script) => host.createScript(projectId, script)}
           done={close}
           isOnline={isOnline}
-          label="新しい Script"
+          label={t.scriptPage.create}
         />
       )}
     </View>
@@ -111,20 +114,21 @@ function NewName({
   done: () => void;
   isOnline: boolean;
 }) {
+  const t = useWords();
   const [name, setName] = useState("");
   const action = useAction();
   return (
     <View>
       <View style={styles.create}>
         <TextInput
-          accessibilityLabel={`${label} の名前`}
+          accessibilityLabel={t.mobile.nameOf(label)}
           onChangeText={setName}
           placeholder={label}
           style={styles.input}
           value={name}
         />
         <Button
-          accessibilityLabel={`${label} を作る`}
+          accessibilityLabel={t.mobile.createOf(label)}
           disabled={!isOnline || action.isPending || name.trim() === ""}
           onPress={() =>
             action.run(async () => {
@@ -133,7 +137,7 @@ function NewName({
               done();
             })
           }
-          title="作る"
+          title={t.create}
         />
       </View>
       <Failure error={action.error} />

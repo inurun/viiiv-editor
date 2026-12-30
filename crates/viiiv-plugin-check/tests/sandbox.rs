@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use common::*;
 use viiiv_core::{Edit, ExtValue, FieldEdit, RowId};
-use viiiv_plugin_host::{Error, Event, Failure, Grant, Registry, Reply, SlotValue, Tier, UiKind};
+use viiiv_plugin_host::{
+    Error, Event, Failure, Grant, Registry, Reply, SlotValue, Text, Tier, UiKind,
+};
 
 fn run_event() -> Event {
     Event::Action {
@@ -115,7 +117,12 @@ fn plugin_data_survives_a_reload_and_damage() {
     assert_eq!(shown(), None);
     let data = ExtValue::parse("[1]".to_owned()).unwrap();
     f.load_hostile("none").write_data(Some(data)).unwrap();
-    assert_eq!(shown(), Some(UiKind::Text { text: "[1]".into() }));
+    assert_eq!(
+        shown(),
+        Some(UiKind::Text {
+            text: Text::Plain("[1]".into())
+        })
+    );
     fs::write(f.dir.path().join("data/data.json"), "[1").unwrap();
     assert_eq!(shown(), None);
 }

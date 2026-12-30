@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { createValue, type Account, type Store, type Workspace } from "@viiiv/client";
 import type { Access, RemoteHost } from "@viiiv/remote";
+import { setLanguage, type Text } from "@viiiv/i18n";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
 import { createMock } from "../src/mock";
 import { Remote } from "../src/Remote";
+import { device, getItem } from "./expo";
+import { comeBack } from "./react-native";
 
 const container = document.body.appendChild(document.createElement("div"));
 const button = (label: string) =>
@@ -23,7 +26,7 @@ const host = {
   state: createValue("online"),
   access: createValue<Access | null>(null),
   workspace: createValue<Workspace | null>(null),
-  notice: createValue(""),
+  notice: createValue<Text>(""),
   store: createValue<Store | null>(null),
   account: createValue<Account | null>(null),
   open: vi.fn(),
@@ -33,16 +36,17 @@ const host = {
 
 beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  setLanguage("ja");
   const root = createRoot(container);
   await act(async () => root.render(<Remote host={host as unknown as RemoteHost} />));
 });
 
 test("a guest chooses among the shared Scripts and gets nothing to manage or make", async () => {
   await act(async () => host.access.set(access("guest", false)));
-  expect(container.textContent).toContain("Guest");
+  expect(container.textContent).toContain("ゲスト");
   expect(container.textContent).not.toContain("アカウント");
-  expect(container.textContent).not.toContain("Plugin");
-  await press("Script を選ぶ ▾");
+  expect(container.textContent).not.toContain("プラグイン");
+  await press("台本を選択 ▾");
   expect(container.querySelector("[aria-label$=の名前]")).toBeNull();
   await press("第2話");
   expect(host.open).toHaveBeenCalledWith({ projectId: "a", scriptId: "第2話" });
@@ -51,15 +55,15 @@ test("a guest chooses among the shared Scripts and gets nothing to manage or mak
 
 test("a device that may make a Script names it", async () => {
   await act(async () => host.access.set(access("guest", true)));
-  await press("Script を選ぶ ▾");
-  expect(container.querySelector("[aria-label='新しい Project の名前']")).toBeNull();
-  const field = container.querySelector<HTMLInputElement>("[aria-label='新しい Script の名前']")!;
+  await press("台本を選択 ▾");
+  expect(container.querySelector("[aria-label='新しいプロジェクトの名前']")).toBeNull();
+  const field = container.querySelector<HTMLInputElement>("[aria-label='新しい台本の名前']")!;
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   await act(async () => {
     setValue.call(field, " 第3話 ");
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  await press("作る");
+  await press("作成");
   expect(host.createScript).toHaveBeenCalledWith("a", "第3話");
 });
 
@@ -67,7 +71,7 @@ test("others at the Script are shown with their rows, and why it was closed", as
   const mock = createMock();
   await act(async () => host.workspace.set(mock));
   await act(async () => mock.people.load([{ id: 1, name: "別の人", role: "owner", row: 2 }]));
-  expect(container.textContent).toContain("別の人（Owner）");
+  expect(container.textContent).toContain("別の人（所有者）");
   const rows = [...container.querySelectorAll("[data-row]")];
   expect(rows.filter((row) => row.textContent!.includes("別の人"))).toHaveLength(1);
   await act(async () => {
@@ -75,5 +79,27 @@ test("others at the Script are shown with their rows, and why it was closed", as
     host.notice.set("第1話 を閉じました");
   });
   expect(container.textContent).toContain("第1話 を閉じました");
-  expect(container.textContent).toContain("Script を選んでください。");
+  expect(container.textContent).toContain("台本を選択");
+});
+
+test("each device reads what the Host says in its own language", async () => {
+  const notice = { en: "Episode 1 was closed", ja: "第1話 が閉じられました" };
+  await act(async () => host.notice.set(notice));
+  expect(container.textContent).toContain(notice.ja);
+  await press("言語");
+  await press("English");
+  expect(container.textContent).toContain(notice.en);
+  expect(container.textContent).not.toContain(notice.ja);
+  expect(container.textContent).toContain("Connected (Guest)");
+  expect(getItem("language")).toBe("en");
+});
+
+test("the language of the system counts unless a person has chosen one", async () => {
+  await press("System");
+  expect(container.textContent).toContain("接続済み（ゲスト）");
+  await act(async () => {
+    device.languages = ["fr-FR"];
+    comeBack();
+  });
+  expect(container.textContent).toContain("Connected (Guest)");
 });

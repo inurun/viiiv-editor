@@ -5,10 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use viiiv_core::RowId;
-use viiiv_plugin_host::{Note, PluginId, RowNotes, Skipped, byte_range};
+use viiiv_plugin_host::{FALLBACK, Note, PluginId, RowNotes, Skipped, Text, byte_range};
 
 use crate::desk::Reported;
-use crate::session::CONFLICT;
+use crate::texts;
 
 /// Of one script, with those that are only there for an undo.
 const MAX_NOTES: usize = 10_000;
@@ -19,20 +19,17 @@ const MAX_VERSIONS: usize = 8;
 const MAX_REASONS: usize = 8;
 const MAX_PAGE: usize = 200;
 
-const TOO_MANY: &str =
-    "there are too many issues and suggestions. Accept or dismiss some of them first";
-
 /// What a plugin says about a row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NoteView {
     /// Never used again, not even after the script was closed. A later note has a higher one.
     pub id: u64,
     pub plugin: PluginId,
-    pub category: String,
+    pub category: Text,
     /// In UTF-16, in the text that comes with it.
     pub start: u32,
     pub end: u32,
-    pub message: String,
+    pub message: Text,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replacement: Option<String>,
 }
@@ -46,7 +43,7 @@ impl NoteView {
     }
 
     fn bytes(&self) -> usize {
-        self.message.len() + self.replacement.as_ref().map_or(0, String::len)
+        self.message.bytes() + self.replacement.as_ref().map_or(0, String::len)
     }
 
     /// Whether only one of both can be accepted.
@@ -86,7 +83,7 @@ pub enum Chosen {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NoteFilter {
     pub kind: NoteKind,
-    /// Nothing for every category.
+    /// In English. Nothing for every category.
     #[serde(default)]
     pub category: Option<String>,
 }
@@ -98,7 +95,7 @@ impl NoteFilter {
 
     fn is_category(&self, note: &NoteView) -> bool {
         let category = self.category.as_ref();
-        category.is_none_or(|category| *category == note.category)
+        category.is_none_or(|category| category == note.category.get(FALLBACK))
     }
 }
 
@@ -118,7 +115,7 @@ pub struct NotesPage {
     /// The highest id of all that the filter takes.
     pub last: u64,
     /// All that this kind of notes has.
-    pub categories: Vec<String>,
+    pub categories: Vec<Text>,
     pub notes: Vec<ListedNote>,
 }
 
@@ -145,20 +142,20 @@ pub struct CheckView {
     /// A later one has a higher number.
     pub number: u64,
     pub plugin: PluginId,
-    pub title: String,
+    pub title: Text,
     pub state: CheckState,
     /// Rows that it is through with.
     pub done: usize,
     pub total: usize,
     pub skipped: Vec<SkippedView>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
+    pub error: Option<Text>,
 }
 
 /// Lines that a check left out for the same reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SkippedView {
-    pub reason: String,
+    pub reason: Text,
     pub count: usize,
 }
 
@@ -339,7 +336,7 @@ impl Notes {
             }
         }
         if changes.is_empty() {
-            return Err(CONFLICT.to_owned());
+            return Err(texts::conflict());
         }
         let mut texts = Vec::with_capacity(changes.len());
         for (row, next) in changes {
@@ -356,7 +353,7 @@ impl Notes {
     pub(crate) fn dismiss(&mut self, chosen: &Chosen) -> Reported<()> {
         let found = self.choose(chosen);
         if found.is_empty() {
-            return Err(CONFLICT.to_owned());
+            return Err(texts::conflict());
         }
         for (row, ids) in found {
             self.change(row, |noted| {
@@ -392,12 +389,12 @@ impl Notes {
     pub(crate) fn list(&self, filter: &NoteFilter, order: Arc<Vec<RowId>>) -> Listing {
         let notes = self.rows.values().flat_map(Noted::notes);
         let same_kind = notes.filter(|note| note.kind() == filter.kind);
-        let mut categories: Vec<_> = same_kind.map(|note| note.category.as_str()).collect();
+        let mut categories: Vec<_> = same_kind.map(|note| &note.category).collect();
         categories.sort_unstable();
         categories.dedup();
         Listing {
             order,
-            categories: categories.into_iter().map(str::to_owned).collect(),
+            categories: categories.into_iter().cloned().collect(),
             found: self.found(|note| filter.takes(note)).into_iter().collect(),
         }
     }
@@ -435,7 +432,7 @@ impl Notes {
         if self.has_room(row, text, size) {
             Ok(())
         } else {
-            Err(TOO_MANY.to_owned())
+            Err(texts::too_many_notes())
         }
     }
 
@@ -531,7 +528,7 @@ impl Version {
 /// The notes of a query, which are put in order without the script.
 pub(crate) struct Listing {
     order: Arc<Vec<RowId>>,
-    categories: Vec<String>,
+    categories: Vec<Text>,
     found: HashMap<RowId, Vec<u64>>,
 }
 
@@ -571,7 +568,7 @@ mod tests {
         Note {
             start,
             end,
-            message: "why".into(),
+            message: Text::Plain("why".into()),
             replacement: replacement.map(Into::into),
         }
     }
@@ -580,7 +577,7 @@ mod tests {
         RowNotes {
             row,
             text: text.into(),
-            category: category.into(),
+            category: Text::Plain(category.into()),
             notes,
         }
     }

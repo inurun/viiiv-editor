@@ -10,7 +10,7 @@ use crate::error::{Error, Result};
 use crate::manifest::{Manifest, PluginId, Tier};
 use crate::runtime::MAX_WASM_BYTES;
 use crate::surface::Surface;
-use crate::text::is_shown;
+use crate::text::Text;
 
 const FORMAT: u32 = 1;
 const MAX_CATALOG_BYTES: u64 = 1 << 20;
@@ -54,8 +54,8 @@ pub struct Entry {
     pub id: PluginId,
     pub version: Version,
     pub tier: Tier,
-    pub name: String,
-    pub description: String,
+    pub name: Text,
+    pub description: Text,
     pub category: Category,
     /// Where it shows something. Nothing if the catalog does not say.
     pub surfaces: Vec<Surface>,
@@ -69,8 +69,8 @@ struct Unchecked {
     id: PluginId,
     version: Version,
     tier: Tier,
-    name: String,
-    description: String,
+    name: Text,
+    description: Text,
     category: Option<Category>,
     #[serde(default)]
     surfaces: Vec<Known>,
@@ -102,10 +102,9 @@ impl TryFrom<Unchecked> for Entry {
             sha256,
         } = entry;
         tier.check(&id)?;
-        if name.is_empty()
-            || !is_shown(&name, MAX_NAME_CHARS)
-            || !is_shown(&description, MAX_DESCRIPTION_CHARS)
-        {
+        let is_described = description == Text::Plain(String::new())
+            || description.is_shown(MAX_DESCRIPTION_CHARS);
+        if !name.is_shown(MAX_NAME_CHARS) || !is_described {
             let reason = format!("name or description of {:?}", id.as_str());
             return Err(Error::InvalidCatalog(reason));
         }
@@ -247,6 +246,18 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_may_have_translations() {
+        let mut entry = entry();
+        entry["name"] = json!({ "en": "Test", "ja": "テスト" });
+        let catalog = parse(1, &json!([entry])).unwrap();
+        let Entry {
+            name, description, ..
+        } = &catalog.entries()[0];
+        assert_eq!((name.get("ja"), name.get("fr")), ("テスト", "Test"));
+        assert_eq!(description.get("ja"), "");
+    }
+
+    #[test]
     fn an_entry_may_tell_its_category_and_what_it_adds() {
         let read = |category: Value, surfaces: Value| {
             let mut entry = entry();
@@ -279,6 +290,8 @@ mod tests {
             ("name", json!("\u{200b}")),
             ("description", json!("a\u{2066}b")),
             ("description", json!("a".repeat(501))),
+            ("description", json!({ "ja": "a" })),
+            ("name", json!({ "en": "a", "ja": "" })),
             ("url", json!("http://127.0.0.1:1/test.wasm")),
             ("url", json!("file:///test.wasm")),
             ("url", json!("test.exe")),

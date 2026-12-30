@@ -1,15 +1,9 @@
 import {
-  APP_UPDATE_NOTE,
   byTier,
-  COMMAND_WARNING,
   describe,
   describeApp,
   describeCatalog,
-  describeMove,
-  REMOVAL_NOTE,
   runsCommand,
-  THIRD_PARTY_WARNING,
-  TIERS,
   tierOf,
   useValue,
   type AppStatus,
@@ -18,6 +12,7 @@ import {
   type Offer,
   type Plugin,
 } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import type { RemoteHost } from "@viiiv/remote";
 import { useState } from "react";
 import { Button, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -28,6 +23,7 @@ import { Sheet } from "./Sheet";
 export type StoreAccess = Pick<RemoteHost, "store" | "manager">;
 
 export function StoreButton({ host, isOnline }: { host: StoreAccess; isOnline: boolean }) {
+  const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
   const store = useValue(host.store);
   const waiting = store?.plugins.filter((plugin) => plugin.isEnabled && plugin.pending.length > 0);
@@ -44,9 +40,9 @@ export function StoreButton({ host, isOnline }: { host: StoreAccess; isOnline: b
       <Button
         disabled={!store}
         onPress={open}
-        title={count > 0 ? `Plugin（許可待ち ${count}）` : "Plugin"}
+        title={count > 0 ? t.mobile.pluginsWaiting(count) : t.plugins}
       />
-      <Sheet close={() => setIsOpen(false)} isOpen={isOpen} title="Plugin ストアと更新">
+      <Sheet close={() => setIsOpen(false)} isOpen={isOpen} title={t.mobile.storeTitle}>
         <StoreView host={host} isOnline={isOnline} />
       </Sheet>
     </>
@@ -54,6 +50,7 @@ export function StoreButton({ host, isOnline }: { host: StoreAccess; isOnline: b
 }
 
 function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean }) {
+  const t = useWords();
   const store = useValue(host.store);
   const refresh = useAction();
   if (!store) return null;
@@ -65,7 +62,7 @@ function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean })
       contentContainerStyle={styles.store}
       keyboardShouldPersistTaps="handled"
     >
-      {!isOnline && <Text accessibilityRole="alert">PC に接続していません。</Text>}
+      {!isOnline && <Text accessibilityRole="alert">{t.mobile.notConnected}</Text>}
       <View
         pointerEvents={isOnline ? "auto" : "none"}
         style={[styles.store, !isOnline && styles.old]}
@@ -73,23 +70,23 @@ function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean })
         <Button
           disabled={refresh.isPending}
           onPress={() => refresh.run(manager.refresh)}
-          title={refresh.isPending ? "確認しています…" : "更新を確認"}
+          title={refresh.isPending ? t.mobile.checking : t.app.check}
         />
         <Failure error={refresh.error} />
         <AppSection app={app} manager={manager} />
         <Text accessibilityRole="header" style={styles.title}>
-          入っている Plugin
+          {t.mobile.installedPlugins}
         </Text>
         {plugins.map((plugin) => (
           <Installed key={plugin.id} manager={manager} plugin={plugin} />
         ))}
         <Text accessibilityRole="header" style={styles.title}>
-          入れられる Plugin
+          {t.mobile.availablePlugins}
         </Text>
-        <Text>{describeCatalog(catalog)}</Text>
+        <Text>{describeCatalog(t, catalog)}</Text>
         {byTier(offers).map((group) => (
           <View key={group.tier} style={styles.group}>
-            <Text style={styles.name}>{TIERS[group.tier]}</Text>
+            <Text style={styles.name}>{t.tiers[group.tier]}</Text>
             {group.offers.map((offer) => (
               <OfferView key={offer.id} manager={manager} offer={offer} />
             ))}
@@ -102,24 +99,25 @@ function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean })
 }
 
 function AppSection({ app, manager }: { app: AppStatus; manager: Manager }) {
+  const t = useWords();
   const update = useAction();
   return (
     <View style={styles.group}>
       <Text accessibilityRole="header" style={styles.title}>
-        PC の viiiv {app.version}
+        {t.mobile.viiivOnPc(app.version)}
       </Text>
-      <Text>{describeApp(app)}</Text>
+      <Text>{describeApp(t, app)}</Text>
       {app.state === "available" && (
         <>
           {app.release.notes !== "" && <Text>{app.release.notes}</Text>}
           <Button
             disabled={update.isPending}
             onPress={() =>
-              confirm("更新する", APP_UPDATE_NOTE, () =>
+              confirm(t.plugin.update, t.app.updateNote, () =>
                 update.run(() => manager.updateApp(app.release.version)),
               )
             }
-            title={`${app.release.version} に更新`}
+            title={t.updateTo(app.release.version)}
           />
         </>
       )}
@@ -137,6 +135,7 @@ function InstallButton({
   label: string;
   manager: Manager;
 }) {
+  const t = useWords();
   const install = useAction();
   const run = () => install.run(() => manager.install(offer));
   return (
@@ -144,9 +143,9 @@ function InstallButton({
       <Button
         disabled={install.isPending}
         onPress={() =>
-          offer.tier === "third-party" ? confirm("入れる", THIRD_PARTY_WARNING, run) : run()
+          offer.tier === "third-party" ? confirm(t.install, t.shop.thirdPartyWarning, run) : run()
         }
-        title={install.isPending ? "処理しています…" : label}
+        title={install.isPending ? t.working : label}
       />
       <Failure error={install.error} />
     </>
@@ -154,42 +153,46 @@ function InstallButton({
 }
 
 function OfferView({ offer, manager }: { offer: Offer; manager: Manager }) {
+  const t = useWords();
   const { id, name, version, description } = offer;
   return (
     <View style={styles.item}>
       <Text>
-        {name} {version}
+        {t.say(name)} {version}
       </Text>
       <Text style={styles.detail}>{id}</Text>
-      <Text style={styles.detail}>{description}</Text>
-      <InstallButton label={`${name} を入れる`} manager={manager} offer={offer} />
+      <Text style={styles.detail}>{t.say(description)}</Text>
+      <InstallButton label={t.mobile.installOf(t.say(name))} manager={manager} offer={offer} />
     </View>
   );
 }
 
 function Sideload({ manager }: { manager: Manager }) {
+  const t = useWords();
   const [from, setFrom] = useState("");
   const install = useAction();
   return (
     <View style={styles.group}>
       <Text accessibilityRole="header" style={styles.title}>
-        ストア外から入れる
+        {t.shop.installFrom}
       </Text>
       <TextInput
-        accessibilityLabel="Plugin の場所"
+        accessibilityLabel={t.mobile.pluginLocation}
         autoCapitalize="none"
         autoCorrect={false}
         onChangeText={setFrom}
-        placeholder="https://… か、PC の .wasm のフルパス"
+        placeholder={t.shop.fileOrUrlHint}
         style={styles.input}
         value={from}
       />
       <Button
         disabled={install.isPending || from.trim() === ""}
         onPress={() =>
-          confirm("入れる", THIRD_PARTY_WARNING, () => install.run(() => manager.sideload(from)))
+          confirm(t.install, t.shop.thirdPartyWarning, () =>
+            install.run(() => manager.sideload(from)),
+          )
         }
-        title={install.isPending ? "処理しています…" : "ストア外から入れる"}
+        title={install.isPending ? t.working : t.install}
       />
       <Failure error={install.error} />
     </View>
@@ -197,23 +200,24 @@ function Sideload({ manager }: { manager: Manager }) {
 }
 
 export function Approval({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
+  const t = useWords();
   const approve = useAction();
   if (plugin.pending.length === 0) return null;
   return (
     <View style={styles.approval}>
-      <Text>次の許可が必要です。</Text>
+      <Text>{t.mobile.neededAccess}</Text>
       {plugin.pending.map((capability) => (
-        <Text key={JSON.stringify(capability)}>・{describe(capability, plugin.endpoints)}</Text>
+        <Text key={JSON.stringify(capability)}>• {describe(t, capability, plugin.endpoints)}</Text>
       ))}
       {runsCommand(plugin.pending) && (
         <Text accessibilityRole="alert" style={styles.warning}>
-          {COMMAND_WARNING}
+          {t.access.commandWarning}
         </Text>
       )}
       <Button
         disabled={approve.isPending}
         onPress={() => approve.run(() => manager.approve(plugin.id, plugin.pending))}
-        title="許可する"
+        title={t.access.allow}
       />
       <Failure error={approve.error} />
     </View>
@@ -221,40 +225,42 @@ export function Approval({ plugin, manager }: { plugin: Plugin; manager: Manager
 }
 
 function Installed({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
+  const t = useWords();
   const change = useAction();
   const { id, tier, version, isEnabled, approved, endpoints, update, movedTo } = plugin;
   return (
     <View style={styles.item}>
       <Text>
-        {id} {version}（{tierOf(plugin)}）
+        {t.say(plugin.name)} {t.aside(version, tierOf(t, plugin))}
       </Text>
+      <Text style={styles.detail}>{id}</Text>
       <View style={styles.actions}>
         <Button
           disabled={change.isPending}
           onPress={() => change.run(() => manager.enable(id, !isEnabled))}
-          title={isEnabled ? "無効にする" : "有効にする"}
+          title={isEnabled ? t.mobile.disable : t.mobile.enable}
         />
         {tier !== "built-in" && (
           <Button
             disabled={change.isPending}
             onPress={() =>
-              confirm("削除", REMOVAL_NOTE, () => change.run(() => manager.remove(id)))
+              confirm(t.remove, t.shop.removalNote, () => change.run(() => manager.remove(id)))
             }
-            title="削除"
+            title={t.remove}
           />
         )}
         {approved.length > 0 && (
           <Button
             disabled={change.isPending}
             onPress={() => change.run(() => manager.revoke(id))}
-            title="許可を取り消す"
+            title={t.access.revoke}
           />
         )}
       </View>
       {update && (
-        <InstallButton label={`${update.version} に更新`} manager={manager} offer={update} />
+        <InstallButton label={t.updateTo(update.version)} manager={manager} offer={update} />
       )}
-      {movedTo && <Text>{describeMove(movedTo)}</Text>}
+      {movedTo && <Text>{t.shop.moved(t.tiers[movedTo])}</Text>}
       {isEnabled && <Approval manager={manager} plugin={plugin} />}
       {isEnabled &&
         endpoints.map((endpoint) => (
@@ -271,13 +277,14 @@ function Installed({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
 }
 
 function Origin({ endpoint, set }: { endpoint: Endpoint; set: (origin: string | null) => void }) {
+  const t = useWords();
   const { name, origin, declared } = endpoint;
   const [input, setInput] = useState(origin);
   return (
     <View>
-      <Text style={styles.detail}>接続先（{name}）</Text>
+      <Text style={styles.detail}>{t.plugin.address(name)}</Text>
       <TextInput
-        accessibilityLabel={`接続先（${name}）`}
+        accessibilityLabel={t.plugin.address(name)}
         autoCapitalize="none"
         autoCorrect={false}
         onChangeText={setInput}
@@ -288,7 +295,7 @@ function Origin({ endpoint, set }: { endpoint: Endpoint; set: (origin: string | 
       <Button
         disabled={input.trim() === origin}
         onPress={() => set(input.trim() === "" ? null : input.trim())}
-        title="接続先を変更"
+        title={t.mobile.changeAddress}
       />
     </View>
   );

@@ -1,4 +1,5 @@
 import { useValue, type ExportView, type ScriptKey, type SurfaceView } from "@viiiv/client";
+import { currentWords, englishOf, useWords, type Text, type Words } from "@viiiv/i18n";
 import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 
 import { commandsOf, resolve, type Command } from "../commands/commands";
@@ -27,6 +28,7 @@ const NARROW = 900;
 
 // Everything in the window. Each region below renders only for its own state.
 export function Shell({ model }: { model: Model }) {
+  const t = useWords();
   const { workspace, session, isOnline, banner, project } = model;
   const [screen, setScreen] = useState<Screen>("script");
   // Where the settings and the store go back to.
@@ -81,24 +83,25 @@ export function Shell({ model }: { model: Model }) {
   async function act(title: string, view: SurfaceView, plugin: string, action: string) {
     if (!workspace) return;
     if (!(await workspace.slots.commitAll())) {
-      tell(title, "Not started, because what you typed could not be saved.");
+      tell(title, t.shell.notStarted);
       return;
     }
     workspace.act(view, plugin, action);
     if (view.surface === "review-panel") {
       if (bottom !== "issues") setBottom("suggestions");
-      if (screen !== "script") tell(title, "Started. Script shows what it finds.");
+      if (screen !== "script") tell(title, t.shell.startedReview);
     }
     if (view.surface === "export-target" && screen !== "export") {
-      tell(title, "Started. Export shows how it goes.");
+      tell(title, t.shell.startedExport);
     }
   }
 
   // The Host does it as for a press of a button, so it checks the same.
-  function runPlugin({ title, when, target }: Command) {
+  function runPlugin({ title: named, when, target }: Command) {
     if (!workspace || !isOnline || !target || isPlace(screen) || screen === "projects")
       return false;
     const { plugin, surface, action } = target;
+    const title = t.say(named);
     if (when === "script") {
       void act(title, { surface, row: null }, plugin, action);
       return;
@@ -139,14 +142,16 @@ export function Shell({ model }: { model: Model }) {
     if (!workspace) return undefined;
     return workspace.error.subscribe(() => {
       const error = workspace.error.get();
-      if (error !== "") tell("Something went wrong", describeError(error));
+      if (error === "") return;
+      const words = currentWords();
+      tell(words.somethingWrong, describeError(words, error));
     });
   }, [workspace]);
 
   const tellExport = useEffectEvent((last: ExportView) => {
     if (screen === "export") return;
-    if (last.state === "done") tell("Export finished", last.file);
-    else tell("Export stopped", `${last.file}. Export shows why.`);
+    if (last.state === "done") tell(t.shell.exportFinished, last.file);
+    else tell(t.shell.exportStopped, t.shell.exportStoppedNote(last.file));
   });
   useEffect(() => {
     if (!session) return undefined;
@@ -167,7 +172,7 @@ export function Shell({ model }: { model: Model }) {
         <header className="app-header">
           <strong>viiiv</strong>
           <Button className="end" look="quiet" onClick={() => openSettings("account")}>
-            Settings
+            {t.settings}
           </Button>
         </header>
         {banner}
@@ -297,7 +302,7 @@ export function Shell({ model }: { model: Model }) {
             </Fragment>
           ) : (
             <EmptyState
-              title={project?.scripts.length === 0 ? "No scripts yet" : "Choose a script"}
+              title={project?.scripts.length === 0 ? t.shell.noScripts : t.shell.chooseScript}
             />
           )}
         </main>
@@ -323,7 +328,5 @@ function isTyping(target: EventTarget | null) {
   return target.closest("[data-row]") === null || target.dataset.editing !== undefined;
 }
 
-const describeError = (error: string) =>
-  error.includes("capability not approved")
-    ? "The Plugin has no access for this yet. An owner of the PC can allow it in Plugins."
-    : error;
+const describeError = (t: Words, error: Text) =>
+  englishOf(error).includes("capability not approved") ? t.plugin.needsAccess : t.say(error);

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -6,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use viiiv_core::Namespace;
-use viiiv_plugin_host::{Address, CloudCall, Manifest, PluginId, Settings, Surface, WasmHash};
+use viiiv_plugin_host::{
+    Address, CloudCall, Manifest, PluginId, Settings, Surface, Text, WasmHash,
+};
 
 use crate::account::{Account, NoToken};
 use crate::app::{App, AppView};
@@ -15,6 +18,7 @@ use crate::people::Change;
 use crate::projects::{ProjectId, ProjectView, Projects, ScriptId, ScriptKey, ScriptView};
 use crate::seat::{Opened, Seat};
 use crate::shelf::{Shelf, ShortcutsView, StoreView};
+use crate::texts;
 
 /// The catalog of the last release. Whoever can publish one there decides about the tiers of plugins.
 const CATALOG: &str =
@@ -24,9 +28,7 @@ pub const MAX_OPEN_SCRIPTS: usize = 8;
 /// Long enough to come back from another script or a lost connection without loading again.
 const IDLE_LIMIT: Duration = Duration::from_mins(5);
 
-const TOO_MANY_SCRIPTS: &str = "too many Scripts are in use. Close one on some device first";
-
-pub type Reported<T> = Result<T, String>;
+pub type Reported<T> = Result<T, Text>;
 
 /// Everything that can be installed or updated.
 #[derive(Serialize)]
@@ -129,7 +131,7 @@ impl Desk {
     /// Fails with a code for clients and plugins, never with what the server says.
     pub(crate) fn call_cloud(&self, call: &CloudCall) -> Reported<String> {
         let account = self.account.get().ok_or(NoToken::SignedOut)?;
-        let body = serde_json::from_str(call.body.as_json()).map_err(|error| error.to_string())?;
+        let body = serde_json::from_str(call.body.as_json()).map_err(io::Error::from)?;
         let answer = account.call::<serde_json::Value>(&call.path, &body);
         Ok(answer.map(|answer| answer.to_string())?)
     }
@@ -298,7 +300,7 @@ impl Desk {
             let oldest = unused.min_by_key(|(_, entry)| entry.since);
             let oldest = oldest.map(|(key, _)| key.clone());
             drop(scripts);
-            self.unload(&oldest.ok_or(TOO_MANY_SCRIPTS)?);
+            self.unload(&oldest.ok_or_else(texts::too_many_scripts)?);
         }
     }
 
@@ -471,7 +473,7 @@ impl Desk {
         for script in self.all_open() {
             script.changed(&Change::Content { by: None });
         }
-        changed.map_err(|error| error.to_string())
+        changed.map_err(Text::from)
     }
 
     /// The namespaces of the plugins that keep who speaks. The others at the picker only have voices.
@@ -484,7 +486,7 @@ impl Desk {
     }
 
     pub(crate) fn list(&self) -> Reported<&Projects> {
-        let open = || Projects::open(&self.dir).map_err(|error| error.to_string());
+        let open = || Projects::open(&self.dir).map_err(Text::from);
         let list = self.projects.get_or_init(open);
         list.as_ref().map_err(Clone::clone)
     }
@@ -493,7 +495,7 @@ impl Desk {
         let open = || {
             let address = Address::parse_for_development(&self.catalog);
             let shelf = address.and_then(|address| Shelf::open(self.dir.join("plugins"), address));
-            shelf.map_err(|error| error.to_string())
+            shelf.map_err(Text::from)
         };
         self.shelf.get_or_init(open).as_ref().map_err(Clone::clone)
     }

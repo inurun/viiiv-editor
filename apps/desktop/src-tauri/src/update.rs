@@ -7,6 +7,9 @@ use tauri::async_runtime::block_on;
 use tauri::{AppHandle, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use viiiv_host::{Release, Reported, Updates};
+use viiiv_plugin_host::Text;
+
+use crate::texts;
 
 const CHECK_LIMIT: Duration = Duration::from_secs(20);
 const DOWNLOAD_LIMIT: Duration = Duration::from_mins(30);
@@ -73,7 +76,7 @@ impl<R: Runtime> Updates for AppUpdates<R> {
 
     fn install(&self) -> Reported<()> {
         let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut update = found.clone().ok_or("no update was found")?;
+        let mut update = found.clone().ok_or_else(texts::no_update)?;
         drop(found);
         update.timeout = Some(DOWNLOAD_LIMIT);
         wait(update.download_and_install(|_, _| {}, || {})).map_err(report)?;
@@ -92,8 +95,8 @@ fn wait<T: Send>(future: impl Future<Output = T> + Send) -> T {
     })
 }
 
-fn report(error: impl Display) -> String {
-    error.to_string()
+fn report(error: impl Display) -> Text {
+    texts::update_failed(&error.to_string())
 }
 
 #[cfg(test)]

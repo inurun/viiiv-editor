@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ureq::http::Response;
 use ureq::{Body, Error, Timeout};
-use viiiv_plugin_host::{Address, agent};
+use viiiv_plugin_host::{Address, Text, agent};
 
 use crate::account::vault::Token;
 
@@ -71,9 +71,9 @@ impl Failure {
     }
 }
 
-impl From<Failure> for String {
+impl From<Failure> for Text {
     fn from(failure: Failure) -> Self {
-        failure.code().to_owned()
+        Self::Plain(failure.code().to_owned())
     }
 }
 

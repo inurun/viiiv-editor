@@ -60,7 +60,7 @@ fn all_lines_are_extracted_in_small_parts_and_only_once() {
     assert!(!is_kept(&client, rows[40]));
     let failed = client.list(NoteKind::Issue, 0, 10);
     assert_eq!((failed.total, failed.notes[0].index), (1, 40));
-    assert_eq!(failed.notes[0].note.category, "Prosody");
+    assert_eq!(failed.notes[0].note.category.get("en"), "Prosody");
 
     asked.lock().unwrap().clear();
     client.set_text(rows[3], "今日");
@@ -96,7 +96,7 @@ fn a_limit_in_the_middle_keeps_what_is_done_and_the_rest_can_follow() {
     let (client, rows) = Client::in_cloud(dir.path(), &cloud, PLUGIN, &["明日"; 70]);
     let check = client.check("extract-all");
     assert_eq!(check.state, CheckState::Failed);
-    assert!(check.error.unwrap().contains("reached its limit"));
+    assert!(check.error.unwrap().get("en").contains("reached its limit"));
     assert!(is_kept(&client, rows[MAX_ITEMS - 1]));
     assert!(!is_kept(&client, rows[MAX_ITEMS]));
 
@@ -148,7 +148,7 @@ fn one_line_says_why_it_failed_and_the_script_stays() {
     let extract = || {
         client.press(row, "extract").unwrap();
         client.settle(row);
-        client.panel(row)["error"].clone()
+        client.panel(row)["error"]["en"].clone()
     };
     for (status, code, expected) in [
         (403, "subscription_required", "Pro plan"),

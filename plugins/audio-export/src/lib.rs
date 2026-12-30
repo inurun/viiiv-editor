@@ -1,11 +1,12 @@
+mod texts;
 mod wav;
 
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
     Action, Capability, Context, Direction, Event, ExportCall, ExportPart, ExportRow, ExportRows,
     ExtWrite, Guest, Job, JobResult, Manifest, Piece, Request, RowKind, Script, Shortcut, Slider,
-    SlotChange, SlotValue, Subject, Surface, Switch, Task, Tier, UiKind, UiNode, View, Voice,
-    VoiceSlice, When, button, ext_of, node,
+    SlotChange, SlotValue, Subject, Surface, Switch, Task, Text, Tier, UiKind, UiNode, View, Voice,
+    VoiceSlice, When, button, ext_of, node, unknown_action, unknown_input, unreadable,
 };
 
 use wav::{Format, header};
@@ -17,7 +18,6 @@ const SKIP: &str = "skip";
 const DEFAULT_GAP_SECONDS: f64 = 0.3;
 const MAX_GAP_SECONDS: f64 = 5.0;
 const MAX_SHOWN_CHARS: usize = 20;
-const TOO_LONG: &str = "More than 4 GB does not fit into a WAV";
 
 /// How this script is exported.
 #[derive(Clone, Serialize, Deserialize)]
@@ -70,7 +70,7 @@ struct Progress {
 #[derive(Serialize, Deserialize)]
 struct Data {
     script: String,
-    text: String,
+    text: Text,
 }
 
 struct AudioExport;
@@ -86,8 +86,8 @@ impl Guest for AudioExport {
             capabilities: vec![Capability::ReadVoices],
             shortcuts: vec![Shortcut {
                 name: "export".into(),
-                title: "Export audio".into(),
-                description: Some("With the options of the last time".into()),
+                title: texts::export_audio(),
+                description: Some(texts::last_options()),
                 keys: Some("Mod+Shift+A".into()),
                 when: When::Script,
                 surface: Surface::ExportTarget,
@@ -111,16 +111,16 @@ impl Guest for AudioExport {
         });
         let skip = UiKind::Switch(Switch {
             slot: SKIP.into(),
-            label: "Skip lines without audio".into(),
+            label: texts::skip(),
             value: options.skip,
         });
-        let label = UiKind::Text("Seconds of silence before a line without a time".into());
+        let label = UiKind::Text(texts::gap());
         nodes.extend([
             node("spacing", Some("root"), UiKind::Stack(Direction::Row)),
             node("spacing-label", Some("spacing"), label),
             node(GAP, Some("spacing"), gap),
             node(SKIP, Some("root"), skip),
-            button(EXPORT, "root", "Export WAV"),
+            button(EXPORT, "root", texts::export()),
         ]);
         let data = context.data.as_deref();
         let result: Option<Data> = data.and_then(|data| serde_json::from_str(data).ok());
@@ -130,21 +130,21 @@ impl Guest for AudioExport {
         nodes
     }
 
-    fn update(event: Event, context: Context) -> Result<Vec<Request>, String> {
+    fn update(event: Event, context: Context) -> Result<Vec<Request>, Text> {
         let mut options = Options::of(&context);
         match event {
             Event::Action(Action { view, action }) => match (action.as_str(), view.subject) {
                 (EXPORT, Subject::Script(script)) => start(script, options),
-                _ => Err(format!("unknown action: {action}")),
+                _ => Err(unknown_action(&action)),
             },
             Event::SlotChanged(SlotChange { slot, value, .. }) => {
                 match (slot.as_str(), value) {
                     (GAP, SlotValue::Number(seconds)) => options.gap_ms = to_ms(seconds),
                     (GAP, SlotValue::Unset) => options.gap_ms = to_ms(DEFAULT_GAP_SECONDS),
                     (SKIP, SlotValue::Boolean(skip)) => options.skip = skip,
-                    _ => return Err(format!("unknown input: {slot}")),
+                    _ => return Err(unknown_input(&slot)),
                 }
-                let value = serde_json::to_string(&options).map_err(|error| error.to_string())?;
+                let value = serde_json::to_string(&options).map_err(unreadable)?;
                 let value = Some(value);
                 Ok(vec![Request::WriteExt(ExtWrite { row: None, value })])
             }
@@ -155,7 +155,7 @@ impl Guest for AudioExport {
     }
 }
 
-fn start(script: Script, options: Options) -> Result<Vec<Request>, String> {
+fn start(script: Script, options: Options) -> Result<Vec<Request>, Text> {
     let file = format!("{}.wav", script.name);
     let script = script.id;
     let options = serde_json::to_string(&ExportOptions { script, options });
@@ -165,17 +165,16 @@ fn start(script: Script, options: Options) -> Result<Vec<Request>, String> {
         row: None,
         task: Task::Export(ExportCall {
             file,
-            options: options.map_err(|error| error.to_string())?,
+            options: options.map_err(unreadable)?,
         }),
     })])
 }
 
-fn export(step: ExportRows) -> Result<ExportPart, String> {
-    let options: ExportOptions =
-        serde_json::from_str(&step.options).map_err(|error| error.to_string())?;
+fn export(step: ExportRows) -> Result<ExportPart, Text> {
+    let options: ExportOptions = serde_json::from_str(&step.options).map_err(unreadable)?;
     let ExportOptions { script, options } = options;
     let mut progress: Progress = match &step.state {
-        Some(state) => serde_json::from_str(state).map_err(|error| error.to_string())?,
+        Some(state) => serde_json::from_str(state).map_err(unreadable)?,
         None => Progress {
             script,
             ..Progress::default()
@@ -192,7 +191,7 @@ fn export(step: ExportRows) -> Result<ExportPart, String> {
             pieces.push(Piece::Zeros(1));
         }
     }
-    let state = serde_json::to_string(&progress).map_err(|error| error.to_string())?;
+    let state = serde_json::to_string(&progress).map_err(unreadable)?;
     Ok(ExportPart {
         pieces,
         state: Some(state),
@@ -206,7 +205,7 @@ impl Progress {
         ExportRow { row, voice }: ExportRow,
         options: &Options,
         pieces: &mut Vec<Piece>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Text> {
         if row.kind == RowKind::Section || row.text.trim().is_empty() {
             return Ok(());
         }
@@ -225,14 +224,10 @@ impl Progress {
             }
             Voice::Ready(file) => file,
         };
-        let wav = wav::parse(&file.head, file.size)
-            .ok_or_else(|| format!("The audio of “{}” is not a WAV that can be joined", shown()))?;
+        let wav = wav::parse(&file.head, file.size).ok_or_else(|| texts::not_wav(&shown()))?;
         let format = self.format.get_or_insert_with(|| wav.format.clone());
         if !format.fits(&wav.format) {
-            return Err(format!(
-                "The audio of “{}” has another format than the others, such as its sampling rate",
-                shown()
-            ));
+            return Err(texts::other_format(&shown()));
         }
         let start = match row.time.start_ms {
             Some(start) => format.bytes_until(start),
@@ -241,7 +236,7 @@ impl Progress {
                 .bytes_until(options.gap_ms)
                 .and_then(|gap| self.length.checked_add(gap)),
         };
-        let start = start.ok_or(TOO_LONG)?;
+        let start = start.ok_or_else(texts::too_long)?;
         self.shifted += u64::from(start < self.length);
         let silence = start.saturating_sub(self.length);
         if silence > 0 {
@@ -253,50 +248,29 @@ impl Progress {
             length: wav.length,
         }));
         let end = self.length.max(start).checked_add(wav.length);
-        self.length = end.ok_or(TOO_LONG)?;
+        self.length = end.ok_or_else(texts::too_long)?;
         self.written += 1;
         Ok(())
     }
 
     /// The header, now that the length is known.
-    fn end(&self, options: &Options) -> Result<Vec<u8>, String> {
+    fn end(&self, options: &Options) -> Result<Vec<u8>, Text> {
         if self.missing > 0 && !options.skip {
-            return Err(format!(
-                "No audio yet: {}, first “{}”. Make the audio or skip these lines",
-                lines(self.missing),
-                self.first_missing
-            ));
+            return Err(texts::missing(self.missing, &self.first_missing));
         }
         let format = self.format.as_ref();
-        let format = format.ok_or("No audio to export. Make the audio of the lines first")?;
+        let format = format.ok_or_else(texts::no_audio)?;
         let head = header(format, self.length);
-        head.ok_or_else(|| TOO_LONG.into())
+        head.ok_or_else(texts::too_long)
     }
 }
 
-fn finish(JobResult { id, output, .. }: JobResult) -> Result<Vec<Request>, String> {
-    let progress: Progress =
-        serde_json::from_str(&output?).map_err(|_| "Can’t read the result".to_owned())?;
-    let mut text = format!("Exported {} to exports/{id}", lines(progress.written));
-    for (count, note) in [
-        (
-            progress.voiceless,
-            "left out, since the speaker has no voice",
-        ),
-        (progress.missing, "skipped without audio"),
-        (progress.shifted, "moved behind the audio before"),
-    ] {
-        if count > 0 {
-            text.push_str(&format!(". {} {note}", lines(count)));
-        }
-    }
+fn finish(JobResult { id, output, .. }: JobResult) -> Result<Vec<Request>, Text> {
+    let progress: Progress = serde_json::from_str(&output?).map_err(|_| texts::bad_result())?;
+    let text = texts::exported(&progress, &id);
     let script = progress.script;
-    let data = serde_json::to_string(&Data { script, text }).map_err(|error| error.to_string())?;
+    let data = serde_json::to_string(&Data { script, text }).map_err(unreadable)?;
     Ok(vec![Request::WriteData(Some(data))])
-}
-
-fn lines(count: u64) -> String {
-    format!("{count} {}", if count == 1 { "line" } else { "lines" })
 }
 
 viiiv_plugin::export!(AudioExport);

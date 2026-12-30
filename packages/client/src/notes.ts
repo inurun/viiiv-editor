@@ -1,18 +1,20 @@
+import type { Text, Words } from "@viiiv/i18n";
+
 // What a plugin says about a part of the text of a row. With `replacement` it is a Suggestion, else an Issue.
 export type Note = {
   id: number;
   plugin: string;
-  category: string;
+  category: Text;
   // In UTF-16, as strings count here. Both are the same if it is about the whole row.
   start: number;
   end: number;
-  message: string;
+  message: Text;
   replacement?: string;
 };
 
 export type NoteKind = "issue" | "suggestion";
 
-// Null stands for every category.
+// `category` is its English name. Null stands for every one.
 export type NotesQuery = {
   kind: NoteKind;
   category: string | null;
@@ -27,7 +29,7 @@ export type NotesPage = {
   start: number;
   total: number;
   last: number;
-  categories: string[];
+  categories: Text[];
   notes: ListedNote[];
 };
 
@@ -42,13 +44,13 @@ export type ChosenNotes =
 export type CheckView = {
   number: number;
   plugin: string;
-  title: string;
+  title: Text;
   state: "running" | "done" | "stopped" | "failed";
   done: number;
   total: number;
   // Lines that were left out.
-  skipped: { reason: string; count: number }[];
-  error?: string;
+  skipped: { reason: Text; count: number }[];
+  error?: Text;
 };
 
 export type Review = { issues: number; suggestions: number; checks: CheckView[] };
@@ -99,19 +101,20 @@ export function markNotes(text: string, notes: readonly Note[]): readonly Marked
   });
 }
 
-const lines = (count: number) => `${count.toLocaleString("en-US")} line${count === 1 ? "" : "s"}`;
-
 // One line about a check, and why some lines were left out.
-export function describeCheck({ title, state, done, total, skipped, error }: CheckView) {
-  const progress = `${done.toLocaleString("en-US")} of ${lines(total)}`;
+export function describeCheck(
+  { notes, say }: Words,
+  { title, state, done, total, skipped, error }: CheckView,
+) {
+  const name = say(title);
   const states = {
-    running: `${title}… ${progress}`,
-    done: `${title}: done, ${lines(total)}`,
-    stopped: `${title}: stopped after ${progress}`,
-    failed: `${title}: ${error ?? "failed"}`,
+    running: notes.running(name, done, total),
+    done: notes.done(name, total),
+    stopped: notes.stopped(name, done, total),
+    failed: error === undefined ? notes.failed(name) : notes.failedFor(name, say(error)),
   };
   return {
     status: states[state],
-    skipped: skipped.map(({ reason, count }) => `${lines(count)} left out: ${reason}`),
+    skipped: skipped.map(({ reason, count }) => notes.leftOut(count, say(reason))),
   };
 }

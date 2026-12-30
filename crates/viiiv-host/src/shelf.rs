@@ -10,10 +10,11 @@ use viiiv_core::Namespace;
 use viiiv_plugin_host::{
     Address, Capability, Catalog, Category, Entry, Error, Folders, Installed, Limits, Manifest,
     Origin, Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Shortcut,
-    Source, Surface, Tier, Wasm, WasmHash, download, read_wasm, stage,
+    Source, Surface, Text, Tier, Wasm, WasmHash, download, read_wasm, stage,
 };
 
 use crate::projects::ScriptKey;
+use crate::texts;
 
 macro_rules! embedded {
     ($name:literal) => {
@@ -56,7 +57,7 @@ pub(crate) struct State {
 pub enum CatalogState {
     Unread,
     Read,
-    Failed { reason: String },
+    Failed { reason: Text },
 }
 
 #[derive(Serialize)]
@@ -64,8 +65,8 @@ pub enum CatalogState {
 pub struct PluginView {
     id: PluginId,
     /// The id if the store does not know the plugin.
-    name: String,
-    description: String,
+    name: Text,
+    description: Text,
     category: Category,
     /// Where it shows something while it is enabled.
     surfaces: Vec<Surface>,
@@ -86,7 +87,7 @@ pub struct PluginView {
 #[derive(Serialize)]
 pub struct ShortcutsView {
     id: PluginId,
-    name: String,
+    name: Text,
     tier: Tier,
     shortcuts: Vec<Shortcut>,
 }
@@ -101,8 +102,8 @@ struct EndpointView {
 #[derive(Serialize)]
 pub struct OfferView {
     id: PluginId,
-    name: String,
-    description: String,
+    name: Text,
+    description: Text,
     category: Category,
     /// Where it will show something. Nothing if the catalog does not say.
     surfaces: Vec<Surface>,
@@ -143,57 +144,57 @@ impl Shelf {
                 embedded!("plain-speaker"),
                 Tier::BuiltIn,
                 Category::Speakers,
-                "Plain Speaker",
-                "Name who speaks each line",
+                texts::plain_speaker(),
+                texts::plain_speaker_does(),
             ),
             (
                 embedded!("timeline"),
                 Tier::BuiltIn,
                 Category::Visuals,
-                "Timeline",
-                "Set when each line starts and ends",
+                texts::timeline(),
+                texts::timeline_does(),
             ),
             (
                 embedded!("templates"),
                 Tier::BuiltIn,
                 Category::Other,
-                "Templates",
-                "Reuse script settings in other scripts",
+                texts::templates(),
+                texts::templates_does(),
             ),
             (
                 embedded!("audio-export"),
                 Tier::BuiltIn,
                 Category::Export,
-                "Audio Export",
-                "Join the audio of all lines into one WAV",
+                texts::audio_export(),
+                texts::audio_export_does(),
             ),
             (
                 embedded!("subtitle"),
                 Tier::BuiltIn,
                 Category::Export,
-                "Subtitles",
-                "Export and import SRT / VTT",
+                texts::subtitles(),
+                texts::subtitles_does(),
             ),
             (
                 embedded!("voicevox"),
                 Tier::Official,
                 Category::Speakers,
-                "VOICEVOX",
-                "Readings, intonation and voices from VOICEVOX Engine",
+                Text::Plain("VOICEVOX".to_owned()),
+                texts::voicevox_does(),
             ),
             (
                 embedded!("cloud-check"),
                 Tier::Official,
                 Category::Writing,
-                "Typo & Reading Check",
-                "Find typos and misreadings with the viiiv Cloud",
+                texts::cloud_check(),
+                texts::cloud_check_does(),
             ),
             (
                 embedded!("cloud-prosody"),
                 Tier::Official,
                 Category::Speakers,
-                "Cloud Prosody",
-                "Expressive intonation and timing from the viiiv Cloud, for voices from VOICEVOX",
+                texts::cloud_prosody(),
+                texts::cloud_prosody_does(),
             ),
         ];
         let bundled = bundled.map(|(wasm, tier, category, name, description)| {
@@ -208,8 +209,8 @@ impl Shelf {
                 id: id.clone(),
                 version: version.clone(),
                 tier,
-                name: name.to_owned(),
-                description: description.to_owned(),
+                name,
+                description,
                 category,
                 surfaces: surfaces.iter().copied().collect(),
                 url: String::new(),
@@ -327,7 +328,7 @@ impl Shelf {
             Err(error) => {
                 warn!(error = error.kind(), "catalog not read");
                 CatalogState::Failed {
-                    reason: error.to_string(),
+                    reason: error.into(),
                 }
             }
         };
@@ -345,7 +346,7 @@ impl Shelf {
         let offers = self.offers(&state).into_iter();
         let mut offers = offers.filter(|offer| offer.id == *id && offer.sha256 == sha256);
         let entry = offers.next().cloned();
-        let entry = entry.ok_or_else(|| refused("the store does not offer this anymore"))?;
+        let entry = entry.ok_or_else(|| Error::Denied(texts::not_offered()))?;
         let catalog = state.catalog.clone();
         drop(state);
 
@@ -353,7 +354,7 @@ impl Shelf {
         let wasm = match bundled.find(|bundled| bundled.entry == entry) {
             Some(bundled) => bundled.installed.wasm()?.into_owned(),
             None => catalog
-                .ok_or_else(|| refused("no catalog"))?
+                .ok_or_else(|| Error::Denied(texts::no_catalog()))?
                 .download(&entry)?,
         };
         let check = |manifest: &Manifest| {
@@ -417,7 +418,7 @@ impl Shelf {
             let old = state.registry.get(&id).map(Installed::manifest);
             let is_vouched = source == Source::Catalog;
             if is_vouched && old.is_some_and(|old| old.version >= manifest.version) {
-                return Err(refused("this version or a newer one is installed"));
+                return Err(Error::Denied(texts::already_installed()));
             }
             let is_update = old.is_some() && is_vouched && !state.is_sideloaded(&id);
             // Comes first, so that an interrupted update has too few approvals rather than too many.
@@ -460,7 +461,7 @@ impl Shelf {
         let state = &mut *state;
         let tier = state.installed(id)?.manifest().tier;
         if tier == Tier::BuiltIn {
-            return Err(refused("a built-in plugin can only be disabled"));
+            return Err(Error::Denied(texts::built_in()));
         }
         state.settings.forget(id)?;
         // What is loaded still has the old approvals.
@@ -516,7 +517,7 @@ impl Shelf {
         let installed = state.installed(id)?;
         let manifest = installed.manifest();
         if !state.settings.is_enabled(manifest) {
-            return Err(refused(&format!("{} is not enabled", id.as_str())));
+            return Err(Error::Denied(texts::not_enabled(id.as_str())));
         }
         let folders = Folders {
             project,
@@ -552,7 +553,7 @@ impl State {
     }
 
     fn installed(&self, id: &PluginId) -> Result<&Installed> {
-        let missing = || refused(&format!("{} is not installed", id.as_str()));
+        let missing = || Error::Denied(texts::not_installed(id.as_str()));
         self.registry.get(id).ok_or_else(missing)
     }
 
@@ -574,8 +575,14 @@ impl State {
         let surfaces: Vec<_> = manifest.surfaces.iter().copied().collect();
         PluginView {
             id: manifest.id.clone(),
-            name: offer.map_or_else(|| manifest.id.as_str().to_owned(), |o| o.name.clone()),
-            description: offer.map_or_else(String::new, |offer| offer.description.clone()),
+            name: offer.map_or_else(
+                || Text::Plain(manifest.id.as_str().to_owned()),
+                |o| o.name.clone(),
+            ),
+            description: offer.map_or_else(
+                || Text::Plain(String::new()),
+                |offer| offer.description.clone(),
+            ),
             category: offer.map_or_else(|| Category::of(&surfaces), |offer| offer.category),
             surfaces,
             shortcuts: manifest.shortcuts.clone(),
@@ -622,7 +629,7 @@ fn reopen(
         return Err(Error::Changed);
     }
     if installed.manifest().id != *id {
-        return Err(refused("another plugin"));
+        return Err(Error::Denied(texts::another_plugin()));
     }
     Ok(installed)
 }
@@ -635,15 +642,11 @@ fn sideload_path(text: &str) -> Result<PathBuf> {
     if path.is_absolute() && !is_remote && path.extension().is_some_and(|e| e == "wasm") {
         return Ok(path);
     }
-    Err(refused("not an https URL or the full path of a .wasm file"))
+    Err(Error::Denied(texts::not_a_plugin_file()))
 }
 
 fn still(is_wanted: impl Fn() -> bool) -> Result<()> {
     is_wanted()
         .then_some(())
-        .ok_or_else(|| refused("the device that asked is gone"))
-}
-
-fn refused(reason: &str) -> Error {
-    Error::InvalidRequest(reason.to_owned())
+        .ok_or_else(|| Error::Denied(texts::device_gone()))
 }

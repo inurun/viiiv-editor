@@ -3,9 +3,10 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::Serialize;
-use viiiv_plugin_host::is_portable_name;
+use viiiv_plugin_host::{Text, is_portable_name};
 
 use crate::desk::Reported;
+use crate::texts;
 
 /// What the Host and its plugins make, at the top of a project.
 const INTERNAL: [&str; 3] = ["scripts", "artifacts", "exports"];
@@ -21,8 +22,6 @@ const MAX_VISITED: usize = 50_000;
 const MAX_DEPTH: usize = 16;
 /// The screen gets a file as a whole.
 const MAX_SHOWN_BYTES: u64 = 256 << 20;
-
-const NO_ASSET: &str = "this file does not exist";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,10 +122,10 @@ pub(crate) fn list(root: &Path) -> Assets {
 
 /// The full path of a file that `list` can show. Every other path gets the same answer.
 pub(crate) fn find(root: &Path, path: &str) -> Reported<PathBuf> {
-    let file = locate(root, path).ok_or(NO_ASSET)?;
-    let bytes = file.metadata().map_err(|error| error.to_string())?.len();
+    let file = locate(root, path).ok_or_else(texts::no_asset)?;
+    let bytes = file.metadata().map_err(Text::from)?.len();
     if bytes > MAX_SHOWN_BYTES {
-        return Err("this file is too large to show here".to_owned());
+        return Err(texts::asset_too_large());
     }
     Ok(file)
 }
@@ -217,10 +216,10 @@ mod tests {
             assert_eq!(find(root, path).unwrap(), root.join(path));
         }
         for path in ["exports /all.wav", "SCRIPT~1/default/a.wav", "CLIP.mp4"] {
-            assert_eq!(find(root, path), Err(NO_ASSET.to_owned()), "{path}");
+            assert_eq!(find(root, path), Err(texts::no_asset()), "{path}");
         }
         for path in hidden {
-            assert_eq!(find(root, path), Err(NO_ASSET.to_owned()), "{path}");
+            assert_eq!(find(root, path), Err(texts::no_asset()), "{path}");
         }
     }
 
@@ -242,7 +241,7 @@ mod tests {
             "a/b.wav/c.wav",
             full.to_str().unwrap(),
         ] {
-            assert_eq!(find(&root, path), Err(NO_ASSET.to_owned()), "{path:?}");
+            assert_eq!(find(&root, path), Err(texts::no_asset()), "{path:?}");
         }
         #[cfg(unix)]
         {
@@ -250,7 +249,7 @@ mod tests {
             symlink(&full, root.join("file.wav")).unwrap();
             symlink(dir.path(), root.join("folder")).unwrap();
             for path in ["file.wav", "folder/secret.wav"] {
-                assert_eq!(find(&root, path), Err(NO_ASSET.to_owned()), "{path:?}");
+                assert_eq!(find(&root, path), Err(texts::no_asset()), "{path:?}");
             }
         }
         assert_eq!(paths(&root), ["a/b.wav"]);

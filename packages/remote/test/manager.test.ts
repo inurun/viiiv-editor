@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { englishOf, textOf } from "@viiiv/i18n";
 import { createManager } from "../src/manager.ts";
 
 const outcome = (action: Promise<void>) =>
   action.then(
     () => "done",
-    (reason) => reason,
+    (reason) => englishOf(textOf(reason)),
   );
 
 test("an action ends once, with its own answer or the end of the connection", async () => {

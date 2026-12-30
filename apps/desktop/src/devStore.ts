@@ -1,4 +1,5 @@
 import type { AppStatus, Capability, Category, Offer, Plugin, Store, Surface } from "@viiiv/client";
+import { type Text } from "@viiiv/i18n";
 
 import {
   audioExport,
@@ -12,6 +13,7 @@ import {
   voicevox,
   type DevPlugin,
 } from "./devPlugins";
+import { both } from "./devText";
 
 const ASK_MS = 300;
 const ENGINE = "http://127.0.0.1:50021";
@@ -31,7 +33,12 @@ const marker = (capabilities: Capability[]): DevPlugin => ({
   surfaces: ["inspector"],
   render: () => [
     { id: "root", parent: null, kind: "stack", direction: "row" },
-    { id: "text", parent: "root", kind: "text", text: "A test Plugin" },
+    {
+      id: "text",
+      parent: "root",
+      kind: "text",
+      text: both("A test Plugin", "テスト用のプラグイン"),
+    },
   ],
   act: () => ({}),
   setSlot: () => ({}),
@@ -47,31 +54,89 @@ const encodes: Capability = {
   },
 };
 
+const DESCRIPTIONS: Record<string, Text> = {
+  "viiiv.plain-speaker": both("Name who speaks each line", "それぞれの行を誰が話すかを決めます"),
+  "viiiv.timeline": both(
+    "Set when each line starts and ends",
+    "それぞれの行の開始と終了の時刻を決めます",
+  ),
+  "viiiv.templates": both(
+    "Reuse script settings in other scripts",
+    "台本の設定をほかの台本でも使えるようにします",
+  ),
+  "viiiv.audio-export": both(
+    "Join the audio of all lines into one WAV",
+    "すべての行の音声を 1 つの WAV にまとめます",
+  ),
+  "viiiv.subtitle": both("Export and import SRT / VTT", "SRT / VTT を書き出し、読み込みます"),
+  "viiiv.voicevox": both(
+    "Readings, intonation and voices from VOICEVOX Engine",
+    "VOICEVOX Engine で読みと抑揚を付け、音声を作ります",
+  ),
+  "viiiv.cloud-check": both(
+    "Find typos and misreadings with the viiiv Cloud",
+    "viiiv Cloud で誤字と読み間違いを見つけます",
+  ),
+  "viiiv.cloud-prosody": both(
+    "Expressive intonation and timing from the viiiv Cloud, for voices from VOICEVOX",
+    "viiiv Cloud で VOICEVOX の声に表情豊かな抑揚と間を付けます",
+  ),
+};
+
 function release(
   id: string,
   tier: Offer["tier"],
   version: string,
-  name: string,
+  name: Text,
   behavior: DevPlugin,
   category: Category = "other",
 ): Release {
-  return { id, tier, version, name, description: `About ${name}`, category, behavior };
+  return {
+    id,
+    tier,
+    version,
+    name,
+    description: DESCRIPTIONS[id] ?? both("A test Plugin", "テスト用のプラグイン"),
+    category,
+    behavior,
+  };
 }
 
 const VERIFIED = "com.example.verified";
 const builtIn = [
-  release("viiiv.plain-speaker", "built-in", "0.1.0", "Plain Speaker", speaker, "speakers"),
-  release("viiiv.timeline", "built-in", "0.1.0", "Timeline", timeline, "visuals"),
-  release("viiiv.templates", "built-in", "0.1.0", "Templates", templates),
-  release("viiiv.audio-export", "built-in", "0.1.0", "Audio Export", audioExport, "export"),
-  release("viiiv.subtitle", "built-in", "0.1.0", "Subtitles", subtitle, "export"),
+  release(
+    "viiiv.plain-speaker",
+    "built-in",
+    "0.1.0",
+    both("Plain Speaker", "話者の割り当て"),
+    speaker,
+    "speakers",
+  ),
+  release(
+    "viiiv.timeline",
+    "built-in",
+    "0.1.0",
+    both("Timeline", "タイムライン"),
+    timeline,
+    "visuals",
+  ),
+  release("viiiv.templates", "built-in", "0.1.0", both("Templates", "テンプレート"), templates),
+  release(
+    "viiiv.audio-export",
+    "built-in",
+    "0.1.0",
+    both("Audio Export", "音声の書き出し"),
+    audioExport,
+    "export",
+  ),
+  release("viiiv.subtitle", "built-in", "0.1.0", both("Subtitles", "字幕"), subtitle, "export"),
 ];
 const official = release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox, "speakers");
 const cloud = release(
   "viiiv.cloud-check",
   "official",
   "0.1.0",
-  "Typo & Reading Check",
+  both("Typo & Reading Check", "誤字と読みのチェック"),
   cloudCheck,
   "writing",
 );
@@ -79,18 +144,24 @@ const prosody = release(
   "viiiv.cloud-prosody",
   "official",
   "0.1.0",
-  "Cloud Prosody",
+  both("Cloud Prosody", "クラウド韻律"),
   cloudProsody,
   "speakers",
 );
 // The newer release appears once the older one is installed.
 const verified = [
-  release(VERIFIED, "verified", "0.1.0", "Verified example", marker([reads("pitch")])),
+  release(
+    VERIFIED,
+    "verified",
+    "0.1.0",
+    both("Verified example", "確認済みの例"),
+    marker([reads("pitch")]),
+  ),
   release(
     VERIFIED,
     "verified",
     "0.2.0",
-    "Verified example",
+    both("Verified example", "確認済みの例"),
     marker([reads("pitch"), reads("speed")]),
   ),
 ];
@@ -98,14 +169,14 @@ const everywhereElse = release(
   "com.example.everywhere",
   "verified",
   "0.1.0",
-  "Everywhere example",
+  both("Everywhere example", "全表示場所の例"),
   everywhere,
 );
 const thirdParty = release(
   "com.example.third",
   "third-party",
   "0.1.0",
-  "Third-party example",
+  both("Third-party example", "サードパーティーの例"),
   marker([]),
 );
 
@@ -131,7 +202,7 @@ const offerOf = ({ behavior, ...offer }: Release): Offer => ({
 
 function get(id: string) {
   const plugin = held.get(id);
-  if (!plugin) throw `${id} is not installed`;
+  if (!plugin) throw both(`${id} is not installed`, `${id} はインストールされていません`);
   return plugin;
 }
 
@@ -219,27 +290,31 @@ const commands: Record<string, (args: Args) => void | Promise<void>> = {
   async install_plugin({ plugin, sha256 }) {
     await later();
     const found = offered().find((made) => made.id === plugin && hashOf(made) === sha256);
-    if (!found) throw "the store does not offer this anymore";
+    if (!found)
+      throw both("the store does not offer this anymore", "このプラグインはもうストアにありません");
     held.set(plugin, { ...hold(found), ...held.get(plugin), release: found });
   },
   async sideload_plugin({ from }) {
     await later();
     if (!/^(https:\/\/|\/).+\.wasm$/.test(from)) {
-      throw "not an https URL or the full path of a .wasm file";
+      throw both(
+        "not an https URL or the full path of a .wasm file",
+        "https の URL か、.wasm ファイルの絶対パスを指定してください",
+      );
     }
     const id = "com.example.sideloaded";
     const made = release(
       id,
       "third-party",
       "0.1.0",
-      "Sideloaded example",
+      both("Sideloaded example", "ファイルから入れた例"),
       marker([reads("pitch"), encodes]),
     );
     held.set(id, hold(made, true));
   },
   async update_app({ version }) {
     if (app.state !== "available" || app.release.version !== version) {
-      throw "this update is not available";
+      throw both("this update is not available", "この更新はインストールできません");
     }
     app = { ...app, state: "installing" };
     storeChanged();
@@ -247,7 +322,11 @@ const commands: Record<string, (args: Args) => void | Promise<void>> = {
     app = { version, state: "latest" };
   },
   remove_plugin({ plugin }) {
-    if (find(plugin).tier === "built-in") throw "a built-in plugin can only be disabled";
+    if (find(plugin).tier === "built-in")
+      throw both(
+        "a built-in plugin can only be disabled",
+        "標準のプラグインは無効にできますが、削除はできません",
+      );
     held.delete(plugin);
   },
   enable_plugin({ plugin, isEnabled }) {
@@ -262,7 +341,10 @@ const commands: Record<string, (args: Args) => void | Promise<void>> = {
   set_origin({ plugin, origin }) {
     const next = origin ?? ENGINE;
     if (!/^http:\/\/[^/@]+:\d+\/?$/.test(next)) {
-      throw `not of the form http://<host>:<port>: "${next}"`;
+      throw both(
+        `not of the form http://<host>:<port>: "${next}"`,
+        `http://<ホスト>:<ポート> の形で入力してください："${next}"`,
+      );
     }
     get(plugin).origin = next;
   },

@@ -1,16 +1,14 @@
+import { type Text } from "@viiiv/i18n";
+
 import type { Assets, Project, Subject } from "./ipc";
+import { both } from "./devText";
 
 const DEFAULT = "default";
 const DAY_MS = 86_400_000;
 // A folder with this in its name has no Scripts yet.
 const PLAIN = "plain";
 
-const make = (
-  id: string,
-  name: string,
-  scripts: string[],
-  path: string | null = null,
-): Project => ({
+const make = (id: string, name: Text, scripts: string[], path: string | null = null): Project => ({
   id,
   name,
   path,
@@ -20,7 +18,7 @@ const make = (
 });
 
 let projects = [
-  make(DEFAULT, "Default Project", [DEFAULT, "demo-50000"]),
+  make(DEFAULT, both("Default Project", "最初のプロジェクト"), [DEFAULT, "demo-50000"]),
   { ...make("drama", "Test Project", ["Episode 1", "Episode 2"]), openedMs: Date.now() - DAY_MS },
   {
     ...make("moved", "Moved Project", [], "/somewhere/moved"),
@@ -43,8 +41,9 @@ export function projectOf() {
 }
 
 function add(id: string, name: string, path: string | null) {
-  if (name === "") throw "a Project needs a name";
-  if (projects.some((project) => project.id === id)) throw "this Project is already there";
+  if (name === "") throw both("a Project needs a name", "プロジェクトの名前を入力してください");
+  if (projects.some((project) => project.id === id))
+    throw both("this Project is already there", "このプロジェクトはすでにあります");
   projects = [...projects, make(id, name, [DEFAULT], path)];
   changed();
   return id;
@@ -52,8 +51,12 @@ function add(id: string, name: string, path: string | null) {
 
 function checked(script: string) {
   if (script === "" || /^[. ]|[/\\]/.test(script))
-    throw "a Script needs a name that can be a folder";
-  if (projectOf().scripts.includes(script)) throw "there is a Script of this name already";
+    throw both(
+      "a Script needs a name that can be a folder",
+      "台本の名前は、フォルダー名に使えるものにしてください",
+    );
+  if (projectOf().scripts.includes(script))
+    throw both("there is a Script of this name already", "同じ名前の台本がすでにあります");
   return script;
 }
 
@@ -104,12 +107,12 @@ const assets = (): Assets => ({
 const commands: Record<string, (args: Args) => unknown> = {
   assets,
   asset({ path }) {
-    if (!FILES[path]) throw "this file does not exist";
+    if (!FILES[path]) throw both("this file does not exist", "このファイルはありません");
     return decode(FILES[path]);
   },
   open_project_folder() {},
   open_exports_folder() {
-    throw "The development Host writes no files";
+    throw both("The development Host writes no files", "開発用のホストはファイルを書き出しません");
   },
   projects() {
     projectOf();
@@ -121,20 +124,34 @@ const commands: Record<string, (args: Args) => unknown> = {
   create_project: ({ name }) => add(name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-"), name, null),
   register_project({ path, canMake }) {
     const name = path.split("/").at(-1) ?? "";
-    if (!path.startsWith("/")) throw "not the full path of a folder";
-    if (name.includes(PLAIN) && !canMake) throw "this folder is not a Project yet";
+    if (!path.startsWith("/"))
+      throw both("not the full path of a folder", "フォルダーは絶対パスで指定してください");
+    if (name.includes(PLAIN) && !canMake)
+      throw both(
+        "this folder is not a Project yet",
+        "このフォルダーはまだプロジェクトではありません",
+      );
     return add(name.toLowerCase(), name, path);
   },
   relocate_project({ project, path }) {
-    if (!path.startsWith("/")) throw "not the full path of a folder";
-    if (path.includes(PLAIN)) throw "this folder is not a Project yet";
+    if (!path.startsWith("/"))
+      throw both("not the full path of a folder", "フォルダーは絶対パスで指定してください");
+    if (path.includes(PLAIN))
+      throw both(
+        "this folder is not a Project yet",
+        "このフォルダーはまだプロジェクトではありません",
+      );
     projects = projects.map((it) =>
       it.id === project ? { ...it, path, isMissing: false, scripts: [DEFAULT] } : it,
     );
     changed();
   },
   rename_project({ project, name }) {
-    if (name.trim() === "") throw "a Project needs a name of up to 60 characters";
+    if (name.trim() === "")
+      throw both(
+        "a Project needs a name of up to 60 characters",
+        "プロジェクトの名前は 1〜60 文字にしてください",
+      );
     projects = projects.map((it) => (it.id === project ? { ...it, name: name.trim() } : it));
     changed();
   },

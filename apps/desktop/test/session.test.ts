@@ -63,7 +63,7 @@ test("a failed load is reported and the next one starts again", async () => {
   const { session, shown, isAsked } = await start();
   session.select(3);
   (await isAsked(inspector(3))).reject(new Error("only"));
-  await vi.waitFor(() => expect(session.error.get()).toBe("Error: only"));
+  await vi.waitFor(() => expect(session.error.get()).toBe("only"));
   session.select(4);
   (await isAsked(inspector(4))).resolve(panel(inspector(4)));
   await vi.waitFor(() => expect(shown()).toEqual(panel(inspector(4))));

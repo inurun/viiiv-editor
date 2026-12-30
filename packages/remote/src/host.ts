@@ -7,6 +7,7 @@ import {
   type Store,
   type Workspace,
 } from "@viiiv/client";
+import { everywhere, type Text } from "@viiiv/i18n";
 import type { Slots } from "@viiiv/ui-tree";
 
 import { createArtifacts } from "./artifacts.ts";
@@ -31,7 +32,7 @@ import { createWaiting } from "./waiting.ts";
 
 export type SharedProject = {
   id: string;
-  name: string;
+  name: Text;
   canCreateScripts: boolean;
   scripts: string[];
 };
@@ -47,17 +48,17 @@ type Message =
   | PeopleMessage
   | ReplyMessage
   | ({ type: "access" } & Access)
-  | { type: "closed"; at: ScriptKey; shows: number; reason: string }
-  | { type: "created"; id: number; at: ScriptKey | null; error: string | null }
-  | { type: "artifactFailed"; id: number; error: string }
+  | { type: "closed"; at: ScriptKey; shows: number; reason: Text }
+  | { type: "created"; id: number; at: ScriptKey | null; error: Text | null }
+  | { type: "artifactFailed"; id: number; error: Text }
   | { type: "store"; store: Store }
   | { type: "account"; account: Account }
   | { type: "shortcuts"; plugins: PluginShortcuts[] }
-  | { type: "managed"; id: number; error: string | null; page?: string };
+  | { type: "managed"; id: number; error: Text | null; page?: string };
 
 export type RemoteHost = ReturnType<typeof connectHost>;
 
-const LOST = "The connection was lost. Check the list to see what happened";
+const LOST = everywhere((t) => t.remote.connectionLostUnknown);
 const isSameScript = (a: ScriptKey, b: ScriptKey) =>
   a.projectId === b.projectId && a.scriptId === b.scriptId;
 
@@ -90,7 +91,7 @@ export function connectHost({
   const state = createValue<LinkState>("connecting");
   const access = createValue<Access | null>(null);
   const workspace = createValue<Workspace | null>(null);
-  const notice = createValue("");
+  const notice = createValue<Text>("");
   const store = createValue<Store | null>(null);
   const account = createValue<Account | null>(null);
   const shortcuts = createValue<readonly PluginShortcuts[] | null>(null);
@@ -164,7 +165,9 @@ export function connectHost({
     if (!other) return;
     other.receiveReply(message);
     if (message.error !== null) {
-      notice.set(`Can’t save what you did in ${other.workspace.at.scriptId}: ${message.error}`);
+      const { error } = message;
+      const { scriptId } = other.workspace.at;
+      notice.set(everywhere((t) => t.remote.notSaved(scriptId, t.say(error))));
     }
   }
 
@@ -201,7 +204,7 @@ export function connectHost({
         shows.answer(message.shows);
         leave();
         workspace.set(null);
-        notice.set(`${message.at.scriptId} was closed: ${message.reason}`);
+        notice.set(everywhere((t) => t.remote.closed(message.at.scriptId, t.say(message.reason))));
         return;
       case "created":
         creations.settle(message.id, message.at ?? undefined, message.error);
@@ -245,7 +248,7 @@ export function connectHost({
       },
       onState(next) {
         if (next !== "online") {
-          artifacts.failAll("The connection was lost");
+          artifacts.failAll(everywhere((t) => t.remote.connectionLost));
           management.failAll(LOST);
           creations.failAll(LOST);
         }
@@ -291,7 +294,7 @@ export function connectHost({
     accountManager: management.accountManager,
     wake: link.wake,
     stop() {
-      const ended = "The connection has ended";
+      const ended = everywhere((t) => t.remote.connectionEnded);
       link.stop();
       management.failAll(ended);
       creations.failAll(ended);

@@ -2,7 +2,6 @@ import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
   formatTime,
-  SURFACES,
   timeSlot,
   usePanel,
   useSlot,
@@ -10,6 +9,7 @@ import {
   type TimeEnd,
   type Workspace,
 } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useEffect } from "react";
 
 import { useKeysOf } from "../commands/dispatcher";
@@ -34,6 +34,7 @@ export function LineForm({
   workspace: Workspace;
   actions: RowActions;
 }) {
+  const t = useWords();
   const { id, kind } = row;
   const hasDrawer = useIsDeclared("drawer");
   const { playFrom } = actions;
@@ -63,7 +64,7 @@ export function LineForm({
               </ShortNames>
             </span>
           )}
-          <IconButton label="Add speaker" onClick={actions.openSpeakers}>
+          <IconButton label={t.cast.add} onClick={actions.openSpeakers}>
             <PlusIcon />
           </IconButton>
         </>
@@ -72,8 +73,8 @@ export function LineForm({
         {kind === "line" && (
           <>
             <span className="inline">
-              <TimeField end="startMs" label="Start" row={row} workspace={workspace} />–
-              <TimeField end="endMs" label="End" row={row} workspace={workspace} />
+              <TimeField end="startMs" label={t.time.start} row={row} workspace={workspace} />–
+              <TimeField end="endMs" label={t.time.end} row={row} workspace={workspace} />
             </span>
             <PluginPanels {...form} except={speakers} key={id} />
           </>
@@ -81,32 +82,50 @@ export function LineForm({
         <Proposals id={id} workspace={workspace} />
         {hasDrawer && (
           <Button look="quiet" onClick={actions.openDrawer}>
-            {SURFACES.drawer}
+            {t.surfaces.drawer}
           </Button>
         )}
         <Menu
           items={[
             ...(playFrom
-              ? [{ label: "Play from here", keys: keys.play, run: () => playFrom(id) }]
+              ? [
+                  {
+                    label: t.commands["editor.playFromHere"],
+                    keys: keys.play,
+                    run: () => playFrom(id),
+                  },
+                ]
               : []),
-            { label: "Duplicate", keys: keys.duplicate, run: () => void actions.duplicate([id]) },
-            { label: "Move up", keys: keys.up, run: () => void actions.shift([id], -1) },
-            { label: "Move down", keys: keys.down, run: () => void actions.shift([id], 1) },
             {
-              label: "Add line above",
+              label: t.commands["editor.duplicateLines"],
+              keys: keys.duplicate,
+              run: () => void actions.duplicate([id]),
+            },
+            {
+              label: t.commands["editor.moveLinesUp"],
+              keys: keys.up,
+              run: () => void actions.shift([id], -1),
+            },
+            {
+              label: t.commands["editor.moveLinesDown"],
+              keys: keys.down,
+              run: () => void actions.shift([id], 1),
+            },
+            {
+              label: t.commands["editor.insertLineAbove"],
               keys: keys.above,
               run: () => actions.writeBefore(id, "line"),
             },
             {
-              label: "Add line below",
+              label: t.commands["editor.insertLineBelow"],
               keys: keys.below,
               run: () => actions.writeAfter(id, "line"),
             },
-            { label: "Add section below", run: () => actions.writeAfter(id, "section") },
-            { label: "Delete", run: () => void actions.remove([id]) },
+            { label: t.editor.addSectionBelow, run: () => actions.writeAfter(id, "section") },
+            { label: t.delete, run: () => void actions.remove([id]) },
           ]}
           trigger={
-            <IconButton label="More">
+            <IconButton label={t.editor.more}>
               <DotsThreeIcon />
             </IconButton>
           }
@@ -136,6 +155,7 @@ function TimeField({
         aria-invalid={slot?.state === "rejected"}
         aria-label={label}
         className="input time"
+        data-end={end}
         onBlur={() => void slots.commit(key)}
         onChange={(event) => slots.input(key, event.target.value)}
         onKeyDown={(event) => {
@@ -151,15 +171,16 @@ function TimeField({
 
 // What a plugin proposes for a line is taken or changed here, and nowhere by itself.
 function Proposals({ id, workspace }: { id: number; workspace: Workspace }) {
+  const t = useWords();
   const panel = usePanel(workspace.panels, "line-popover", id);
   // A plugin that has nothing to say returns an empty stack.
   const count = panel?.plugins.filter(
     ({ tree, error }) => error !== null || (tree?.length ?? 0) > 1,
   ).length;
   if (!count) return null;
-  const title = SURFACES["line-popover"];
+  const title = t.surfaces["line-popover"];
   return (
-    <Popover title={title} trigger={<Button look="quiet">{`${title} ${count}`}</Button>}>
+    <Popover title={title} trigger={<Button look="quiet">{`${title} ${t.count(count)}`}</Button>}>
       <PluginPanels isOnline row={id} surface="line-popover" workspace={workspace} />
     </Popover>
   );

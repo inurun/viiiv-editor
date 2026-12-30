@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { COMMAND_WARNING } from "@viiiv/client";
+import { wordsOf } from "@viiiv/i18n";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
@@ -83,7 +83,7 @@ test("an update that asks for more is approved again before anything is granted"
   await press("Allow", dialog());
   await vi.waitFor(() => expect(plugin().textContent).not.toContain("Needs access"));
 
-  await press("Verified exampleAbout Verified example", plugin());
+  await press("Verified exampleA test Plugin", plugin());
   const detail = () => section("com.example.verified");
   expect(detail().textContent).toContain("Revoke");
   await press("Update to 0.2.0", detail());
@@ -127,7 +127,9 @@ test("a third-party plugin is installed only after a warning", async () => {
   );
   const asked = () => section("com.example.sideloaded");
   expect(dialog().textContent).toContain("Runffmpeg");
-  expect(dialog().querySelector('[role="alert"]')!.textContent).toBe(COMMAND_WARNING);
+  expect(dialog().querySelector('[role="alert"]')!.textContent).toBe(
+    wordsOf("en").access.commandWarning,
+  );
   await press("Allow", dialog());
   await vi.waitFor(() => expect(asked().textContent).not.toContain("Needs access"));
 });

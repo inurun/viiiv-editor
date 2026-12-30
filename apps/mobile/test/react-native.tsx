@@ -4,7 +4,12 @@ type Children = { children?: ReactNode };
 
 const RENDERED_ROWS = 100;
 
-export const AppState = { addEventListener: () => ({ remove: () => {} }) };
+const stateListeners: ((state: string) => void)[] = [];
+export const comeBack = () => stateListeners.forEach((listener) => listener("active"));
+export const AppState = {
+  addEventListener: (_: string, listener: (state: string) => void) =>
+    void stateListeners.push(listener),
+};
 export const Platform = { OS: "ios", isPad: false };
 const linkListeners: ((event: { url: string }) => void)[] = [];
 export const links = {

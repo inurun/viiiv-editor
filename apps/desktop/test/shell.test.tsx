@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { SURFACES, type Surface } from "@viiiv/client";
+import type { Surface } from "@viiiv/client";
+import { wordsOf } from "@viiiv/i18n";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
@@ -8,6 +9,7 @@ import { App } from "../src/App";
 // Loaded on the first request otherwise, which takes too long on a busy machine.
 import "../src/devHost";
 
+const SURFACES = wordsOf("en").surfaces;
 const container = document.body.appendChild(document.createElement("div"));
 const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
 
@@ -43,7 +45,12 @@ const field = (label: string) =>
   document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
 const rows = () => container.querySelector<HTMLElement>(".rows")!;
 const hasRows = (count: number) =>
-  act(() => vi.waitFor(() => expect(rows()?.ariaLabel).toBe(`Script (${count} rows)`), 3_000));
+  act(() =>
+    vi.waitFor(
+      () => expect(rows()?.ariaLabel).toBe(`Script (${count.toLocaleString("en")} rows)`),
+      3_000,
+    ),
+  );
 const lines = () =>
   [...container.querySelectorAll<HTMLInputElement>("[data-row] > .text > input")].map(
     ({ value }) => value,
@@ -104,7 +111,7 @@ test("a plugin shows something at every one of the 14 surfaces", async () => {
   await sees("modal");
   await close();
   await press("Export");
-  await press("Everywhere exampleAbout Everywhere example");
+  await press("Everywhere exampleA test Plugin");
   await sees("export-target");
   await press("Everywhere example");
   await sees("mode-view");

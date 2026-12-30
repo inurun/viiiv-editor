@@ -88,7 +88,7 @@ fn assert_near(found: &[f64], expected: &[f64]) {
     assert!(is_same, "{found:?} is not {expected:?}");
 }
 
-fn finish(id: &str, row: &Row, output: &Value) -> Result<Vec<Request>, String> {
+fn finish(id: &str, row: &Row, output: &Value) -> Result<Vec<Request>, Text> {
     let result = JobResult {
         id: id.into(),
         row: Some(row.clone()),
@@ -341,7 +341,7 @@ fn another_reading_of_the_engine_is_refused() {
     let read = finish(READ, &line(Some(assigned(3)), &prosody()), &own_query());
     let read = line(Some(written(read.unwrap())), &prosody());
     let error = finish(GUIDE, &read, &json!([])).unwrap_err();
-    assert!(error.contains("turn it off"), "{error}");
+    assert!(error.get("en").contains("turn it off"), "{error}");
 }
 
 #[test]
@@ -437,11 +437,11 @@ fn a_new_prosody_makes_the_voice_missing() {
     assert_eq!(heard(&changed), None);
     assert!(matches!(
         kind(changed, None, "prosody"),
-        Some(UiKind::Text(text)) if text.contains("not in the voice yet")
+        Some(UiKind::Text(text)) if text.get("en").contains("not in the voice yet")
     ));
     assert!(matches!(
         kind(row, None, "prosody"),
-        Some(UiKind::Text(text)) if text.starts_with("Speaks with")
+        Some(UiKind::Text(text)) if text.get("en").starts_with("Speaks with")
     ));
 }
 

@@ -1,6 +1,7 @@
 use std::fmt;
 use std::io;
 
+use crate::text::Text;
 use crate::ui::Flaw;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -25,60 +26,32 @@ pub enum Error {
     Taken(String),
     InvalidOrigin(String),
     InvalidCatalog(String),
-    Download(String),
+    Download(Text),
     /// The downloaded file is not the one that the catalog names.
     Changed,
     InvalidUi {
         flaw: Flaw,
         node: String,
     },
+    /// A flaw of the plugin, in English for whoever makes it.
     InvalidRequest(String),
+    /// What a person asked for is not possible.
+    Denied(Text),
     /// The plugin does not show anything there, or not about such a row.
     NoView,
     /// The manifest declares the capability, but the user has not approved it.
     Unapproved(String),
     /// The error that the plugin itself returned.
-    Refused(String),
+    Refused(Text),
     Failed(Failure),
     /// The rows of one call exceed what a plugin may be given.
     InputTooLarge,
     Busy,
 }
 
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Timeout => "exceeded the time limit",
-            Self::OutOfMemory => "exceeded the memory limit",
-            Self::InvalidResult => "returned too much or malformed data",
-            Self::Trap => "crashed",
-        })
-    }
-}
-
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => error.fmt(f),
-            Self::Core(error) => error.fmt(f),
-            Self::InvalidComponent(reason) => write!(f, "invalid component: {reason}"),
-            Self::InvalidManifest(reason) => write!(f, "invalid manifest: {reason}"),
-            Self::Taken(name) => write!(f, "already used by another plugin: {name}"),
-            Self::InvalidOrigin(origin) => {
-                write!(f, "not of the form http://<host>:<port>: {origin:?}")
-            }
-            Self::InvalidCatalog(reason) => write!(f, "invalid catalog: {reason}"),
-            Self::Download(reason) => write!(f, "download failed: {reason}"),
-            Self::Changed => f.write_str("the file does not match its SHA-256"),
-            Self::InvalidUi { flaw, node } => write!(f, "invalid UI tree: {flaw:?} at {node:?}"),
-            Self::InvalidRequest(reason) => write!(f, "invalid request: {reason}"),
-            Self::NoView => f.write_str("plugin shows nothing here"),
-            Self::Unapproved(name) => write!(f, "capability not approved: {name}"),
-            Self::Refused(reason) => f.write_str(reason),
-            Self::Failed(failure) => write!(f, "plugin {failure}"),
-            Self::InputTooLarge => f.write_str("rows are too large for a plugin"),
-            Self::Busy => f.write_str("plugin has too many calls waiting"),
-        }
+        Text::from(self).fmt(f)
     }
 }
 
@@ -97,6 +70,7 @@ impl Error {
             Self::Changed => "changed",
             Self::InvalidUi { .. } => "invalid-ui",
             Self::InvalidRequest(_) => "invalid-request",
+            Self::Denied(_) => "denied",
             Self::NoView => "no-view",
             Self::Unapproved(_) => "unapproved",
             Self::Refused(_) => "refused",

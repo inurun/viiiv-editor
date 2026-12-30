@@ -1,11 +1,13 @@
 mod cues;
+mod texts;
 
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
     Action, Choice, Context, Direction, Event, ExportCall, ExportPart, ExportRows, ExtWrite, Guest,
     Job, JobResult, Manifest, NewRow, Piece, Request, RowInsert, RowKind, Script, Shortcut,
-    SlotChange, SlotValue, Subject, Surface, Switch, Task, TextField, Tier, Time, ToggleGroup,
-    UiKind, UiNode, View, When, button, ext_of, node,
+    SlotChange, SlotValue, Subject, Surface, Switch, Task, Text, TextField, Tier, Time,
+    ToggleGroup, UiKind, UiNode, View, When, button, ext_of, node, unknown_action, unknown_input,
+    unreadable,
 };
 
 use cues::{Cue, Format, Parsed, parse};
@@ -47,15 +49,22 @@ impl Options {
 struct Data {
     /// What was pasted into a script and waits for a confirmation.
     #[serde(default)]
-    draft: Option<Note>,
+    draft: Option<Draft>,
     #[serde(default)]
-    result: Option<Note>,
+    result: Option<Outcome>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Note {
+struct Draft {
     script: String,
     text: String,
+}
+
+/// Of the last export.
+#[derive(Serialize, Deserialize)]
+struct Outcome {
+    script: String,
+    text: Text,
 }
 
 impl Data {
@@ -65,12 +74,10 @@ impl Data {
             .unwrap_or_default()
     }
 
-    fn write(&self) -> Result<Request, String> {
-        let data = serde_json::to_string(self).map_err(|error| error.to_string())?;
+    fn write(&self) -> Result<Request, Text> {
+        let data = serde_json::to_string(self).map_err(unreadable)?;
         if data.len() > MAX_DATA_BYTES {
-            return Err(
-                "The subtitles are too large. Split them into parts smaller than 1 MB".into(),
-            );
+            return Err(texts::too_large());
         }
         Ok(Request::WriteData(Some(data)))
     }
@@ -107,8 +114,8 @@ impl Guest for Subtitle {
             capabilities: Vec::new(),
             shortcuts: vec![Shortcut {
                 name: "export".into(),
-                title: "Export subtitles".into(),
-                description: Some("With the options of the last time".into()),
+                title: texts::export_subtitles(),
+                description: Some(texts::last_options()),
                 keys: Some("Mod+Shift+S".into()),
                 when: When::Script,
                 surface: Surface::ExportTarget,
@@ -132,9 +139,9 @@ impl Guest for Subtitle {
             None => {
                 let field = UiKind::TextField(TextField {
                     slot: PASTE.into(),
-                    label: "Import SRT / VTT".into(),
-                    value: String::new(),
-                    placeholder: "Paste the contents of a subtitle file".into(),
+                    label: texts::import(),
+                    value: Text::plain(""),
+                    placeholder: texts::paste_here(),
                     is_multiline: true,
                 });
                 nodes.push(node(PASTE, Some("root"), field));
@@ -143,7 +150,7 @@ impl Guest for Subtitle {
         nodes
     }
 
-    fn update(event: Event, context: Context) -> Result<Vec<Request>, String> {
+    fn update(event: Event, context: Context) -> Result<Vec<Request>, Text> {
         match event {
             Event::Action(Action { view, action }) => {
                 let script = script(view)?;
@@ -152,14 +159,14 @@ impl Guest for Subtitle {
                     EXPORT => start(script, Options::of(&context)),
                     IMPORT => {
                         let draft = data.draft.take().filter(|draft| draft.script == script.id);
-                        let draft = draft.ok_or("Paste subtitles first")?;
+                        let draft = draft.ok_or_else(texts::paste_first)?;
                         Ok(vec![import(parse(&draft.text)), data.write()?])
                     }
                     DISCARD => {
                         data.draft = data.draft.filter(|draft| draft.script != script.id);
                         Ok(vec![data.write()?])
                     }
-                    action => Err(format!("unknown action: {action}")),
+                    action => Err(unknown_action(action)),
                 }
             }
             Event::SlotChanged(change) => {
@@ -171,7 +178,7 @@ impl Guest for Subtitle {
                         options.format = match chosen.first().map(String::as_str) {
                             Some("srt") => Format::Srt,
                             Some("vtt") => Format::Vtt,
-                            _ => return Err("Choose SRT or VTT".into()),
+                            _ => return Err(texts::choose_format()),
                         };
                         write(&options)
                     }
@@ -182,7 +189,7 @@ impl Guest for Subtitle {
                         write(&options)
                     }
                     (PASTE, SlotValue::Text(text)) => paste(script, text, Data::of(&context)),
-                    _ => Err(format!("unknown input: {slot}")),
+                    _ => Err(unknown_input(&slot)),
                 }
             }
             Event::JobFinished(result) => finish(result, Data::of(&context)),
@@ -192,75 +199,69 @@ impl Guest for Subtitle {
     }
 }
 
-fn script(view: View) -> Result<Script, String> {
+fn script(view: View) -> Result<Script, Text> {
     match view.subject {
         Subject::Script(script) => Ok(script),
-        Subject::Row(_) | Subject::None => Err("Open a script first".into()),
+        Subject::Row(_) | Subject::None => Err(texts::open_script()),
     }
 }
 
 fn show_options(options: &Options) -> [UiNode; 3] {
     let choice = |format: Format| Choice {
         value: format.extension().into(),
-        label: format.name().into(),
+        label: Text::plain(format.name()),
     };
     let format = UiKind::ToggleGroup(ToggleGroup {
         slot: FORMAT.into(),
-        label: "Format".into(),
+        label: texts::format(),
         values: vec![options.format.extension().into()],
         options: vec![choice(Format::Srt), choice(Format::Vtt)],
         is_multiple: false,
     });
     let skip = UiKind::Switch(Switch {
         slot: SKIP.into(),
-        label: "Skip lines without a time".into(),
+        label: texts::skip(),
         value: options.skip,
     });
-    let label = format!("Export {}", options.format.name());
     [
         node(FORMAT, Some("root"), format),
         node(SKIP, Some("root"), skip),
-        button(EXPORT, "root", &label),
+        button(EXPORT, "root", texts::export(options.format.name())),
     ]
 }
 
 fn show_draft(Parsed { cues, unread }: &Parsed) -> Vec<UiNode> {
-    let mut note = format!("{} can be imported", lines(cues.len() as u64));
-    if *unread > 0 {
-        note.push_str(&format!(". Skipped {unread} without a readable time"));
-    }
+    let note = texts::importable(cues.len() as u64, *unread as u64);
     let mut nodes = vec![
         node("draft", Some("root"), UiKind::Text(note)),
         node("confirm", Some("root"), UiKind::Stack(Direction::Row)),
     ];
     if !cues.is_empty() {
-        nodes.push(button(IMPORT, "confirm", "Add to the end of the script"));
+        nodes.push(button(IMPORT, "confirm", texts::add()));
     }
-    nodes.push(button(DISCARD, "confirm", "Cancel"));
+    nodes.push(button(DISCARD, "confirm", texts::cancel()));
     nodes
 }
 
-fn write(options: &Options) -> Result<Vec<Request>, String> {
-    let value = serde_json::to_string(options).map_err(|error| error.to_string())?;
+fn write(options: &Options) -> Result<Vec<Request>, Text> {
+    let value = serde_json::to_string(options).map_err(unreadable)?;
     let value = Some(value);
     Ok(vec![Request::WriteExt(ExtWrite { row: None, value })])
 }
 
-fn paste(script: Script, text: String, mut data: Data) -> Result<Vec<Request>, String> {
+fn paste(script: Script, text: String, mut data: Data) -> Result<Vec<Request>, Text> {
     if text.trim().is_empty() {
         return Ok(Vec::new());
     }
     match parse(&text).cues.len() {
-        0 => return Err("No SRT or VTT subtitles found".into()),
+        0 => return Err(texts::nothing_found()),
         count if count > MAX_CUES => {
-            return Err(format!(
-                "{count} lines are too many. Paste at most {MAX_CUES} at once"
-            ));
+            return Err(texts::too_many(count, MAX_CUES));
         }
         _ => {}
     }
     let script = script.id;
-    data.draft = Some(Note { script, text });
+    data.draft = Some(Draft { script, text });
     Ok(vec![data.write()?])
 }
 
@@ -279,7 +280,7 @@ fn import(Parsed { cues, .. }: Parsed) -> Request {
     })
 }
 
-fn start(script: Script, options: Options) -> Result<Vec<Request>, String> {
+fn start(script: Script, options: Options) -> Result<Vec<Request>, Text> {
     let file = format!("{}.{}", script.name, options.format.extension());
     let script = script.id;
     let options = serde_json::to_string(&ExportOptions { script, options });
@@ -289,18 +290,17 @@ fn start(script: Script, options: Options) -> Result<Vec<Request>, String> {
         row: None,
         task: Task::Export(ExportCall {
             file,
-            options: options.map_err(|error| error.to_string())?,
+            options: options.map_err(unreadable)?,
         }),
     })])
 }
 
-fn export(step: ExportRows) -> Result<ExportPart, String> {
-    let options: ExportOptions =
-        serde_json::from_str(&step.options).map_err(|error| error.to_string())?;
+fn export(step: ExportRows) -> Result<ExportPart, Text> {
+    let options: ExportOptions = serde_json::from_str(&step.options).map_err(unreadable)?;
     let ExportOptions { script, options } = options;
     let is_first = step.state.is_none();
     let mut progress: Progress = match &step.state {
-        Some(state) => serde_json::from_str(state).map_err(|error| error.to_string())?,
+        Some(state) => serde_json::from_str(state).map_err(unreadable)?,
         None => Progress {
             script,
             ..Progress::default()
@@ -340,16 +340,13 @@ fn export(step: ExportRows) -> Result<ExportPart, String> {
             ..
         } = &progress;
         if *untimed > 0 && !options.skip {
-            return Err(format!(
-                "No start or end time: {}, first “{first_untimed}”. Set the times or skip these lines",
-                lines(*untimed)
-            ));
+            return Err(texts::untimed(*untimed, first_untimed));
         }
         if *written == 0 {
-            return Err("No lines to export. Add text and times to them".into());
+            return Err(texts::no_lines());
         }
     }
-    let state = serde_json::to_string(&progress).map_err(|error| error.to_string())?;
+    let state = serde_json::to_string(&progress).map_err(unreadable)?;
     Ok(ExportPart {
         pieces: vec![Piece::Text(text)],
         state: Some(state),
@@ -357,30 +354,18 @@ fn export(step: ExportRows) -> Result<ExportPart, String> {
     })
 }
 
-fn finish(JobResult { id, output, .. }: JobResult, mut data: Data) -> Result<Vec<Request>, String> {
-    let progress: Progress =
-        serde_json::from_str(&output?).map_err(|_| "Can’t read the result".to_owned())?;
-    let mut text = format!("Exported {} to exports/{id}", lines(progress.written));
-    if progress.untimed > 0 {
-        text.push_str(&format!(
-            ". {} skipped without a time",
-            lines(progress.untimed)
-        ));
-    }
-    if progress.unordered > 0 {
-        let count = progress.unordered;
-        text.push_str(&format!(
-            ". {} starting before the line above",
-            lines(count)
-        ));
-    }
+fn finish(JobResult { id, output, .. }: JobResult, mut data: Data) -> Result<Vec<Request>, Text> {
+    let progress: Progress = serde_json::from_str(&output?).map_err(|_| texts::bad_result())?;
+    let Progress {
+        written,
+        untimed,
+        unordered,
+        ..
+    } = progress;
+    let text = texts::exported(&id, written, untimed, unordered);
     let script = progress.script;
-    data.result = Some(Note { script, text });
+    data.result = Some(Outcome { script, text });
     Ok(vec![data.write()?])
-}
-
-fn lines(count: u64) -> String {
-    format!("{count} {}", if count == 1 { "line" } else { "lines" })
 }
 
 viiiv_plugin::export!(Subtitle);

@@ -54,7 +54,7 @@ fn exported(
     format: Format,
     skip: bool,
     steps: Vec<Vec<ExportRow>>,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), Text> {
     let script = "main".into();
     let options = Options { format, skip };
     let options = serde_json::to_string(&ExportOptions { script, options }).unwrap();
@@ -85,7 +85,7 @@ fn data(requests: Vec<Request>) -> String {
     }
 }
 
-fn change(slot: &str, value: SlotValue) -> Result<Vec<Request>, String> {
+fn change(slot: &str, value: SlotValue) -> Result<Vec<Request>, Text> {
     let slot = slot.into();
     let event = Event::SlotChanged(SlotChange {
         view: view(),
@@ -95,7 +95,7 @@ fn change(slot: &str, value: SlotValue) -> Result<Vec<Request>, String> {
     Subtitle::update(event, context(None, None))
 }
 
-fn press(action: &str, context: Context) -> Result<Vec<Request>, String> {
+fn press(action: &str, context: Context) -> Result<Vec<Request>, Text> {
     let action = action.into();
     let event = Event::Action(Action {
         view: view(),
@@ -137,6 +137,7 @@ fn lines_without_a_time_stop_the_export_or_are_skipped() {
         ]
     };
     let error = exported(Format::Srt, false, steps()).unwrap_err();
+    let error = error.get("en");
     assert!(
         error.contains("1 line") && error.contains("“一”"),
         "{error}"
@@ -165,7 +166,7 @@ fn a_pasted_file_is_imported_after_a_confirmation() {
     let srt = "1\n00:00:01,000 --> 00:00:02,000\n一\n\n2\n00:00:09,000 --> 00:00:03,000\n二\n";
     let draft = data(change(PASTE, SlotValue::Text(srt.into())).unwrap());
     let nodes = Subtitle::render(view(), context(Some(&draft), None));
-    let is_noted = |node: &UiNode| matches!(&node.kind, UiKind::Text(text) if text.starts_with("1 line") && text.contains("Skipped 1"));
+    let is_noted = |node: &UiNode| matches!(&node.kind, UiKind::Text(text) if text.get("en").starts_with("1 line") && text.get("ja").contains("1 行は飛ばします"));
     assert!(nodes.iter().any(is_noted));
     assert!(nodes.iter().all(|node| node.id != PASTE));
 
@@ -188,7 +189,8 @@ fn a_pasted_file_is_imported_after_a_confirmation() {
     assert!(change(PASTE, SlotValue::Text(large)).is_err());
     let many = "00:01.0 --> 00:02.0\na\n\n".repeat(MAX_CUES + 1);
     let error = change(PASTE, SlotValue::Text(many)).unwrap_err();
-    assert!(error.contains("10001 lines"), "{error}");
+    assert!(error.get("en").contains("10001 lines"), "{error}");
+    assert!(error.get("ja").contains("10001 行"), "{error}");
 }
 
 #[test]

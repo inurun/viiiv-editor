@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tracing::{info, warn};
 use url::Url;
-use viiiv_plugin_host::Address;
+use viiiv_plugin_host::{Address, FALLBACK, Text};
 
 use crate::desk::Reported;
 use callback::Callback;
@@ -65,7 +65,7 @@ const RESEND_PAUSE: Duration = if cfg!(test) {
 /// Shows a URL to the person. It must not wait until the browser is closed.
 pub type Browser = Box<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
 
-/// Problems that the cloud does not know. Clients turn the codes into words.
+/// Problems that the cloud does not know. Clients turn the codes into words of their language.
 const ALREADY_SIGNED_IN: &str = "already_signed_in";
 const CANCELED: &str = "sign_in_canceled";
 const DENIED: &str = "sign_in_denied";
@@ -78,8 +78,12 @@ const SIGNED_OUT: &str = "signed_out";
 const TIMEOUT: &str = "sign_in_timeout";
 const WRONG_RETURN: &str = "wrong_return";
 
-fn not_saved<E>(_: E) -> String {
-    NOT_SAVED.to_owned()
+fn coded(code: &str) -> Text {
+    Text::Plain(code.to_owned())
+}
+
+fn not_saved<E>(_: E) -> Text {
+    coded(NOT_SAVED)
 }
 
 /// Why the cloud cannot be asked as the person, or did not do it.
@@ -90,18 +94,18 @@ pub enum NoToken {
     Unavailable(String),
 }
 
-impl From<NoToken> for String {
+impl From<NoToken> for Text {
     fn from(reason: NoToken) -> Self {
         match reason {
-            NoToken::SignedOut => SIGNED_OUT.to_owned(),
-            NoToken::Unavailable(code) => code,
+            NoToken::SignedOut => coded(SIGNED_OUT),
+            NoToken::Unavailable(code) => Self::Plain(code),
         }
     }
 }
 
 impl From<Failure> for NoToken {
     fn from(failure: Failure) -> Self {
-        Self::Unavailable(failure.into())
+        Self::Unavailable(failure.code().to_owned())
     }
 }
 
@@ -186,7 +190,7 @@ impl Account {
     /// `dir` is the folder for data of this app on this PC. The servers may be `http` only on this PC.
     /// Starts signed out if the session cannot be read.
     pub fn open(dir: &Path, servers: Servers, browser: Browser) -> Reported<Arc<Self>> {
-        let address = |url| Address::parse_for_development(url).map_err(|error| error.to_string());
+        let address = |url| Address::parse_for_development(url).map_err(Text::from);
         let cloud = Cloud::new(address(servers.auth)?, address(servers.api)?);
         let vault = Vault::new(dir.join("account.json"));
         let (session, problem) = match vault.read() {
@@ -243,12 +247,12 @@ impl Account {
 
     /// Returns once the browser of this PC is asked to open. The view shows what comes of it.
     pub fn start_sign_in(self: &Arc<Self>) -> Reported<()> {
-        let callback = Callback::bind().map_err(|error| error.to_string())?;
+        let callback = Callback::bind().map_err(Text::from)?;
         let pending = Pending::new(Client::Desktop, callback.redirect_uri());
         let (attempt, page) = self.begin(pending)?;
         if (self.browser)(&page).is_err() {
             self.give_up(attempt, NO_BROWSER);
-            return Err(NO_BROWSER.to_owned());
+            return Err(coded(NO_BROWSER));
         }
         let account = self.clone();
         std::thread::spawn(move || {
@@ -283,13 +287,15 @@ impl Account {
     pub fn finish_sign_in(&self, url: &str) -> Reported<()> {
         let mut state = self.state();
         if state.session.is_some() {
-            return Err(ALREADY_SIGNED_IN.to_owned());
+            return Err(coded(ALREADY_SIGNED_IN));
         }
         if state.sign_in.is_none() {
-            return Err(CANCELED.to_owned());
+            return Err(coded(CANCELED));
         }
-        let url = Url::parse(url.trim()).map_err(|_| WRONG_RETURN)?;
-        let taken = state.take(&url, self.cloud.issuer()).ok_or(WRONG_RETURN)?;
+        let url = Url::parse(url.trim()).map_err(|_| coded(WRONG_RETURN))?;
+        let taken = state
+            .take(&url, self.cloud.issuer())
+            .ok_or_else(|| coded(WRONG_RETURN))?;
         drop(state);
         self.finish(taken)
     }
@@ -309,11 +315,11 @@ impl Account {
         };
         let finished = match returned {
             Returned::Code(code) => self.exchange(attempt, &pending, &code),
-            Returned::Denied => Err(DENIED.to_owned()),
-            Returned::Failed => Err(FAILED.to_owned()),
+            Returned::Denied => Err(coded(DENIED)),
+            Returned::Failed => Err(coded(FAILED)),
         };
         if let Err(problem) = &finished {
-            self.give_up(attempt, problem);
+            self.give_up(attempt, problem.get(FALLBACK));
         }
         finished
     }
@@ -364,7 +370,7 @@ impl Account {
     /// Shows where the person changes the account itself, such as to sign out everywhere or to delete it.
     pub fn open_account_page(&self) -> Reported<()> {
         let page = format!("{}{ACCOUNT_PAGE}", self.cloud.issuer());
-        (self.browser)(&page).map_err(|_| NO_BROWSER.to_owned())
+        (self.browser)(&page).map_err(|_| coded(NO_BROWSER))
     }
 
     /// Asks the cloud for the plan of today, which comes with a new token.
@@ -542,14 +548,14 @@ impl Account {
 
     fn refuse_second_sign_in(&self) -> Reported<()> {
         match self.state().session {
-            Some(_) => Err(ALREADY_SIGNED_IN.to_owned()),
+            Some(_) => Err(coded(ALREADY_SIGNED_IN)),
             None => Ok(()),
         }
     }
 
     /// Gives up the sign-in before. Returns the page to open.
     fn begin(&self, pending: io::Result<Pending>) -> Reported<(u64, String)> {
-        let pending = pending.map_err(|error| error.to_string())?;
+        let pending = pending.map_err(Text::from)?;
         self.refuse_second_sign_in()?;
         let page = pending.page(self.cloud.issuer());
         let mut state = self.state();
@@ -594,7 +600,7 @@ impl Account {
         let vault = self.vault.unlock().map_err(not_saved)?;
         let mut state = self.state();
         if state.attempt != attempt {
-            return Err(CANCELED.to_owned());
+            return Err(coded(CANCELED));
         }
         vault.save(&session).map_err(not_saved)?;
         info!(plan = ?session.user.plan, "signed in");

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 
 import { pluginSlot, type SurfaceView } from "@viiiv/client";
+import { englishOf, textOf } from "@viiiv/i18n";
 
 import { startRelay } from "../relay.ts";
 import { startCatalog, startEngine, startHost, until, type Grant, type Host } from "./host.ts";
@@ -56,7 +57,7 @@ const refused = (phone: Phone) => until(() => phone.host.state.get() === "refuse
 const fails = (action: Promise<void>, reason: RegExp) =>
   action.then(
     () => assert.fail("done"),
-    (error) => assert.match(error, reason),
+    (error) => assert.match(englishOf(textOf(error)), reason),
   );
 
 const DEFAULT = { projectId: "default", scriptId: "default" };
@@ -152,7 +153,7 @@ describe("one Host", { concurrency: false }, () => {
         assert.ok(Buffer.from(sound).equals(engine.sound));
         await assert.rejects(async () => {
           await artifact(VOICEVOX, "../script.jsonl").catch((reason) => {
-            throw new Error(reason);
+            throw new Error(englishOf(textOf(reason)));
           });
         });
         assert.equal(
@@ -172,7 +173,7 @@ describe("one Host", { concurrency: false }, () => {
       const states: string[] = [];
       phone.host.state.subscribe(() => states.push(phone.host.state.get()));
       assert.equal(await insert(1, "line", ["あ".repeat(350_000)]), null);
-      assert.match(error.get(), /smaller parts/);
+      assert.match(englishOf(error.get()), /smaller parts/);
       assert.equal(waiting.get(), 0);
       // Close to the limit.
       assert.equal(await insert(1, "line", ["a".repeat(1_044_000), "b"]), 3);
@@ -342,7 +343,7 @@ describe("one Host", { concurrency: false }, () => {
         assert.deepEqual(
           guest.host.access.get()!.projects.map(({ name, scripts }) => [name, scripts]),
           [
-            ["Default Project", ["default"]],
+            [{ en: "Default Project", ja: "最初のプロジェクト" }, ["default"]],
             ["shared", ["default", "第2話"]],
           ],
         );
@@ -420,7 +421,7 @@ describe("one Host", { concurrency: false }, () => {
       assert.equal(store.get(), null);
       guest.host.open(DEFAULT);
       await until(() => workspace.get() === null);
-      assert.match(notice.get(), /default/);
+      assert.match(englishOf(notice.get()), /default/);
 
       await guest.go(other);
       const wider: Grant = { role: "owner", scope: { type: "projects", ids: [other.projectId] } };
@@ -553,7 +554,7 @@ describe("one Host", { concurrency: false }, () => {
       const isReplaced = new Promise((resolve) => other.addEventListener("message", resolve));
       const link = async () => (await host.view()).link;
       await until(async () => (await link()).state === "failed");
-      assert.match((await link()).reason!, /another viiiv/);
+      assert.match(englishOf((await link()).reason!), /another viiiv/);
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       assert.equal((await link()).state, "failed");
       assert.equal(other.readyState, WebSocket.OPEN);

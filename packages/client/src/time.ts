@@ -1,3 +1,5 @@
+import { everywhere } from "@viiiv/i18n";
+
 // In milliseconds from the start of the Script.
 export type Time = { startMs?: number; endMs?: number };
 export type TimeEnd = keyof Time;
@@ -26,10 +28,10 @@ export function parseTime(text: string) {
   const trimmed = text.trim();
   if (trimmed === "") return undefined;
   const [, first, second, seconds] = CLOCK.exec(trimmed) ?? [];
-  if (seconds === undefined) throw "Enter a time like 1:23.456";
+  if (seconds === undefined) throw everywhere((t) => t.time.malformed);
   const minutes = second === undefined ? Number(first ?? 0) : Number(first) * 60 + Number(second);
   const ms = Math.round(minutes * MS_PER_MINUTE + Number(seconds) * 1_000);
-  if (ms > MAX_MS) throw "This time is too long";
+  if (ms > MAX_MS) throw everywhere((t) => t.time.tooLong);
   return ms;
 }
 
@@ -38,7 +40,7 @@ export function changeTime(time: Time | undefined, typed: Partial<Record<TimeEnd
   const read = (end: TimeEnd) => (typed[end] === undefined ? time?.[end] : parseTime(typed[end]));
   const [startMs, endMs] = [read("startMs"), read("endMs")];
   if (startMs !== undefined && endMs !== undefined && endMs < startMs) {
-    throw "The end would come before the start";
+    throw everywhere((t) => t.time.reversed);
   }
   return { ...(startMs !== undefined && { startMs }), ...(endMs !== undefined && { endMs }) };
 }

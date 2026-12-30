@@ -4,9 +4,6 @@ import {
   byCategory,
   CATEGORIES,
   describeCatalog,
-  SURFACES,
-  THIRD_PARTY_WARNING,
-  TIERS,
   tierOf,
   useValue,
   type Category,
@@ -14,6 +11,7 @@ import {
   type Plugin,
   type Surface,
 } from "@viiiv/client";
+import { useWords, type Words } from "@viiiv/i18n";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { useAction } from "../action";
@@ -26,20 +24,17 @@ import { EmptyState, ErrorText } from "../ui/Notice";
 import { Choice } from "../ui/ToggleGroup";
 import { PluginArt } from "./PluginArt";
 
-const FILTERS = [
-  { value: "all", label: "All" },
-  ...Object.entries(CATEGORIES).map(([value, label]) => ({ value: value as Category, label })),
-] satisfies { value: Category | "all"; label: string }[];
-
-const labelsOf = (surfaces: readonly Surface[]) =>
-  surfaces.map((surface) => SURFACES[surface]).join(", ");
+export const labelsOf = (t: Words, surfaces: readonly Surface[]) =>
+  t.list(surfaces.map((surface) => t.surfaces[surface]));
 
 export const isAbout = (
+  { say }: Words,
   { id, name, description }: Pick<Offer, "id" | "name" | "description">,
   query: string,
-) => `${name} ${id} ${description}`.toLowerCase().includes(query.toLowerCase());
+) => `${say(name)} ${id} ${say(description)}`.toLowerCase().includes(query.toLowerCase());
 
 export function StoreScreen({ query }: { query: string }) {
+  const t = useWords();
   const { store: source, manager } = useHost();
   const store = useValue(source);
   const refresh = useAction();
@@ -50,6 +45,10 @@ export function StoreScreen({ query }: { query: string }) {
   const [known, setKnown] = useState<ReadonlySet<string> | null>(null);
   const [isSideloading, setIsSideloading] = useState(false);
 
+  const filters: { value: Category | "all"; label: string }[] = [
+    { value: "all", label: t.all },
+    ...CATEGORIES.map((value) => ({ value, label: t.categories[value] })),
+  ];
   const isUnread = store?.catalog.state === "unread";
   const ask = useEffectEvent(() => refresh.mutate(manager.refresh));
   // Nothing is asked before a person looks.
@@ -57,7 +56,7 @@ export function StoreScreen({ query }: { query: string }) {
     if (isUnread) ask();
   }, [isUnread]);
 
-  if (!store) return <EmptyState title="Only an owner of the PC can add Plugins" />;
+  if (!store) return <EmptyState title={t.shop.onlyOwnersAdd} />;
   const offer = store.offers.find(({ id }) => id === shown);
   const asking = store.plugins.find(
     ({ id, pending }) => pending.length > 0 && (id === installed || (known && !known.has(id))),
@@ -81,18 +80,18 @@ export function StoreScreen({ query }: { query: string }) {
 
   const groups = byCategory<Offer | Plugin>(
     [...store.offers, ...store.plugins.filter((it) => it.tier !== "built-in")].filter(
-      (it) => (category === "all" || it.category === category) && isAbout(it, query),
+      (it) => (category === "all" || it.category === category) && isAbout(t, it, query),
     ),
   );
   return (
     <>
       {access}
       <div className="title">
-        <Choice label="Category" onChange={setCategory} options={FILTERS} value={category} />
-        <span className="note end">{describeCatalog(store.catalog)}</span>
+        <Choice label={t.shop.category} onChange={setCategory} options={filters} value={category} />
+        <span className="note end">{describeCatalog(t, store.catalog)}</span>
         <IconButton
           disabled={refresh.isPending}
-          label="Refresh"
+          label={t.shop.refresh}
           onClick={() => refresh.mutate(manager.refresh)}
         >
           <ArrowClockwiseIcon />
@@ -100,8 +99,8 @@ export function StoreScreen({ query }: { query: string }) {
         <Dialog
           isOpen={isSideloading}
           onOpenChange={setIsSideloading}
-          title="Install from file or URL"
-          trigger={<Button look="quiet">Install from file or URL</Button>}
+          title={t.shop.installFrom}
+          trigger={<Button look="quiet">{t.shop.installFrom}</Button>}
         >
           <Sideload
             onInstalled={() => setIsSideloading(false)}
@@ -110,35 +109,35 @@ export function StoreScreen({ query }: { query: string }) {
         </Dialog>
       </div>
       <ErrorText error={refresh.error} />
-      {groups.length === 0 && <EmptyState title="No Plugins found" />}
+      {groups.length === 0 && <EmptyState title={t.shop.noPlugins} />}
       {groups.map((group) => (
-        <section aria-label={CATEGORIES[group.category]} key={group.category}>
-          <h2>{CATEGORIES[group.category]}</h2>
+        <section aria-label={t.categories[group.category]} key={group.category}>
+          <h2>{t.categories[group.category]}</h2>
           <div className="cards">
             {group.listed.map((it) => (
               <article aria-label={it.id} key={it.id}>
                 {"sha256" in it ? (
-                  <button aria-label={it.name} onClick={() => setShown(it.id)} type="button">
-                    <PluginArt name={it.name} size="card" />
+                  <button aria-label={t.say(it.name)} onClick={() => setShown(it.id)} type="button">
+                    <PluginArt name={t.say(it.name)} size="card" />
                   </button>
                 ) : (
-                  <PluginArt name={it.name} size="card" />
+                  <PluginArt name={t.say(it.name)} size="card" />
                 )}
                 <div className="title">
                   <div className="grow">
-                    <strong>{it.name}</strong>
+                    <strong>{t.say(it.name)}</strong>
                     <p className="note">
-                      {it.description} · {"sha256" in it ? TIERS[it.tier] : tierOf(it)}
+                      {t.say(it.description)} · {"sha256" in it ? t.tiers[it.tier] : tierOf(t, it)}
                     </p>
                   </div>
                   {"sha256" in it ? (
                     <InstallButton
-                      label="Install"
+                      label={t.install}
                       offer={it}
                       onInstalled={() => setInstalled(it.id)}
                     />
                   ) : (
-                    <Button disabled>Installed</Button>
+                    <Button disabled>{t.shop.installed}</Button>
                   )}
                 </div>
               </article>
@@ -158,39 +157,42 @@ const OfferDetail = ({
   offer: Offer;
   back: () => void;
   onInstalled: () => void;
-}) => (
-  <article aria-label={offer.id}>
-    <Button look="quiet" onClick={back}>
-      <CaretLeftIcon />
-      Store
-    </Button>
-    <PluginArt name={offer.name} size="large" />
-    <div className="title">
-      <div className="grow">
-        <h2>{offer.name}</h2>
-        <p className="note">
-          {offer.description} · {TIERS[offer.tier]}
-        </p>
+}) => {
+  const t = useWords();
+  return (
+    <article aria-label={offer.id}>
+      <Button look="quiet" onClick={back}>
+        <CaretLeftIcon />
+        {t.store}
+      </Button>
+      <PluginArt name={t.say(offer.name)} size="large" />
+      <div className="title">
+        <div className="grow">
+          <h2>{t.say(offer.name)}</h2>
+          <p className="note">
+            {t.say(offer.description)} · {t.tiers[offer.tier]}
+          </p>
+        </div>
+        <InstallButton label={t.install} look="strong" offer={offer} onInstalled={onInstalled} />
       </div>
-      <InstallButton label="Install" look="strong" offer={offer} onInstalled={onInstalled} />
-    </div>
-    <ul className="box">
-      {[
-        // A Catalog may not say it.
-        ...(offer.surfaces.length > 0 ? [["Adds", labelsOf(offer.surfaces)]] : []),
-        ["Version", offer.version],
-        ["ID", offer.id],
-        ["SHA-256", offer.sha256],
-      ].map(([name, value]) => (
-        <li key={name}>
-          <span className="grow">{name}</span>
-          <span className="note">{value}</span>
-        </li>
-      ))}
-    </ul>
-    <p className="note">You can review its access after you install it.</p>
-  </article>
-);
+      <ul className="box">
+        {[
+          // A Catalog may not say it.
+          ...(offer.surfaces.length > 0 ? [[t.plugin.adds, labelsOf(t, offer.surfaces)]] : []),
+          [t.version, offer.version],
+          ["ID", offer.id],
+          ["SHA-256", offer.sha256],
+        ].map(([name, value]) => (
+          <li key={name}>
+            <span className="grow">{name}</span>
+            <span className="note">{value}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="note">{t.shop.accessNote}</p>
+    </article>
+  );
+};
 
 export function InstallButton({
   offer,
@@ -203,16 +205,22 @@ export function InstallButton({
   look?: "strong";
   onInstalled?: () => void;
 }) {
+  const t = useWords();
   const { manager } = useHost();
   const install = useAction();
   const run = () => install.mutate(() => manager.install(offer), { onSuccess: onInstalled });
   return (
     <>
       {offer.tier === "third-party" ? (
-        <Confirm isBusy={install.isPending} label={label} note={THIRD_PARTY_WARNING} run={run} />
+        <Confirm
+          isBusy={install.isPending}
+          label={label}
+          note={t.shop.thirdPartyWarning}
+          run={run}
+        />
       ) : (
         <Button disabled={install.isPending} look={look} onClick={run}>
-          {install.isPending ? "Working…" : label}
+          {install.isPending ? t.working : label}
         </Button>
       )}
       <ErrorText error={install.error} />
@@ -221,6 +229,7 @@ export function InstallButton({
 }
 
 function Sideload({ onStart, onInstalled }: { onStart: () => void; onInstalled: () => void }) {
+  const t = useWords();
   const { manager } = useHost();
   const [from, setFrom] = useState("");
   const install = useAction();
@@ -233,16 +242,16 @@ function Sideload({ onStart, onInstalled }: { onStart: () => void; onInstalled: 
   return (
     <>
       <TextField
-        label="File or URL"
+        label={t.shop.fileOrUrl}
         onValueChange={setFrom}
-        placeholder="https://… or the full path of a .wasm file on the PC"
+        placeholder={t.shop.fileOrUrlHint}
         value={from}
       />
-      <p className="warning">{THIRD_PARTY_WARNING}</p>
+      <p className="warning">{t.shop.thirdPartyWarning}</p>
       <ErrorText error={install.error} />
       <div className="actions">
         <Button disabled={from.trim() === "" || install.isPending} look="strong" onClick={run}>
-          {install.isPending ? "Working…" : "Install"}
+          {install.isPending ? t.working : t.install}
         </Button>
       </div>
     </>

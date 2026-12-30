@@ -1,3 +1,4 @@
+import { everywhere } from "@viiiv/i18n";
 import type { RemoteHost } from "@viiiv/remote";
 import { openAuthSessionAsync, openBrowserAsync } from "expo-web-browser";
 import { Linking, Platform } from "react-native";
@@ -24,7 +25,7 @@ function untilOnline({ state }: SignInHost, limitMs: number) {
     });
     const limit = setTimeout(() => {
       end();
-      reject("PC に接続していません");
+      reject(everywhere((t) => t.mobile.notConnected));
     }, limitMs);
     function end() {
       stop();

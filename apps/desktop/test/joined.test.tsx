@@ -13,6 +13,7 @@ import {
   type Store,
   type Workspace,
 } from "@viiiv/client";
+import { setLanguage, type Text } from "@viiiv/i18n";
 import { createSlots } from "@viiiv/ui-tree";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -58,6 +59,7 @@ const workspace: Workspace = {
 
 const state = createValue("online");
 const shortcuts = createValue<readonly PluginShortcuts[] | null>(null);
+const notice = createValue<Text>("");
 const project = {
   id: "shared",
   name: "借りた Project",
@@ -68,7 +70,7 @@ connected.host = {
   state,
   access: createValue({ role: "guest", canCreateProjects: false, projects: [project] }),
   workspace: createValue(workspace),
-  notice: createValue(""),
+  notice,
   store: createValue<Store | null>(null),
   account: createValue<Account | null>(null),
   shortcuts,
@@ -78,6 +80,10 @@ connected.host = {
 
 const container = document.body.appendChild(document.createElement("div"));
 const buttons = () => [...container.querySelectorAll("button")].map((it) => it.textContent);
+const tab = (label: string) =>
+  [...container.querySelectorAll<HTMLElement>("[role=tab]")].find(
+    (it) => it.textContent === label,
+  )!;
 const press = (label: string) =>
   act(async () =>
     [...container.querySelectorAll("button")].find((it) => it.textContent === label)!.click(),
@@ -104,6 +110,7 @@ test("a guest writes, but neither invites nor manages", async () => {
   expect(nav).not.toContain("Plugins");
   expect(nav).not.toContain("Store");
   await press("Settings");
+  await act(async () => tab("Keybindings").click());
   expect(container.textContent).toContain("Only an owner of the PC");
   // The keys of this PC count here, but only a window of its own can change them.
   expect(container.querySelector("[aria-label=Undo]")!.textContent).toContain("Ctrl+Z");
@@ -154,4 +161,15 @@ test("a guest runs only the shortcuts that the Host tells about", async () => {
   await act(async () => shortcuts.set([]));
   await exportSubtitles();
   expect(run).toHaveBeenCalledOnce();
+});
+
+test("what the Host says is read in the language of this device", async () => {
+  const failure = { en: "the row is gone", ja: "この行はもうありません" };
+  await act(async () => notice.set(failure));
+  expect(container.textContent).toContain(failure.en);
+  await act(async () => setLanguage("ja"));
+  expect(container.textContent).toContain(failure.ja);
+  expect(container.textContent).not.toContain(failure.en);
+  expect(container.querySelector("header")!.textContent).toContain("書斎の PC · ゲスト");
+  await act(async () => setLanguage("en"));
 });

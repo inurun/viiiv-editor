@@ -3,10 +3,10 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use viiiv_plugin::{Row, ext_of};
+use viiiv_plugin::{Row, Text, ext_of, unreadable};
 
-use crate::NAMESPACE;
 use crate::setup::{Setup, Style, Word};
+use crate::{NAMESPACE, texts};
 
 const PROTOCOL_VERSION: u32 = 1;
 const MAX_TEXT_CHARS: usize = 200;
@@ -14,14 +14,25 @@ const HASH_BYTES: usize = 16;
 /// The mean `log_f0` of the voice of the cloud in its usual style. It is measured, so a new voice needs a new one.
 const USUAL_LEVEL: f64 = 5.6086;
 
-pub(crate) const TOO_LONG: &str = "longer than 200 characters";
-pub(crate) const IS_OFF: &str = "prosody is turned off";
-pub(crate) const IS_UNREADABLE: &str = "the viiiv Cloud can’t read these lines";
-pub(crate) const IS_FRESH: &str = "prosody is up to date";
-pub(crate) const CANNOT_READ: &str =
-    "The viiiv Cloud can’t read this line. Change the text or add its words to the dictionary";
-const NOT_ANSWERED: &str = "The viiiv Cloud did not answer for this line. Extract it again";
-const UNEXPECTED: &str = "Can’t read the answer of the viiiv Cloud for this line";
+/// Why a line is left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Obstacle {
+    TooLong,
+    Off,
+    Unreadable,
+    Fresh,
+}
+
+impl From<Obstacle> for Text {
+    fn from(obstacle: Obstacle) -> Self {
+        match obstacle {
+            Obstacle::TooLong => texts::too_long(),
+            Obstacle::Off => texts::is_off(),
+            Obstacle::Unreadable => texts::is_unreadable(),
+            Obstacle::Fresh => texts::is_fresh(),
+        }
+    }
+}
 
 /// The ext of one row, which plugins with voices read.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -151,7 +162,7 @@ impl Line {
         answers: &mut Answers,
         row: u64,
         source: &Source,
-    ) -> Result<(), String> {
+    ) -> Result<(), Text> {
         self.unreadable = None;
         match answers.take(row, source) {
             Ok(sound) => {
@@ -161,7 +172,7 @@ impl Line {
             Err(Failure::Unreadable) => {
                 let Source { text, words, .. } = source.clone();
                 self.unreadable = Some(Unreadable { text, words });
-                Err(CANNOT_READ.into())
+                Err(texts::cannot_read())
             }
             Err(Failure::Other(reason)) => Err(reason),
         }
@@ -180,26 +191,29 @@ impl Line {
 }
 
 /// What to extract for a line of a check, or why it is left out.
-pub(crate) fn wanted(row: &Row, setup: &Setup) -> Result<(Line, Source), &'static str> {
+pub(crate) fn wanted(row: &Row, setup: &Setup) -> Result<(Line, Source), Obstacle> {
     let line = Line::of(row);
     if line.is_off {
-        return Err(IS_OFF);
+        return Err(Obstacle::Off);
     }
     if line.freshness(row, setup) == Some(Freshness::Fresh) {
-        return Err(IS_FRESH);
+        return Err(Obstacle::Fresh);
     }
     let source = line.source(row, setup);
     source.check()?;
     if line.is_unreadable(&source) {
-        return Err(IS_UNREADABLE);
+        return Err(Obstacle::Unreadable);
     }
     Ok((line, source))
 }
 
 impl Source {
-    pub(crate) fn check(&self) -> Result<(), &'static str> {
+    pub(crate) fn check(&self) -> Result<(), Obstacle> {
         let is_long = self.text.chars().count() > MAX_TEXT_CHARS;
-        if is_long { Err(TOO_LONG) } else { Ok(()) }
+        if is_long {
+            return Err(Obstacle::TooLong);
+        }
+        Ok(())
     }
 }
 
@@ -244,18 +258,15 @@ impl Answers {
 
     /// Every other line of the same answer is still good if this one is not.
     fn take(&mut self, row: u64, source: &Source) -> Result<Sound, Failure> {
-        let other = |reason: &str| Failure::Other(reason.into());
+        let unexpected = || Failure::Other(texts::bad_answer());
         let item = self.0.remove(&row.to_string());
-        let item = item.ok_or_else(|| other(NOT_ANSWERED))?;
-        let item: Item = serde_json::from_value(item).map_err(|_| other(UNEXPECTED))?;
+        let item = item.ok_or_else(|| Failure::Other(texts::not_answered()))?;
+        let item: Item = serde_json::from_value(item).map_err(|_| unexpected())?;
         match item {
             Item::Error { error } if error.code == "reading_failed" => Err(Failure::Unreadable),
-            Item::Error { error } => Err(Failure::Other(format!(
-                "The viiiv Cloud could not extract the prosody of this line ({}). Try again, or change the text",
-                error.code
-            ))),
+            Item::Error { error } => Err(Failure::Other(texts::line_failed(&error.code))),
             Item::Ok(spoken) => {
-                let phrases = spoken.phrases().ok_or_else(|| other(UNEXPECTED))?;
+                let phrases = spoken.phrases().ok_or_else(unexpected)?;
                 let level = source.caption.is_some().then_some(USUAL_LEVEL);
                 Ok(Sound { level, phrases })
             }
@@ -266,12 +277,12 @@ impl Answers {
 enum Failure {
     /// The same line fails again.
     Unreadable,
-    Other(String),
+    Other(Text),
 }
 
 impl Prosody {
-    fn new(source: Source, sound: Sound) -> Result<Self, String> {
-        let json = serde_json::to_vec(&sound).map_err(|error| error.to_string())?;
+    fn new(source: Source, sound: Sound) -> Result<Self, Text> {
+        let json = serde_json::to_vec(&sound).map_err(unreadable)?;
         let hash = Sha256::digest(json);
         let hash = hash.iter().take(HASH_BYTES);
         Ok(Self {

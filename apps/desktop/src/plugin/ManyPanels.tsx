@@ -1,13 +1,14 @@
 import {
   isEmptyView,
+  panelIn,
   pluginSlot,
   scoped,
-  SURFACES,
   type Panel,
   type Panels,
   type Surface,
   type Workspace,
 } from "@viiiv/client";
+import { useWords, type Text } from "@viiiv/i18n";
 import { buildTree, createSlots } from "@viiiv/ui-tree";
 import { useMemo, useSyncExternalStore } from "react";
 
@@ -22,7 +23,7 @@ export const MAX_COMPARED = 50;
 function usePanels(panels: Panels, surface: Surface, rows: readonly number[]) {
   const [subscribe, get] = useMemo(() => {
     const places = rows.slice(0, MAX_COMPARED).map((row) => ({ surface, row }));
-    let last: readonly (Panel | null)[] = [];
+    let last: readonly (Panel<Text> | null)[] = [];
     return [
       (listener: () => void) => {
         const stops = places.map((place) => panels.subscribe(place, listener));
@@ -57,10 +58,13 @@ export function ManyPanels({
   isOnline: boolean;
   shape: "inline" | "accordion";
 }) {
+  const t = useWords();
   const names = usePluginNames();
-  const panels = usePanels(workspace.panels, surface, rows).filter(
-    (panel) => panel !== null && !isEmptyView(panel.view) && panel.row?.kind !== "section",
-  ) as readonly Panel[];
+  const panels = usePanels(workspace.panels, surface, rows).flatMap((panel) =>
+    panel !== null && !isEmptyView(panel.view) && panel.row?.kind !== "section"
+      ? [panelIn(t, panel)]
+      : [],
+  );
   const plugins = [...new Set(panels.flatMap((panel) => panel.plugins.map((it) => it.plugin)))];
   const shown = plugins.flatMap((plugin) => {
     if (!(only?.includes(plugin) ?? true) || except?.includes(plugin)) return [];
@@ -85,19 +89,17 @@ export function ManyPanels({
   }));
   return (
     <div
-      aria-label={SURFACES[surface]}
+      aria-label={t.surfaces[surface]}
       className={`panels ${shape}`}
       inert={!isOnline}
       role="group"
     >
       {shape === "inline" ? bodies.map(({ body }) => body) : <Folds folds={bodies} />}
       {shape === "accordion" && panels.length > 0 && bodies.length === 0 && (
-        <EmptyState title="Nothing to change for all of them" />
+        <EmptyState title={t.plugin.nothingForAll} />
       )}
       {shape === "accordion" && rows.length > MAX_COMPARED && (
-        <p className="note compared">
-          Compares the first {MAX_COMPARED} lines. A change applies to all {rows.length}.
-        </p>
+        <p className="note compared">{t.plugin.compared(MAX_COMPARED, rows.length)}</p>
       )}
     </div>
   );

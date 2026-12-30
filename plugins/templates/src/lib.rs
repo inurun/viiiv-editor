@@ -1,9 +1,12 @@
+mod texts;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
     Action, Capability, Context, Direction, Event, Guest, Manifest, Request, Setting, SlotChange,
-    SlotValue, Surface, TextField, Tier, UiKind, UiNode, View, button, node,
+    SlotValue, Surface, Text, TextField, Tier, UiKind, UiNode, View, button, node, unknown_action,
+    unknown_input, unreadable,
 };
 
 const NAMESPACE: &str = "templates";
@@ -31,8 +34,8 @@ impl Data {
             .unwrap_or_default()
     }
 
-    fn write(&self) -> Result<Request, String> {
-        let data = serde_json::to_string(self).map_err(|error| error.to_string())?;
+    fn write(&self) -> Result<Request, Text> {
+        let data = serde_json::to_string(self).map_err(unreadable)?;
         Ok(Request::WriteData(Some(data)))
     }
 }
@@ -56,23 +59,22 @@ impl Guest for Templates {
         let mut nodes = vec![node("root", None, UiKind::Stack(Direction::Column))];
         let data = Data::of(&context);
         let (action, label) = if view.surface == Surface::SettingsPage {
-            (APPLY, "Use in this script")
+            (APPLY, texts::apply())
         } else {
-            (REMOVE, "Delete")
+            (REMOVE, texts::delete())
         };
         if data.templates.is_empty() {
-            let note = UiKind::Text("No templates yet".into());
+            let note = UiKind::Text(texts::none());
             nodes.push(node("empty", Some("root"), note));
         }
         for (name, settings) in &data.templates {
             let line = format!("template:{name}");
             let namespaces: Vec<_> = settings.keys().map(String::as_str).collect();
-            let content = if namespaces.is_empty() {
-                "Default".to_owned()
+            let text = if namespaces.is_empty() {
+                texts::defaults(name)
             } else {
-                namespaces.join(", ")
+                Text::Plain(format!("{name} ({})", namespaces.join(", ")))
             };
-            let text = format!("{name} ({content})");
             nodes.push(node(&line, Some("root"), UiKind::Stack(Direction::Row)));
             nodes.push(node(
                 &format!("name:{name}"),
@@ -80,18 +82,18 @@ impl Guest for Templates {
                 UiKind::Text(text),
             ));
             if action == REMOVE && data.removing.as_ref() == Some(name) {
-                nodes.push(button(&format!("{CONFIRM}{name}"), &line, "Delete"));
-                nodes.push(button(KEEP, &line, "Cancel"));
+                nodes.push(button(&format!("{CONFIRM}{name}"), &line, texts::delete()));
+                nodes.push(button(KEEP, &line, texts::cancel()));
             } else {
-                nodes.push(button(&format!("{action}{name}"), &line, label));
+                nodes.push(button(&format!("{action}{name}"), &line, label.clone()));
             }
         }
         if view.surface == Surface::SettingsPage {
             let field = UiKind::TextField(TextField {
                 slot: SAVE.into(),
-                label: "Save as template".into(),
-                value: String::new(),
-                placeholder: "Template name".into(),
+                label: texts::save(),
+                value: Text::plain(""),
+                placeholder: texts::name(),
                 is_multiline: false,
             });
             nodes.push(node(SAVE, Some("root"), field));
@@ -99,39 +101,38 @@ impl Guest for Templates {
         nodes
     }
 
-    fn update(event: Event, context: Context) -> Result<Vec<Request>, String> {
+    fn update(event: Event, context: Context) -> Result<Vec<Request>, Text> {
         let mut data = Data::of(&context);
         match event {
             Event::Action(Action { action, .. }) => {
-                let gone = "This template is gone";
                 if let Some(name) = action.strip_prefix(APPLY) {
-                    let template = data.templates.remove(name).ok_or(gone)?;
+                    let template = data.templates.remove(name).ok_or_else(texts::gone)?;
                     return Ok(vec![apply(template, context)]);
                 }
                 if let Some(name) = action.strip_prefix(REMOVE) {
                     if !data.templates.contains_key(name) {
-                        return Err(gone.into());
+                        return Err(texts::gone());
                     }
                     data.removing = Some(name.into());
                     return Ok(vec![data.write()?]);
                 }
                 if let Some(name) = action.strip_prefix(CONFIRM) {
                     if data.removing.take().as_deref() != Some(name) {
-                        return Err("Choose the template to delete again".into());
+                        return Err(texts::choose_again());
                     }
-                    data.templates.remove(name).ok_or(gone)?;
+                    data.templates.remove(name).ok_or_else(texts::gone)?;
                     return Ok(vec![data.write()?]);
                 }
                 if action == KEEP {
                     data.removing = None;
                     return Ok(vec![data.write()?]);
                 }
-                Err(format!("unknown action: {action}"))
+                Err(unknown_action(&action))
             }
             Event::SlotChanged(SlotChange { slot, value, .. }) => match (slot.as_str(), value) {
                 (SAVE, SlotValue::Text(name)) if name.trim().is_empty() => Ok(Vec::new()),
                 (SAVE, SlotValue::Text(name)) => save(data, name.trim(), context),
-                _ => Err(format!("unknown input: {slot}")),
+                _ => Err(unknown_input(&slot)),
             },
             Event::Rows(_)
             | Event::JobFinished(_)
@@ -160,12 +161,12 @@ fn apply(template: BTreeMap<String, String>, context: Context) -> Request {
 }
 
 /// Replaces the template of the same name.
-fn save(mut data: Data, name: &str, context: Context) -> Result<Vec<Request>, String> {
+fn save(mut data: Data, name: &str, context: Context) -> Result<Vec<Request>, Text> {
     if name.chars().count() > MAX_NAME_CHARS {
-        return Err(format!("A name has at most {MAX_NAME_CHARS} characters"));
+        return Err(texts::name_too_long(MAX_NAME_CHARS));
     }
     if data.templates.len() >= MAX_TEMPLATES && !data.templates.contains_key(name) {
-        return Err(format!("No more than {MAX_TEMPLATES} templates"));
+        return Err(texts::too_many(MAX_TEMPLATES));
     }
     let settings = context.settings.into_iter();
     let settings = settings.filter(|ext| ext.namespace != NAMESPACE);

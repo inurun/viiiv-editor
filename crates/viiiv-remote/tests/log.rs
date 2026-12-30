@@ -112,7 +112,7 @@ fn neither_keys_nor_pairing_codes_nor_the_relay_nor_the_account_are_logged() {
     assert!(account.finish_sign_in(&returned).is_err());
     let issuer = cloud.replace(':', "%3A").replace('/', "%2F");
     let failed = account.finish_sign_in(&format!("{returned}&iss={issuer}"));
-    assert_eq!(failed.unwrap_err(), "offline");
+    assert_eq!(failed.unwrap_err().get("en"), "offline");
 
     let code = remote.view().offer.unwrap().code;
     let settings = fs::read(dir.path().join("remote.json")).unwrap();

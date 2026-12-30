@@ -82,5 +82,31 @@
 | **参加**               | ほかの PC の Host に、PC から Pairing して接続すること |
 | **Declarative UI**   | 両環境（PC・モバイル）での可用性を `Core` が担保する標準部品 UI                                                                             |
 | **Custom UI**        | 両環境での可用性を Plugin 側が担保する独自 UI                                                                                       |
+| **Text** | 人が読む文言。全言語で同じ 1 つの文字列か、言語ごとの文字列の組。組には英語が必ずある |
+| **カタログ（文言）** | 1 つの言語の、クライアントの文言すべて（`packages/i18n`）。Plugin ストアの Catalog とは別 |
 | **UI ツリー**           | Plugin が返し、Client が描画する抽象的な画面の構造                                                                                   |
 | **slot**             | Client が手元に持つ UI の値                                                                                                |
+
+
+## 画面の日本語
+
+画面では英語の用語を使わず、次の日本語に統一する。Plugin の文言も同じにする。
+
+| 用語 | 画面の日本語 |
+| --- | --- |
+| Project / Script / Line / Section | プロジェクト / 台本 / 行（本文は台詞）/ 区切り |
+| Plugin / Plugin ストア / Manifest | プラグイン / ストア / マニフェスト |
+| Built-in / Official / Verified / Third-party | 標準 / 公式 / 確認済み / サードパーティー |
+| Capability / 承認 | 許可 |
+| Issue / Suggestion / 行ごとの候補（Proposals） | 指摘 / 提案 / 候補 |
+| Accept / Dismiss | 採用 / 却下 |
+| Host / Relay / Pairing | ホスト / リレー / ペアリング |
+| Owner / Guest / Scope | 所有者 / ゲスト / 共有範囲 |
+| Export / Assets / Inspector / Timeline | 書き出し / 素材 / インスペクター / タイムライン |
+| Speaker / Voice | 話者 / 声（選ぶもの）か音声（作られた音） |
+| Reading / Intonation / Prosody | 読み / 抑揚 / 韻律 |
+| Keybinding / Shortcut | キー割り当て / ショートカット |
+
+- 文は「です・ます」、ボタンと見出しは名詞か動詞で書く
+- 最後の文には「。」を付けず、文と文の間には付ける
+- 英数字と日本語の間には半角の空白を入れ、括弧とコロンは全角にする

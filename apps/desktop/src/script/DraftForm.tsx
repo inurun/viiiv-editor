@@ -1,5 +1,6 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import { useValue, useView, type Kind, type Workspace } from "@viiiv/client";
+import { useWords, type Text } from "@viiiv/i18n";
 import type { SlotValue } from "@viiiv/ui-tree";
 import { useLayoutEffect, useState, type RefObject } from "react";
 
@@ -14,11 +15,6 @@ import { parsePasted, type Entry, type Pasted } from "./paste";
 import { PasteDialog } from "./PasteDialog";
 import type { Speakers } from "./RowList";
 import type { Cast } from "./speakers";
-
-const KINDS: { value: Kind; label: string }[] = [
-  { value: "line", label: "Line" },
-  { value: "section", label: "Section" },
-];
 
 // The Host sets no more rows at once.
 const MAX_ROWS = 1_000;
@@ -52,12 +48,17 @@ export function DraftForm({
   ref: RefObject<HTMLInputElement | null>;
   onAdded: () => void;
 }) {
+  const t = useWords();
   const { error, insert, rows, select, setSlots } = workspace;
   const after = useValue(draft.after);
   // Another row may be the model once others are loaded.
   useView(rows);
   const text = useValue(draft.text);
   const kind = useValue(draft.kind);
+  const kinds: { value: Kind; label: string }[] = [
+    { value: "line", label: t.editor.line },
+    { value: "section", label: t.editor.section },
+  ];
   const [pasted, setPasted] = useState<readonly Pasted[] | null>(null);
 
   useLayoutEffect(() => {
@@ -77,7 +78,7 @@ export function DraftForm({
   // Puts each run of lines or sections as one, and tells how many are there and why the rest is not.
   async function put(entries: readonly Entry[], cast: Cast | null = null) {
     const voice = draft.voice.get();
-    let reason = "";
+    let reason: Text = "";
     const insertAt = async (place: number | null) => {
       let last = place;
       let count = 0;
@@ -110,7 +111,7 @@ export function DraftForm({
           missed += await assign({ plugin: cast.plugin, slot: "speaker" }, to, [id]);
         }
       }
-      if (missed > 0) tell(`${missed} ${missed === 1 ? "line has" : "lines have"} no speaker yet`);
+      if (missed > 0) tell(t.editor.noSpeaker(missed));
       return last === null || count === 0 ? null : { last, count };
     };
     const count = await draft.put(insertAt, rows.view);
@@ -140,7 +141,7 @@ export function DraftForm({
     <div className="entry draft">
       <span className="text">
         <input
-          aria-label="Next line"
+          aria-label={t.editor.nextLine}
           disabled={!isOnline}
           onChange={(event) => draft.text.set(event.target.value)}
           onContextMenu={(event) => event.stopPropagation()}
@@ -162,7 +163,7 @@ export function DraftForm({
             event.preventDefault();
             setPasted(lines);
           }}
-          placeholder={kind === "line" ? "Line" : "Section"}
+          placeholder={t.editor[kind]}
           ref={ref}
           value={text}
         />
@@ -180,15 +181,15 @@ export function DraftForm({
                 />
               </ShortNames>
             </span>
-            <IconButton label="Add speaker" onClick={openSpeakers}>
+            <IconButton label={t.cast.add} onClick={openSpeakers}>
               <PlusIcon />
             </IconButton>
           </>
         )}
-        <Choice label="Kind" onChange={draft.kind.set} options={KINDS} value={kind} />
+        <Choice label={t.editor.kind} onChange={draft.kind.set} options={kinds} value={kind} />
         <span className="end">
           <Button disabled={!isOnline || text.trim() === ""} onClick={() => void add()}>
-            Add
+            {t.add}
           </Button>
         </span>
       </div>

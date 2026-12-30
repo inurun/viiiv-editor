@@ -72,7 +72,7 @@ impl Seat {
             let view = open.session.notes.checks.get_mut(id);
             let failed = view.filter(|it| it.number == ticket && it.state == CheckState::Failed);
             if let (Some(view), Err(error)) = (failed, result) {
-                view.error = Some(error.chars().take(MAX_FAILURE_CHARS).collect());
+                view.error = Some(error.shortened(MAX_FAILURE_CHARS));
             }
         });
         let _ = self.start_waiting(target);

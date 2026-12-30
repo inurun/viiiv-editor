@@ -1,16 +1,18 @@
 import type { ExportView, Panel, SurfaceView, Time } from "@viiiv/client";
+import { textOf, type Text } from "@viiiv/i18n";
 import type { SlotValue } from "@viiiv/ui-tree";
 
 import type { DevCheck } from "./devNotes";
 import { artifacts, type DevRow } from "./devPlugins";
 import { enabled, find, isApproved, runStore } from "./devStore";
+import { both } from "./devText";
 
 const JOB_MS = 300;
 
 const EXPORT_STEP_MS = 400;
 
 const busy = new Map<string, number>();
-const failures = new Map<string, string>();
+const failures = new Map<string, Text>();
 const exports = new Map<string, ExportView>();
 let exported = 0;
 let changed = () => {};
@@ -21,7 +23,7 @@ export function panel(
   rows: readonly DevRow[],
   settings: DevRow["ext"],
   ver: number,
-): Panel {
+): Panel<Text> {
   const { ext: _, ...shown } = row;
   return {
     ver,
@@ -66,7 +68,13 @@ function startExport(plugin: string, file: string, total: number, isWhole: () =>
   const step = (percent: number) => {
     if (exports.get(plugin)?.number !== number) return;
     if (percent >= 40 && !isWhole()) {
-      failures.set(key, "No audio yet. Make the audio or skip these lines");
+      failures.set(
+        key,
+        both(
+          "No audio yet. Make the audio or skip these lines",
+          "まだ音声がありません。音声を作るか、これらの行を飛ばしてください",
+        ),
+      );
       show(40, "failed");
     } else if (percent >= 100) show(100, "done");
     else {
@@ -107,7 +115,7 @@ export function send(command: "plugin_action" | "plugin_slot", args: Args, store
   const { plugin, action, slot, value } = args;
   const { behavior } = find(plugin);
   const row = store.get();
-  if (!row) throw "the row does not exist";
+  if (!row) throw both("the row does not exist", "この行はありません");
   const { surface, row: selected } = args.view;
   const scene = { surface, rows: store.rows(), settings: store.settings(), selected };
   const reply =
@@ -147,7 +155,7 @@ export function send(command: "plugin_action" | "plugin_slot", args: Args, store
         const result = job();
         if ("ext" in result) store.set(plugin, result.ext);
       } catch (reason) {
-        failures.set(key, String(reason));
+        failures.set(key, textOf(reason));
       }
     }
     changed();
@@ -161,7 +169,7 @@ export function run(command: string, args: Args): unknown {
       return;
     case "artifact": {
       const sound = artifacts.get(args.path);
-      if (!sound) throw `${args.path} does not exist`;
+      if (!sound) throw both(`${args.path} does not exist`, `${args.path} がありません`);
       return sound;
     }
     default:

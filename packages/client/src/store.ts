@@ -1,3 +1,5 @@
+import type { Text, Words } from "@viiiv/i18n";
+
 import type { Surface } from "./panel.ts";
 
 export type Capability =
@@ -25,8 +27,8 @@ export type Capability =
 // What a person can start with keys. The Host gets the same action as from a button on `surface`.
 export type Shortcut = {
   name: string;
-  title: string;
-  description: string | null;
+  title: Text;
+  description: Text | null;
   // Only a suggestion, such as `Mod+Shift+S`.
   keys: string | null;
   when: "script" | "row" | "line";
@@ -43,8 +45,8 @@ export type Category = "speakers" | "visuals" | "writing" | "export" | "other";
 // `surfaces` is empty if the Catalog does not say. `sha256` names exactly this offer when it is installed.
 export type Offer = {
   id: string;
-  name: string;
-  description: string;
+  name: Text;
+  description: Text;
   category: Category;
   surfaces: Surface[];
   version: string;
@@ -54,8 +56,8 @@ export type Offer = {
 
 export type Plugin = {
   id: string;
-  name: string;
-  description: string;
+  name: Text;
+  description: Text;
   category: Category;
   surfaces: Surface[];
   shortcuts: Shortcut[];
@@ -79,14 +81,14 @@ export type Release = { version: string; notes: string };
 export type AppStatus = { version: string } & (
   | { state: "unconfigured" | "unchecked" | "checking" | "latest" }
   | { state: "available" | "installing"; release: Release }
-  | { state: "failed"; reason: string }
+  | { state: "failed"; reason: Text }
 );
 
 export type Store = {
   app: AppStatus;
   plugins: Plugin[];
   offers: Offer[];
-  catalog: { state: "unread" | "read" } | { state: "failed"; reason: string };
+  catalog: { state: "unread" | "read" } | { state: "failed"; reason: Text };
 };
 
 // What a person can do in the store. Each ends when the Host has done it.
@@ -104,73 +106,45 @@ export type Manager = {
   updateApp: (version: string) => Promise<void>;
 };
 
-export const TIERS: Record<Tier, string> = {
-  "built-in": "Built-in",
-  official: "Official",
-  verified: "Verified",
-  "third-party": "Third-party",
-};
+// From the most to the least trusted.
+const TIERS: readonly Tier[] = ["built-in", "official", "verified", "third-party"];
 
-export const CATEGORIES: Record<Category, string> = {
-  speakers: "Speakers",
-  visuals: "Visuals",
-  writing: "Writing",
-  export: "Export",
-  other: "Other",
-};
+export const CATEGORIES: readonly Category[] = [
+  "speakers",
+  "visuals",
+  "writing",
+  "export",
+  "other",
+];
 
-export const tierOf = ({ tier, isSideloaded }: Pick<Plugin, "tier" | "isSideloaded">) =>
-  isSideloaded ? `${TIERS[tier]} · Not from the Store` : TIERS[tier];
+export const tierOf = (t: Words, { tier, isSideloaded }: Pick<Plugin, "tier" | "isSideloaded">) =>
+  isSideloaded ? `${t.tiers[tier]} · ${t.shop.notFromStore}` : t.tiers[tier];
 
-export const describeMove = (movedTo: Tier) =>
-  `The Store now lists it as ${TIERS[movedTo]}. To update it, remove it and install it again. Its access is asked for again.`;
-
-export const THIRD_PARTY_WARNING =
-  "Not reviewed by viiiv. Install it only if you trust its author.";
-export const REMOVAL_NOTE = "Removes its access and settings. What it saved in your Scripts stays.";
-export const APP_UPDATE_NOTE =
-  "viiiv restarts on the PC. Open your Script there again. Scripts, settings and access stay.";
-
-export function describeApp(app: AppStatus) {
+export function describeApp(t: Words, app: AppStatus) {
   switch (app.state) {
-    case "unconfigured":
-      return "This build does not check for updates";
-    case "unchecked":
-      return "Not checked for updates yet";
-    case "checking":
-      return "Checking…";
-    case "latest":
-      return "Up to date";
     case "available":
-      return `${app.release.version} is available`;
     case "installing":
-      return `Updating to ${app.release.version}…`;
+      return t.app[app.state](app.release.version);
     case "failed":
-      return `Can’t check for updates: ${app.reason}`;
+      return t.app.failed(t.say(app.reason));
+    default:
+      return t.app[app.state];
   }
 }
 
-export function describeCatalog(catalog: Store["catalog"]) {
-  switch (catalog.state) {
-    case "unread":
-      return "Not loaded yet";
-    case "read":
-      return "Up to date";
-    case "failed":
-      return `Can’t load the Store: ${catalog.reason}`;
-  }
-}
+export const describeCatalog = (t: Words, catalog: Store["catalog"]) =>
+  catalog.state === "failed" ? t.shop.failed(t.say(catalog.reason)) : t.shop[catalog.state];
 
 // What is in each category that has something.
 export const byCategory = <Listed extends { category: Category }>(listed: readonly Listed[]) =>
-  (Object.keys(CATEGORIES) as Category[]).flatMap((category) => {
+  CATEGORIES.flatMap((category) => {
     const found = listed.filter((it) => it.category === category);
     return found.length > 0 ? [{ category, listed: found }] : [];
   });
 
-// The offers of each tier that has some, from the most to the least trusted.
+// The offers of each tier that has some.
 export const byTier = (offers: readonly Offer[]) =>
-  (Object.keys(TIERS) as Tier[]).flatMap((tier) => {
+  TIERS.flatMap((tier) => {
     const found = offers.filter((offer) => offer.tier === tier);
     return found.length > 0 ? [{ tier, offers: found }] : [];
   });

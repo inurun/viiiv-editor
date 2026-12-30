@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useWords } from "@viiiv/i18n";
 import { readPairingCode } from "@viiiv/remote";
 
 import { ipc } from "../ipc";
@@ -20,6 +21,7 @@ function useChange() {
 }
 
 export function JoinForm({ onJoined }: { onJoined: () => void }) {
+  const t = useWords();
   const change = useChange();
 
   function join(form: HTMLFormElement) {
@@ -27,7 +29,7 @@ export function JoinForm({ onJoined }: { onJoined: () => void }) {
     const input = (name: string) => String(data.get(name)).trim();
     change.mutate(async () => {
       const pairing = readPairingCode(input("code"), random);
-      const [name, me] = [input("name") || "Another PC", input("me") || "PC"];
+      const [name, me] = [input("name") || t.join.anotherPc, input("me") || "PC"];
       await ipc.joinHost({ id: pairing.room, name, me, pairing, last: null });
       onJoined();
     });
@@ -40,13 +42,13 @@ export function JoinForm({ onJoined }: { onJoined: () => void }) {
         join(event.currentTarget);
       }}
     >
-      <TextField label="Code" name="code" placeholder="viiiv1:…" required />
-      <TextField label="PC name" name="name" placeholder="Another PC" />
-      <TextField label="Your name" maxLength={50} name="me" placeholder="PC" />
+      <TextField label={t.join.code} name="code" placeholder="viiiv1:…" required />
+      <TextField label={t.join.pcName} name="name" placeholder={t.join.anotherPc} />
+      <TextField label={t.join.yourName} maxLength={50} name="me" placeholder="PC" />
       <ErrorText error={change.error} />
       <div className="actions">
         <Button disabled={change.isPending} look="strong" type="submit">
-          Join
+          {t.join.submit}
         </Button>
       </div>
     </form>
@@ -54,6 +56,7 @@ export function JoinForm({ onJoined }: { onJoined: () => void }) {
 }
 
 export function JoinedHosts() {
+  const t = useWords();
   const change = useChange();
   const { data: hosts = [] } = useQuery({
     queryKey: JOINED,
@@ -63,10 +66,10 @@ export function JoinedHosts() {
   });
   if (hosts.length === 0) return null;
   return (
-    <section aria-label="Other PCs">
-      <h2>Other PCs</h2>
+    <section aria-label={t.join.otherPcs}>
+      <h2>{t.join.otherPcs}</h2>
       <ErrorText error={change.error} />
-      <ul aria-label="Joined PCs" className="box">
+      <ul aria-label={t.join.joinedPcs} className="box">
         {hosts.map(({ id, name }) => (
           <li key={id}>
             <Button
@@ -78,8 +81,8 @@ export function JoinedHosts() {
             </Button>
             <Confirm
               isIcon
-              label="Remove"
-              note="Removes the key on this PC. You need a new code to join again."
+              label={t.remove}
+              note={t.join.removeNote}
               run={() => change.mutate(() => ipc.forgetJoined(id))}
             />
           </li>

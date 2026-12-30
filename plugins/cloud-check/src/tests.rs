@@ -48,7 +48,7 @@ fn answer(kind: &str, rows: Vec<Row>, output: Result<serde_json::Value, &str>) -
     let requests = keep(CheckedRows {
         options: kind.to_owned(),
         rows,
-        output: output.map(|json| json.to_string()).map_err(Into::into),
+        output: output.map(|json| json.to_string()).map_err(Text::plain),
     });
     let notes = requests.unwrap().into_iter().filter_map(|it| match it {
         Request::WriteNotes(row) => Some(row.notes),
@@ -71,8 +71,8 @@ fn only_what_the_cloud_can_check_is_sent() {
         json!({ "protocol_version": 1, "items": items })
     );
     assert_eq!(
-        (skipped[0].count, skipped[0].reason.as_str()),
-        (1, TOO_LONG)
+        (skipped[0].count, &skipped[0].reason),
+        (1, &texts::too_long())
     );
 
     let rows = vec![
@@ -85,14 +85,14 @@ fn only_what_the_cloud_can_check_is_sent() {
     let items = json!([{ "id": "1", "text": "人気", "reading": "ニンキ、" }]);
     assert_eq!(body.unwrap()["items"], items);
     assert_eq!(
-        (skipped[0].count, skipped[0].reason.as_str()),
-        (3, NO_READING)
+        (skipped[0].count, &skipped[0].reason),
+        (3, &texts::no_reading())
     );
     assert!(ask_about("\"readings\"", vec![row(4, "あ")]).0.is_none());
 
     let long = "ア".repeat(MAX_READING_UNITS + 1);
     let (_, skipped) = ask_about("\"readings\"", vec![read(1, "あ", "あ", &[&long])]);
-    assert_eq!(skipped[0].reason, READING_TOO_LONG);
+    assert_eq!(skipped[0].reason, texts::reading_too_long());
 }
 
 #[test]
@@ -105,10 +105,11 @@ fn a_typo_becomes_a_suggestion_only_where_its_place_is_clear() {
     let notes = find("🎤買い物を行く");
     assert_eq!((notes[0].start, notes[0].end), (5, 6));
     assert_eq!(notes[0].replacement.as_deref(), Some("に"));
-    assert_eq!(notes[0].message, "Possible typo: 助詞 の誤り");
+    assert_eq!(notes[0].message.get("en"), "Possible typo: 助詞 の誤り");
+    assert_eq!(notes[0].message.get("ja"), "誤字の可能性：助詞 の誤り");
     let notes = find("水を店を");
     assert_eq!(notes[0].replacement, None);
-    assert_eq!(notes[0].message, "“を” may be “に”: 助詞 の誤り");
+    assert_eq!(notes[0].message.get("en"), "“を” may be “に”: 助詞 の誤り");
 }
 
 #[test]
@@ -120,7 +121,7 @@ fn a_misreading_and_a_notice_are_told_apart() {
     assert_eq!((notes[0].start, notes[0].end), (8, 10));
     assert_eq!(notes[0].replacement.as_deref(), Some("ヒトケ"));
     let notes = answer("\"readings\"", line(), Ok(ok("2", "notice", json!([]))));
-    assert_eq!(notes[0].message, "This line may be misread");
+    assert_eq!(notes[0].message.get("en"), "This line may be misread");
     let moved = json!([{ "surface": "人気", "start": 7, "end": 9, "reading": "ヒトケ" }]);
     let notes = answer("\"readings\"", line(), Ok(ok("2", "misread", moved)));
     assert_eq!(notes[0].replacement, None);
@@ -154,8 +155,8 @@ fn every_failure_says_what_to_do() {
         let error = keep(CheckedRows {
             options: "\"typos\"".into(),
             rows: Vec::new(),
-            output: Err(code.into()),
+            output: Err(Text::plain(code)),
         });
-        assert!(error.unwrap_err().contains(words), "{code}");
+        assert!(error.unwrap_err().get("en").contains(words), "{code}");
     }
 }

@@ -1,12 +1,6 @@
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import {
-  APP_UPDATE_NOTE,
-  describeApp,
-  plural,
-  useValue,
-  type AppStatus,
-  type Workspace,
-} from "@viiiv/client";
+import { describeApp, useValue, type AppStatus, type Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import { useAction } from "../action";
@@ -21,9 +15,10 @@ import { ErrorText } from "../ui/Notice";
 import { Tabs, type Tab } from "../ui/Tabs";
 import { AccountSettings } from "./AccountSettings";
 import { KeybindingSettings } from "./KeybindingSettings";
+import { LanguageSettings } from "./LanguageSettings";
 import { DeviceSettings, RelaySettings } from "./RemoteSettings";
 
-export type SettingsPage = "account" | "devices" | "relay" | "keybindings" | "updates";
+export type SettingsPage = "account" | "devices" | "relay" | "language" | "keybindings" | "updates";
 
 export function SettingsScreen({
   project,
@@ -43,36 +38,44 @@ export function SettingsScreen({
   initial?: SettingsPage;
   back: () => void;
 }) {
+  const t = useWords();
   const host = useHost();
   const store = useValue(host.store);
   const account = useValue(host.account);
   const plugins = usePluginsAt("plugin-page") ?? [];
   const [page, setPage] = useState<string>(initial ?? "account");
   const [query, setQuery] = useState("");
-  // The keys belong to this PC, so they are all that a guest finds here.
+  // The language and the keys belong to this PC, so they are all that a guest finds here.
   const isGuest = isElsewhere && !store && !account;
   const top = (
     <>
       <Button look="quiet" onClick={back}>
         <CaretLeftIcon />
-        Back
+        {t.back}
       </Button>
       <TextField
         isLabelHidden
-        label="Search settings"
+        label={t.settingsPage.search}
         onValueChange={setQuery}
-        placeholder="Search"
+        placeholder={t.search}
         type="search"
         value={query}
       />
-      {isGuest && <p className="note">Only an owner of the PC can change its settings</p>}
+      {isGuest && <p className="note">{t.settingsPage.onlyOwners}</p>}
     </>
   );
-  const ofProject = `Project ${project?.name ?? ""}`;
+  const ofProject = t.settingsPage.ofProject(t.say(project?.name ?? ""));
+  const { app } = t.settingsPage;
+  const language: Tab = {
+    id: "language",
+    label: t.language.title,
+    group: app,
+    content: <LanguageSettings />,
+  };
   const keybindings: Tab = {
     id: "keybindings",
-    label: "Keybindings",
-    group: "App",
+    label: t.keys.title,
+    group: app,
     content: <KeybindingSettings isReadOnly={isElsewhere} />,
   };
   const ofOwners: Tab[] = [
@@ -80,17 +83,17 @@ export function SettingsScreen({
       ? [
           {
             id: "general",
-            label: "General",
+            label: t.settingsPage.general,
             group: ofProject,
             content: <General project={project} />,
           },
           ...plugins.map(({ id, name }) => ({
             id: `plugin:${id}`,
-            label: name,
+            label: t.say(name),
             group: ofProject,
             content: (
-              <section aria-label={name}>
-                <h2>{name}</h2>
+              <section aria-label={t.say(name)}>
+                <h2>{t.say(name)}</h2>
                 {workspace ? (
                   <PluginPanels
                     isOnline={isOnline}
@@ -101,7 +104,7 @@ export function SettingsScreen({
                     workspace={workspace}
                   />
                 ) : (
-                  <p className="note">Open a script to see its settings</p>
+                  <p className="note">{t.plugin.openScriptForSettings}</p>
                 )}
               </section>
             ),
@@ -110,30 +113,31 @@ export function SettingsScreen({
       : []),
     {
       id: "account",
-      label: "Account",
-      group: "App",
+      label: t.account.title,
+      group: app,
       content: <AccountSettings isElsewhere={isElsewhere} />,
     },
     ...(shared
       ? [
           {
             id: "devices",
-            label: "Devices",
-            group: "App",
+            label: t.share.devices,
+            group: app,
             content: <DeviceSettings openRelay={() => setPage("relay")} projects={shared} />,
           },
-          { id: "relay", label: "Relay", group: "App", content: <RelaySettings /> },
+          { id: "relay", label: t.relay.title, group: app, content: <RelaySettings /> },
         ]
       : []),
+    language,
     keybindings,
     {
       id: "updates",
-      label: "Updates",
-      group: "App",
+      label: t.app.updates,
+      group: app,
       content: store && <AppSection app={store.app} />,
     },
   ];
-  const pages = isGuest ? [keybindings] : ofOwners;
+  const pages = isGuest ? [language, keybindings] : ofOwners;
   const shown = pages.some(({ id }) => id === page) ? page : pages[0]!.id;
   const wanted = query.trim().toLowerCase();
   // The open page stays, whatever a person looks for.
@@ -144,7 +148,7 @@ export function SettingsScreen({
     <div className="settings">
       <Tabs
         isVertical
-        label="Settings"
+        label={t.settings}
         onChange={setPage}
         tabs={found.map((tab) => ({
           ...tab,
@@ -168,45 +172,49 @@ const General = ({
   project: { name, path, scripts },
 }: {
   project: NonNullable<Model["project"]>;
-}) => (
-  <section aria-label="General">
-    <h2>General</h2>
-    <ul className="box">
-      <li>
-        <span className="grow">Name</span>
-        <span className="note">{name}</span>
-      </li>
-      {path && (
+}) => {
+  const t = useWords();
+  return (
+    <section aria-label={t.settingsPage.general}>
+      <h2>{t.settingsPage.general}</h2>
+      <ul className="box">
         <li>
-          <span className="grow">Folder</span>
-          <span className="note">{path}</span>
+          <span className="grow">{t.name}</span>
+          <span className="note">{t.say(name)}</span>
         </li>
-      )}
-      <li>
-        <span className="grow">Scripts</span>
-        <span className="note">{plural(scripts.length, "script")}</span>
-      </li>
-    </ul>
-  </section>
-);
+        {path && (
+          <li>
+            <span className="grow">{t.settingsPage.folder}</span>
+            <span className="note">{path}</span>
+          </li>
+        )}
+        <li>
+          <span className="grow">{t.scriptList}</span>
+          <span className="note">{t.scripts(scripts.length)}</span>
+        </li>
+      </ul>
+    </section>
+  );
+};
 
 export function AppSection({ app }: { app: AppStatus }) {
+  const t = useWords();
   const { manager } = useHost();
   const action = useAction();
   return (
-    <section aria-label="viiiv app">
+    <section aria-label={t.app.title}>
       <h2>viiiv {app.version}</h2>
-      <p>{describeApp(app)}</p>
+      <p>{describeApp(t, app)}</p>
       {app.state === "available" && app.release.notes !== "" && <pre>{app.release.notes}</pre>}
       <div className="inline">
         <Button disabled={action.isPending} onClick={() => action.mutate(manager.refresh)}>
-          Check for updates
+          {t.app.check}
         </Button>
         {app.state === "available" && (
           <Confirm
             isBusy={action.isPending}
-            label={`Update to ${app.release.version}`}
-            note={APP_UPDATE_NOTE}
+            label={t.updateTo(app.release.version)}
+            note={t.app.updateNote}
             run={() => action.mutate(() => manager.updateApp(app.release.version))}
           />
         )}

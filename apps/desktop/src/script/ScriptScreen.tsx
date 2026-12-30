@@ -3,7 +3,6 @@ import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
 import {
   createSelection,
   createValue,
-  SURFACES,
   textSlot,
   TOP,
   useSelected,
@@ -11,6 +10,7 @@ import {
   type Kind,
   type Workspace,
 } from "@viiiv/client";
+import { currentWords, useWords } from "@viiiv/i18n";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from "react";
 
 import { isTextField, useCommands, type Run } from "../commands/dispatcher";
@@ -60,6 +60,7 @@ type Props = {
 };
 
 export function ScriptScreen(props: Props) {
+  const t = useWords();
   const { workspace, session, isOnline, hasInspector, bottom, setBottom } = props;
   const { isFinding, setIsFinding, getPlugins } = props;
   const { rows, hold } = workspace;
@@ -136,7 +137,7 @@ export function ScriptScreen(props: Props) {
       workspace.select(id);
       requestAnimationFrame(() =>
         list.current
-          ?.querySelector<HTMLInputElement>(`[data-row="${id}"] [aria-label="Start"]`)
+          ?.querySelector<HTMLInputElement>(`[data-row="${id}"] [data-end="startMs"]`)
           ?.focus(),
       );
     },
@@ -146,7 +147,8 @@ export function ScriptScreen(props: Props) {
       try {
         await navigator.clipboard.writeText(texts.join("\n"));
       } catch (reason) {
-        tell("Something went wrong", String(reason));
+        const words = currentWords();
+        tell(words.somethingWrong, words.why(reason));
       }
     },
     async duplicate(ids) {
@@ -286,10 +288,10 @@ export function ScriptScreen(props: Props) {
         />
       </div>
       {hasInspector && canInspect && (
-        <aside aria-label="Inspector" className="inspector">
+        <aside aria-label={t.header.inspector} className="inspector">
           <ResizeHandle
             edge="left"
-            label="Inspector width"
+            label={t.header.inspectorWidth}
             max={640}
             min={220}
             name="--inspector"
@@ -297,11 +299,11 @@ export function ScriptScreen(props: Props) {
           <Inspector isOnline={isOnline} picks={picks} workspace={workspace} />
         </aside>
       )}
-      <section aria-label="Bottom panel" className={`bottom${bottom ? "" : " closed"}`}>
+      <section aria-label={t.editor.bottomPanel} className={`bottom${bottom ? "" : " closed"}`}>
         {bottom && (
           <ResizeHandle
             edge="top"
-            label="Bottom panel height"
+            label={t.editor.bottomPanelHeight}
             max={600}
             min={120}
             name="--bottom"
@@ -312,35 +314,35 @@ export function ScriptScreen(props: Props) {
             <span className="end">
               {session && <PlaybackBar isOnline={isOnline} jump={jump} session={session} />}
               <IconButton
-                label={bottom ? "Close bottom panel" : "Open bottom panel"}
+                label={bottom ? t.editor.closeBottomPanel : t.editor.openBottomPanel}
                 onClick={() => setBottom(bottom ? null : "timeline")}
               >
                 {bottom ? <CaretDownIcon /> : <CaretUpIcon />}
               </IconButton>
             </span>
           }
-          label="Bottom panel"
+          label={t.editor.bottomPanel}
           onChange={(id) => setBottom(id as BottomTab)}
           tabs={[
             {
               id: "timeline",
-              label: SURFACES["bottom-panel"],
+              label: t.surfaces["bottom-panel"],
               content: <Timeline isOnline={isOnline} session={session} workspace={workspace} />,
             },
             {
               id: "issues",
-              label: "Issues",
+              label: t.notes.issues,
               count: issues,
               content: <NotesPanel {...reviewed} kind="issue" />,
             },
             {
               id: "suggestions",
-              label: "Suggestions",
+              label: t.notes.suggestions,
               count: suggestions,
               content: <NotesPanel {...reviewed} kind="suggestion" />,
             },
             ...(session
-              ? [{ id: "find", label: "Find", content: <FindPanel find={find} jump={jump} /> }]
+              ? [{ id: "find", label: t.find.find, content: <FindPanel find={find} jump={jump} /> }]
               : []),
           ]}
           value={bottom}
@@ -357,7 +359,7 @@ export function ScriptScreen(props: Props) {
         isOpen={isDrawerOpen}
         onOpenChange={setIsDrawerOpen}
         shape="sheet"
-        title={SURFACES.drawer}
+        title={t.surfaces.drawer}
       >
         <PluginPanels isOnline={isOnline} surface="drawer" workspace={workspace} />
       </Dialog>
@@ -374,6 +376,7 @@ function Inspector({
   picks: Picks;
   isOnline: boolean;
 }) {
+  const t = useWords();
   const selected = useSelected(workspace.selection);
   const picked = usePicks(picks);
   if (picked.length > 0) {
@@ -387,7 +390,7 @@ function Inspector({
       />
     );
   }
-  if (selected === null) return <EmptyState title="Select a line to edit it here" />;
+  if (selected === null) return <EmptyState title={t.editor.selectLine} />;
   return (
     <PluginPanels isOnline={isOnline} shape="accordion" surface="inspector" workspace={workspace} />
   );

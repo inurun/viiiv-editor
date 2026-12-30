@@ -10,6 +10,7 @@ import {
   type SurfaceView,
   type Time,
 } from "@viiiv/client";
+import type { Text } from "@viiiv/i18n";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
 import { runAccount } from "./devAccount";
@@ -21,6 +22,7 @@ import { runKeybindings } from "./devKeybindings";
 import { projectOf, renameScript, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
 import { enabled } from "./devStore";
+import { both } from "./devText";
 import type { News, ScriptView, Voices } from "./ipc";
 import type { HeardLine } from "./script/playback";
 
@@ -108,7 +110,7 @@ function create(name: string, isSample: boolean): Script {
 
 function position({ rows }: Script, id: number) {
   const at = rows.findIndex((row) => row.id === id);
-  if (at < 0) throw `row ${id} does not exist`;
+  if (at < 0) throw both(`row ${id} does not exist`, "この行はありません");
   return at;
 }
 
@@ -194,7 +196,7 @@ type VoicedLine = {
   row: DevRow;
   index: number;
   plugin?: string;
-  audio?: Extract<UiNode, { kind: "audio" }>;
+  audio?: Extract<UiNode<Text>, { kind: "audio" }>;
 };
 
 // The voice of each line, from the first plugin that gives it one.
@@ -286,7 +288,7 @@ function voiceOf(script: Script, like: number | null): DevRow["ext"] {
 
 function scriptOf(name: string) {
   const { id: project, isDefault, scripts: names } = projectOf();
-  if (!names.includes(name)) throw "the Script does not exist";
+  if (!names.includes(name)) throw both("the Script does not exist", "この台本はありません");
   const isSample = isDefault && name === "default";
   const key = `${project}/${name}`;
   const script = scripts.get(key) ?? create(name, isSample);
@@ -439,7 +441,7 @@ function run(command: string, args: Args): unknown {
     case "outline":
       return find(script, ({ kind }) => kind === "section");
     case "replace_text": {
-      if (args.query === "") throw "nothing to search for";
+      if (args.query === "") throw both("nothing to search for", "検索する文字を入力してください");
       const steps = rows.flatMap((row, at) => {
         const text = row.text.replaceAll(args.query, args.replacement);
         return text === row.text ? [] : [replace(script, at, { ...row, text })];
@@ -491,8 +493,10 @@ function run(command: string, args: Args): unknown {
     case "merge_rows": {
       const places = placesOf(script, args.ids);
       const parts = places.map((at) => rows[at]!);
-      if (parts.length < 2) throw "choose at least two lines to merge";
-      if (parts.some(({ kind }) => kind !== "line")) throw "only lines can be merged";
+      if (parts.length < 2)
+        throw both("choose at least two lines to merge", "結合する行を 2 行以上選んでください");
+      if (parts.some(({ kind }) => kind !== "line"))
+        throw both("only lines can be merged", "結合できるのは台詞だけです");
       const text = parts.map((row) => row.text).reduce(join);
       const ends = parts.flatMap(({ time }) => time?.endMs ?? []);
       const startMs = parts.find(({ time }) => time?.startMs !== undefined)?.time?.startMs;

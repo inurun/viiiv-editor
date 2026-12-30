@@ -1,3 +1,4 @@
+import { useWords } from "@viiiv/i18n";
 import type { UiNode } from "@viiiv/ui-tree";
 import { useEffect, useRef } from "react";
 
@@ -10,6 +11,7 @@ export function useAudio(
   act: (action: string) => void,
   play: (artifact: string) => void,
 ) {
+  const t = useWords();
   // When it was asked for. The artifact gets its name only as it is made.
   const askedAt = useRef<number | null>(null);
 
@@ -29,5 +31,5 @@ export function useAudio(
     act(node.action);
   }
 
-  return { label: node.isReady ? node.label : `Make and ${node.label.toLowerCase()}`, press };
+  return { label: node.isReady ? node.label : t.plugin.makeAndPlay(node.label), press };
 }

@@ -1,4 +1,5 @@
 import type { Plugin, PluginShortcuts, Shortcut, Store, Tier } from "@viiiv/client";
+import { englishOf } from "@viiiv/i18n";
 import { expect, test } from "vitest";
 
 import { commandsOf, CORE, problemOf, resolve, type Command } from "../src/commands/commands";
@@ -44,7 +45,10 @@ function resolved(plugins: Plugin[], chosen: Chosen = {}) {
   const { bindings, owners } = resolve(commandsOf(store(...plugins), null), chosen);
   return {
     owner: (keys: string) => owners.get(keys)?.id,
-    rivals: (id: string) => bindings.find(({ command }) => command.id === id)!.rivals,
+    rivals: (id: string) =>
+      bindings
+        .find(({ command }) => command.id === id)!
+        .rivals.map((rival) => ({ ...rival, name: englishOf(rival.name) })),
   };
 }
 

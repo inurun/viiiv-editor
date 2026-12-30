@@ -1,15 +1,19 @@
+mod text;
+
 mod bindings {
     wit_bindgen::generate!({
         path: "../../wit",
         world: "plugin",
         pub_export_macro: true,
         default_bindings_module: "viiiv_plugin",
+        additional_derives: [PartialEq],
     });
 }
 
 pub use bindings::export;
 pub use bindings::exports;
 pub use bindings::exports::viiiv::plugin::api::*;
+pub use text::{unknown_action, unknown_input, unreadable};
 
 impl Time {
     pub const UNSET: Self = Self {
@@ -27,9 +31,9 @@ pub fn node(id: &str, parent: Option<&str>, kind: UiKind) -> UiNode {
 }
 
 /// A button whose action is also the id of the node.
-pub fn button(action: &str, parent: &str, label: &str) -> UiNode {
+pub fn button(action: &str, parent: &str, label: Text) -> UiNode {
     let kind = UiKind::Button(Button {
-        label: label.into(),
+        label,
         action: action.into(),
     });
     node(action, Some(parent), kind)

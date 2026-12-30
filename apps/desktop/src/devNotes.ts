@@ -8,8 +8,10 @@ import {
   type NotesQuery,
   type Review,
 } from "@viiiv/client";
+import { englishOf, type Text } from "@viiiv/i18n";
 
 import type { DevRow } from "./devPlugins";
+import { both } from "./devText";
 
 const STEP_MS = 60;
 const STEP_ROWS = 200;
@@ -18,33 +20,52 @@ const MAX_LINE = 500;
 
 type Version = { text: string; notes: Note[] };
 export type DevCheck = {
-  title: string;
-  category: string;
+  title: Text;
+  category: Text;
   rows: readonly number[];
   maxRows?: number;
   skipped?: CheckView["skipped"];
   // What the plugin keeps about each line.
   extOf?: (row: DevRow) => unknown;
 };
-type Finding = { find: RegExp; message: string; replacement?: string };
+type Finding = { find: RegExp; message: Text; replacement?: string };
+
+export const TYPOS = both("Typos", "誤字");
+export const READINGS = both("Readings", "読み");
+export const PROSODIC = both("Prosody", "韻律");
 
 // Not what the cloud finds, but enough of every kind.
 const RULES: Record<string, Finding[]> = {
-  Typos: [
-    { find: /\bteh\b/, message: "Misspelled word", replacement: "the" },
-    { find: /\blovely\b/, message: "Test suggestion", replacement: "beautiful" },
-    { find: /\bbegin$/, message: "Test issue" },
-    { find: /^Line(?= \d+0$)/, message: "Test suggestion", replacement: "Row" },
-    { find: /^Line \d*5$/, message: "Test issue" },
+  [englishOf(TYPOS)]: [
+    { find: /\bteh\b/, message: both("Misspelled word", "つづりの誤り"), replacement: "the" },
+    {
+      find: /\blovely\b/,
+      message: both("Test suggestion", "テスト用の提案"),
+      replacement: "beautiful",
+    },
+    { find: /\bbegin$/, message: both("Test issue", "テスト用の指摘") },
+    {
+      find: /^Line(?= \d+0$)/,
+      message: both("Test suggestion", "テスト用の提案"),
+      replacement: "Row",
+    },
+    { find: /^Line \d*5$/, message: both("Test issue", "テスト用の指摘") },
   ],
-  Prosody: [{ find: /\?\?\?/, message: "The viiiv Cloud can’t read this line" }],
-  Readings: [{ find: /^Hello/, message: "Read as “Helo”", replacement: "Hullo" }],
+  [englishOf(PROSODIC)]: [
+    {
+      find: /\?\?\?/,
+      message: both("The viiiv Cloud can’t read this line", "viiiv Cloud はこの行を読めません"),
+    },
+  ],
+  [englishOf(READINGS)]: [
+    { find: /^Hello/, message: both("Read as “Helo”", "「Helo」と読みます"), replacement: "Hullo" },
+  ],
 };
-const TOO_LONG = "longer than 500 characters";
+const TOO_LONG = both("longer than 500 characters", "500 文字を超えています");
 const FAILS = /\boffline\b/;
 
 const isAbout = ({ kind, category }: Pick<NotesQuery, "kind" | "category">, note: Note) =>
-  kindOf(note) === kind && (category === null || category === note.category);
+  kindOf(note) === kind && (category === null || category === englishOf(note.category));
 
 let lastId = 0;
 let lastCheck = 0;
@@ -62,14 +83,16 @@ export function createNotes(changed: () => void) {
     versions.set(row.id, [...others, { text, notes }]);
   }
 
-  function find(plugin: string, row: DevRow, category: string) {
-    const found = RULES[category]!.flatMap(({ find: wanted, message, replacement }): Note[] => {
-      const match = wanted.exec(row.text);
-      if (!match) return [];
-      const [start, end] = [match.index, match.index + match[0].length];
-      const part = { id: ++lastId, plugin, category, start, end, message };
-      return [replacement === undefined ? part : { ...part, replacement }];
-    });
+  function find(plugin: string, row: DevRow, category: Text) {
+    const found = RULES[englishOf(category)]!.flatMap(
+      ({ find: wanted, message, replacement }): Note[] => {
+        const match = wanted.exec(row.text);
+        if (!match) return [];
+        const [start, end] = [match.index, match.index + match[0].length];
+        const part = { id: ++lastId, plugin, category, start, end, message };
+        return [replacement === undefined ? part : { ...part, replacement }];
+      },
+    );
     const kept = of(row).filter((note) => note.plugin !== plugin || note.category !== category);
     if (found.length + kept.length > 0 || versionOf(row)) write(row, row.text, [...kept, ...found]);
   }
@@ -85,7 +108,11 @@ export function createNotes(changed: () => void) {
         ? row.id === chosen.row && note.id === chosen.id
         : isAbout(chosen, note) && note.id <= chosen.last,
     );
-    if (found.length === 0) throw "this was already answered, or the line has changed";
+    if (found.length === 0)
+      throw both(
+        "this was already answered, or the line has changed",
+        "すでに対応済みか、行が変更されています",
+      );
     return found;
   }
 
@@ -103,14 +130,16 @@ export function createNotes(changed: () => void) {
     page(rows: readonly DevRow[], query: NotesQuery): NotesPage {
       const ofKind = listed(rows).filter(({ note }) => kindOf(note) === query.kind);
       const all = ofKind.filter(({ note }) => isAbout(query, note));
-      const categories = [...new Set(ofKind.map(({ note }) => note.category))];
-      categories.sort();
+      const categories = [
+        ...new Map(ofKind.map(({ note: { category } }) => [englishOf(category), category])),
+      ];
+      categories.sort(([a], [b]) => (a < b ? -1 : 1));
       const shown = all.slice(query.start, query.start + Math.min(query.count, MAX_PAGE));
       return {
         start: Math.min(query.start, all.length),
         total: all.length,
         last: all.reduce((last, { note }) => Math.max(last, note.id), 0),
-        categories,
+        categories: categories.map(([, category]) => category),
         notes: shown.map(({ index, row, note }) => ({ index, row: row.id, text: row.text, note })),
       };
     },
@@ -169,7 +198,13 @@ export function createNotes(changed: () => void) {
         const wanted = new Set(ids.slice(now.done, now.done + maxRows));
         const rows = get().filter(({ id }) => wanted.has(id));
         if (rows.some(({ text }) => FAILS.test(text))) {
-          show({ state: "failed", error: "Can’t reach the viiiv Cloud. Check your connection" });
+          show({
+            state: "failed",
+            error: both(
+              "Can’t reach the viiiv Cloud. Check your connection",
+              "viiiv Cloud に接続できません。通信環境を確認してください",
+            ),
+          });
           return;
         }
         const long = rows.filter(({ text }) => text.length > MAX_LINE).length;

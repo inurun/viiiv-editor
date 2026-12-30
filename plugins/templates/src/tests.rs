@@ -28,7 +28,7 @@ fn context(data: Option<&str>, settings: &[(&str, &str)]) -> Context {
     }
 }
 
-fn save(name: &str, context: Context) -> Result<Vec<Request>, String> {
+fn save(name: &str, context: Context) -> Result<Vec<Request>, Text> {
     let event = Event::SlotChanged(SlotChange {
         view: view(Surface::SettingsPage),
         slot: SAVE.into(),
@@ -37,7 +37,7 @@ fn save(name: &str, context: Context) -> Result<Vec<Request>, String> {
     Templates::update(event, context)
 }
 
-fn press(action: &str, data: &str) -> Result<Vec<Request>, String> {
+fn press(action: &str, data: &str) -> Result<Vec<Request>, Text> {
     let action = action.into();
     let view = view(Surface::SettingsPage);
     let event = Event::Action(Action { view, action });
@@ -45,7 +45,7 @@ fn press(action: &str, data: &str) -> Result<Vec<Request>, String> {
     Templates::update(event, context(Some(data), &settings))
 }
 
-fn data(requests: Result<Vec<Request>, String>) -> String {
+fn data(requests: Result<Vec<Request>, Text>) -> String {
     match requests.unwrap().pop() {
         Some(Request::WriteData(Some(data))) => data,
         other => panic!("{other:?}"),

@@ -1,4 +1,5 @@
 import { formatTime, isPositionSlot, useAudio, useSlot } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import {
   barAt,
   paint,
@@ -243,9 +244,12 @@ function Bars({ node, slots }: Props<"canvas">) {
 }
 
 export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string }) {
+  const t = useWords();
   const slot = useSlot(slots, slotKey);
   if (slot?.state !== "rejected") return null;
-  return <Button onPress={() => slots.discard(slotKey)} title={`${slot.reason}（破棄）`} />;
+  return (
+    <Button onPress={() => slots.discard(slotKey)} title={t.aside(t.why(slot.reason), t.discard)} />
+  );
 }
 
 const styles = StyleSheet.create({

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
+import { englishOf } from "@viiiv/i18n";
+
 import { MAX_ROOMS } from "../../src/limits.ts";
 import { startRelay } from "../relay.ts";
 import { startCloud } from "./cloud.ts";
@@ -110,7 +112,7 @@ test("a user cannot open more rooms than allowed, but another user still can", a
     }
     await signIn(last, "many@example.com");
     await reaches(last, "failed");
-    assert.match((await linkOf(last)).reason!, /no room left/);
+    assert.match(englishOf((await linkOf(last)).reason!), /no room left/);
     await signIn(other, "other@example.com");
     await reaches(other, "online");
   } finally {
@@ -124,7 +126,7 @@ test("a Relay that asks for accounts refuses a Host that has none to show", asyn
     // Under its other name it is not the official one, which would wait for an account.
     await host.run(`relay ${relay.url.replace("127.0.0.1", "localhost")}`);
     await reaches(host, "failed");
-    assert.match((await linkOf(host)).reason!, /did not accept/);
+    assert.match(englishOf((await linkOf(host)).reason!), /did not accept/);
   } finally {
     await host.close();
   }

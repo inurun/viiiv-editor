@@ -19,11 +19,13 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 use viiiv_host::{Account, NoToken, Token};
+use viiiv_plugin_host::Text;
 
 use crate::channel::{Assembly, Channel, Greeting, Refused, accept};
 use crate::guest::Outlet;
 use crate::remote::Remote;
 use crate::store::{DeviceKey, Relay, Secret};
+use crate::texts;
 use crate::wire::{FromDevice, Hello};
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
@@ -51,7 +53,7 @@ pub enum Link {
     Online,
     /// The official relay needs an account.
     SignedOut,
-    Failed(String),
+    Failed(Text),
 }
 
 impl Link {
@@ -67,9 +69,9 @@ impl Link {
     }
 }
 
-pub(crate) fn parse(relay: &str) -> Result<String, String> {
+pub(crate) fn parse(relay: &str) -> Result<String, Text> {
     let relay = relay.trim().trim_end_matches('/');
-    let invalid = || format!("not of the form wss://<host>: {relay:?}");
+    let invalid = || texts::invalid_relay(relay);
     let request = relay.into_client_request().map_err(|_| invalid())?;
     let uri = request.uri();
     let is_plain = uri.path() == "/" && uri.query().is_none() && !relay.contains(['@', '#']);
@@ -121,18 +123,10 @@ const TOO_MANY: u16 = 4429;
 const PROTOCOL: &str = "viiiv.relay.v1";
 const TOKEN_PREFIX: &str = "viiiv.jwt.";
 
-const NO_ANSWER: &str = "the relay does not answer";
-const REPLACED_ERROR: &str =
-    "another viiiv on this PC took over the relay. Set the relay again to take it back";
-
-const TOO_MANY_ERROR: &str = "the relay has no room left for this account";
-const TOO_OFTEN_ERROR: &str = "the relay was asked too often from this network";
-const REFUSED_ERROR: &str = "the relay did not accept the account";
-
 /// How a connection to the relay ended.
 enum End {
-    Unreachable(String),
-    Lost(String),
+    Unreachable(Text),
+    Lost(Text),
     SignedOut,
     /// Coming back by itself would throw the other Host out, which would do the same.
     Replaced,
@@ -143,11 +137,11 @@ impl End {
         Self::Lost(match code {
             Some(REPLACED) => return Self::Replaced,
             // Trying again at once would only make it worse.
-            Some(TOO_MANY) => return Self::Unreachable(TOO_MANY_ERROR.to_owned()),
-            Some(TIMEOUT) => "the relay heard nothing for too long".to_owned(),
-            Some(TOO_LARGE) => "the relay refused a frame that is too large".to_owned(),
-            Some(code) => format!("the relay closed the connection ({code})"),
-            None => "the relay closed the connection".to_owned(),
+            Some(TOO_MANY) => return Self::Unreachable(texts::too_many()),
+            Some(TIMEOUT) => texts::heard_nothing(),
+            Some(TOO_LARGE) => texts::frame_too_large(),
+            Some(code) => texts::closed_with(code),
+            None => texts::closed(),
         })
     }
 }
@@ -206,7 +200,7 @@ pub(crate) fn start(
                             waiting @ (End::Replaced | End::SignedOut) => {
                                 current.set_link(match waiting {
                                     End::SignedOut => Link::SignedOut,
-                                    _ => Link::Failed(REPLACED_ERROR.to_owned()),
+                                    _ => Link::Failed(texts::replaced()),
                                 });
                                 drop(current);
                                 if relays.changed().await.is_err() {
@@ -279,21 +273,21 @@ impl Route {
             }
             Ok(Err(Error::Http(response))) => match response.status() {
                 StatusCode::TOO_MANY_REQUESTS if response.headers().contains_key(RETRY_AFTER) => {
-                    TOO_OFTEN_ERROR.to_owned()
+                    texts::too_often()
                 }
-                StatusCode::TOO_MANY_REQUESTS => TOO_MANY_ERROR.to_owned(),
+                StatusCode::TOO_MANY_REQUESTS => texts::too_many(),
                 StatusCode::UNAUTHORIZED => {
                     if let (Some(account), Some(token), true) = (&self.account, &token, *can_renew)
                     {
                         *can_renew = false;
                         account.drop_relay_token(token);
                     }
-                    REFUSED_ERROR.to_owned()
+                    texts::refused()
                 }
-                status => format!("the relay answered {status}"),
+                status => texts::answered(status.as_str()),
             },
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => NO_ANSWER.to_owned(),
+            Ok(Err(error)) => texts::failed(&error.to_string()),
+            Err(_) => texts::no_answer(),
         };
         Err(End::Unreachable(error))
     }
@@ -307,10 +301,8 @@ async fn ask(
     match asked {
         Ok(Ok(token)) => Ok(token),
         Ok(Err(NoToken::SignedOut)) => Err(End::SignedOut),
-        Ok(Err(NoToken::Unavailable(code))) => Err(End::Unreachable(format!(
-            "the account cannot be used now ({code})"
-        ))),
-        Err(error) => Err(End::Unreachable(error.to_string())),
+        Ok(Err(NoToken::Unavailable(code))) => Err(End::Unreachable(texts::no_account(&code))),
+        Err(error) => Err(End::Unreachable(texts::failed(&error.to_string()))),
     }
 }
 
@@ -341,7 +333,7 @@ impl Session {
             Err(end) => return end,
         };
         let Some(remote) = self.remote.upgrade() else {
-            return End::Lost(String::new());
+            return End::Lost(texts::closed());
         };
         remote.set_link(Link::Online);
         drop(remote);
@@ -360,7 +352,7 @@ impl Session {
                             return End::closed(reason.map(|reason| reason.code.into()));
                         }
                         Some(Ok(_)) => Vec::new(),
-                        Some(Err(error)) => return End::Lost(error.to_string()),
+                        Some(Err(error)) => return End::Lost(texts::failed(&error.to_string())),
                         None => return End::closed(None),
                     }
                 }
@@ -369,7 +361,7 @@ impl Session {
                 _ = ping.tick() => vec![Message::text("ping")],
                 _ = sweep.tick() => {
                     if heard.elapsed() > SILENCE_LIMIT {
-                        return End::Lost(NO_ANSWER.to_owned());
+                        return End::Lost(texts::no_answer());
                     }
                     self.close_all(Peer::is_late)
                 }
@@ -377,8 +369,8 @@ impl Session {
             for frame in outgoing {
                 match timeout(SILENCE_LIMIT, socket.send(frame)).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => return End::Lost(error.to_string()),
-                    Err(_) => return End::Lost(NO_ANSWER.to_owned()),
+                    Ok(Err(error)) => return End::Lost(texts::failed(&error.to_string())),
+                    Err(_) => return End::Lost(texts::no_answer()),
                 }
             }
         }

@@ -3,8 +3,8 @@ use std::slice;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use viiiv_core::{ClientId, Kind, RowId, Ver};
-use viiiv_host::{Desk, NO_SCRIPT, ProjectId, Role, ScriptKey, Seat, Servers};
-use viiiv_plugin_host::{Note, Origin, PluginId, RowNotes};
+use viiiv_host::{Desk, ProjectId, Role, ScriptKey, Seat, Servers, no_script};
+use viiiv_plugin_host::{Note, Origin, PluginId, RowNotes, Text};
 
 use super::*;
 use crate::channel::tests::{Greeter, greet};
@@ -478,7 +478,7 @@ fn requests_sent_again_after_a_reconnection_or_restart_apply_once() {
         errors.push(
             replies
                 .iter()
-                .map(|r| r["error"].clone())
+                .map(|r| r["error"]["en"].clone())
                 .collect::<Vec<_>>(),
         );
     }
@@ -507,7 +507,7 @@ fn an_edit_that_would_hide_a_newer_one_is_refused() {
     assert_eq!(update["rows"].as_array().unwrap().len(), 1);
 
     host.tell(&phone, &set_text(&rows, 1, 1, "phone"));
-    assert!(host.hear_a(&phone, "reply")["error"].is_string());
+    assert!(host.hear_a(&phone, "reply")["error"]["en"].is_string());
     host.tell(&phone, &set_text(&update, 2, 1, "phone"));
     assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
     let author = desktop();
@@ -521,7 +521,7 @@ fn an_edit_that_would_hide_a_newer_one_is_refused() {
     assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
     assert_eq!(host.text(1), "desktop");
     host.tell(&phone, &request(&rows, 4, &undo));
-    assert!(host.hear_a(&phone, "reply")["error"].is_string());
+    assert!(host.hear_a(&phone, "reply")["error"]["en"].is_string());
 }
 
 #[test]
@@ -595,7 +595,7 @@ fn a_device_installs_and_approves_a_plugin_and_sees_only_changes() {
     assert_eq!(answer["id"], 3);
     let bad = json!({ "type": "sideload", "from": "http://192.0.2.1/a.wasm" });
     host.tell(&phone, &manage(4, &bad));
-    assert!(host.hear_a(&phone, "managed")["error"].is_string());
+    assert!(host.hear_a(&phone, "managed")["error"]["en"].is_string());
 }
 
 #[test]
@@ -707,7 +707,7 @@ fn only_the_official_relay_gets_the_token() {
         "a token was not used again"
     );
     let failed = host.until_link(|link| matches!(link, Link::Failed(_)));
-    assert_eq!(failed, Link::Failed(TOO_MANY_ERROR.to_owned()));
+    assert_eq!(failed, Link::Failed(texts::too_many()));
 }
 
 #[test]
@@ -731,7 +731,7 @@ fn a_relay_that_is_asked_too_often_does_not_blame_the_account() {
     let host = Host::start(0);
     host.remote.set_relay(Some(relay)).unwrap();
     let failed = host.until_link(|link| matches!(link, Link::Failed(_)));
-    assert_eq!(failed, Link::Failed(TOO_OFTEN_ERROR.to_owned()));
+    assert_eq!(failed, Link::Failed(texts::too_often()));
 }
 
 #[test]
@@ -854,17 +854,17 @@ fn suggest(seat: &viiiv_host::Seat, rows: &[u64]) -> u64 {
         let notes = rows.iter().map(|row| RowNotes {
             row: RowId(*row),
             text: session.row(RowId(*row)).unwrap().text,
-            category: "Typos".to_owned(),
+            category: Text::Plain("Typos".to_owned()),
             notes: vec![Note {
                 start: 0,
                 end: 1,
-                message: "why".to_owned(),
+                message: Text::Plain("why".to_owned()),
                 replacement: Some("b".to_owned()),
             }],
         });
         let notes = notes.collect();
         session.write_notes(&PLAIN.to_owned().try_into().unwrap(), notes)?;
-        Ok::<_, String>(session.row(RowId(rows[0])).unwrap().notes[0].id)
+        Ok::<_, Text>(session.row(RowId(rows[0])).unwrap().notes[0].id)
     };
     seat.edit(&desktop(), write).unwrap()
 }
@@ -920,7 +920,7 @@ impl Host {
             &failed["error"],
             &moved["error"],
         ];
-        let reasons = reasons.map(|reason| reason.as_str().expect("refused").to_owned());
+        let reasons = reasons.map(|reason| reason["en"].as_str().expect("refused").to_owned());
         reasons.into()
     }
 
@@ -969,7 +969,7 @@ fn a_guest_manages_nothing_and_never_sees_the_store_or_the_account() {
     for (id, action) in (1..).zip(&actions) {
         host.tell(&phone, &manage(id, action));
         // Nothing else comes before it, such as the store.
-        let refused = json!({ "type": "managed", "id": id, "error": "this device is not allowed to do that" });
+        let refused = json!({ "type": "managed", "id": id, "error": texts::not_allowed() });
         assert_eq!(host.hear(&phone).0, refused, "{action}");
     }
     let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
@@ -980,7 +980,7 @@ fn a_guest_manages_nothing_and_never_sees_the_store_or_the_account() {
     );
 
     let created = host.create_project(&phone);
-    assert!(created["error"].is_string());
+    assert!(created["error"]["en"].is_string());
     assert_eq!(created["at"], Value::Null);
     assert_eq!(host.desk.projects().unwrap().len(), 1);
 }
@@ -1009,9 +1009,9 @@ fn a_device_reaches_only_the_projects_or_scripts_that_are_shared_with_it() {
     for key in [&default, &ScriptKey::default()] {
         let refused = host.refusals(&phone, key);
         assert_eq!(refused, unknown, "it must not tell what exists");
-        assert_eq!(refused[0], NO_SCRIPT);
+        assert_eq!(refused[0], no_script().get("en"));
     }
-    assert!(host.create_script(&phone, &json!(project), "new")["error"].is_string());
+    assert!(host.create_script(&phone, &json!(project), "new")["error"]["en"].is_string());
     host.tell(&phone, &show(&other, None));
     let rows = host.hear_a(&phone, "rows");
     host.tell(&phone, &set_text(&rows, 1, 1, "allowed"));
@@ -1030,8 +1030,8 @@ fn a_device_reaches_only_the_projects_or_scripts_that_are_shared_with_it() {
         created["at"],
         json!({ "projectId": project, "scriptId": "第3話" })
     );
-    assert!(host.create_script(&phone, &json!(project), "第3話")["error"].is_string());
-    assert!(host.create_script(&phone, &json!("default"), "new")["error"].is_string());
+    assert!(host.create_script(&phone, &json!(project), "第3話")["error"]["en"].is_string());
+    assert!(host.create_script(&phone, &json!("default"), "new")["error"]["en"].is_string());
     host.tell(
         &phone,
         &json!({ "type": "show", "at": created["at"], "start": 0, "count": 9, "client": "client", "row": null, "views": [] }),
@@ -1172,7 +1172,7 @@ fn a_device_gets_only_artifacts_that_its_panels_have_named() {
     let plugin = PLAIN.to_owned().try_into().unwrap();
     assert!(host.seat.artifact(&plugin, "a.wav").is_ok());
     host.tell(&phone, &artifact);
-    assert!(host.hear_a(&phone, "artifactFailed")["error"].is_string());
+    assert!(host.hear_a(&phone, "artifactFailed")["error"]["en"].is_string());
 }
 
 #[test]
@@ -1201,7 +1201,7 @@ fn a_device_that_loses_its_grant_is_cut_off_from_the_script_at_once() {
         match message["type"].as_str().unwrap() {
             "closed" => closed += 1,
             "reply" => {
-                assert!(message["error"].is_string());
+                assert!(message["error"]["en"].is_string());
                 replies += 1;
             }
             _ => {}
@@ -1328,7 +1328,7 @@ fn an_owner_that_becomes_a_guest_loses_the_store_and_cannot_manage() {
     assert_eq!(host.hear_a(&phone, "access")["role"], "guest");
     let enable = json!({ "type": "enable", "plugin": PLAIN, "isEnabled": false });
     host.tell(&phone, &manage(1, &enable));
-    assert!(host.hear_a(&phone, "managed")["error"].is_string());
+    assert!(host.hear_a(&phone, "managed")["error"]["en"].is_string());
     let id = PLAIN.to_owned().try_into().unwrap();
     let decided = host.desk.decide(&id, |settings, manifest| {
         settings.set_enabled(manifest, false)
@@ -1399,7 +1399,7 @@ fn a_device_sets_times_and_changes_many_rows_at_once() {
     let mut ask = |action: Value| {
         seq += 1;
         host.tell(&phone, &request(&rows, seq, &action));
-        host.hear_a(&phone, "reply")["error"].clone()
+        host.hear_a(&phone, "reply")["error"]["en"].clone()
     };
     let time = |time: Value| json!({ "type": "setTime", "row": 1, "time": time });
     assert_eq!(ask(time(json!({ "startMs": 1, "endMs": 2 }))), Value::Null);
@@ -1426,7 +1426,7 @@ fn a_device_copies_and_merges_rows_and_sets_a_slot_of_several() {
     let mut ask = |action: Value| {
         seq += 1;
         host.tell(&phone, &request(&rows, seq, &action));
-        host.hear_a(&phone, "reply")["error"].clone()
+        host.hear_a(&phone, "reply")["error"]["en"].clone()
     };
     let set = json!({
         "type": "setSlots", "plugin": "viiiv.plain-speaker", "surface": "line-form",
@@ -1511,7 +1511,7 @@ fn a_device_moves_rows_and_hears_whether_it_can_undo_or_redo() {
     assert_eq!(offered(&host.show(&phone, None)), [true, false]);
     let action = json!({ "type": "move", "rows": [2], "after": 0 });
     host.tell(&phone, &request(&rows, 4, &action));
-    let refused = host.hear_a(&phone, "reply")["error"].clone();
+    let refused = host.hear_a(&phone, "reply")["error"]["en"].clone();
     assert_eq!(refused, "these rows are there already");
 }
 
@@ -1553,7 +1553,7 @@ fn a_guest_uses_no_surface_that_shows_more_than_the_script() {
             let (message, _) = host.hear(&phone);
             match message["type"].as_str().unwrap() {
                 "panel" => panels += 1,
-                "reply" => return (panels, message["error"].as_str().unwrap().to_owned()),
+                "reply" => return (panels, message["error"]["en"].as_str().unwrap().to_owned()),
                 _ => {}
             }
         }
@@ -1595,7 +1595,7 @@ fn an_owner_gets_into_the_projects_that_it_makes_and_sees_no_path() {
         role: Role::Owner,
         scope: Scope::Scripts([key].into()),
     });
-    assert!(host.create_project(&single)["error"].is_string());
+    assert!(host.create_project(&single)["error"]["en"].is_string());
 }
 
 #[test]
@@ -1682,7 +1682,11 @@ fn a_device_hears_only_of_shortcuts_that_it_may_run() {
     });
     host.tell(&phone, &request(&rows, 1, &action));
     let error = host.hear_a(&phone, "reply")["error"].clone();
-    assert!(error.as_str().unwrap().contains("not enabled"), "{error}");
+    assert!(
+        error["en"].as_str().unwrap().contains("not enabled"),
+        "{error}"
+    );
+    assert!(error["ja"].as_str().unwrap().contains("無効"), "{error}");
 }
 
 #[test]
@@ -1694,7 +1698,7 @@ fn a_guest_accepts_suggestions_once_and_only_where_the_script_is_shared() {
     let id = suggest(&hidden, &[1]);
     for (seq, action) in (1..).zip(reviews(1, id)) {
         host.tell(&phone, &request(&at(&default), seq, &action));
-        assert_eq!(host.hear_a(&phone, "reply")["error"], NO_SCRIPT);
+        assert_eq!(host.hear_a(&phone, "reply")["error"], json!(no_script()));
     }
     assert_eq!(text_in(&host, &default), "secret line");
     let kept = hidden.with(|session| session.row(RowId(1)).unwrap().notes.len());
@@ -1722,7 +1726,7 @@ fn a_guest_accepts_suggestions_once_and_only_where_the_script_is_shared() {
     let one = json!({ "type": "one", "row": 1, "id": first });
     let accept = json!({ "type": "accept", "chosen": one });
     host.tell(&phone, &request(&rows, 1, &accept));
-    assert!(host.hear_a(&phone, "reply")["error"].is_string());
+    assert!(host.hear_a(&phone, "reply")["error"]["en"].is_string());
     assert_eq!(text_in(&host, &other), "typed");
 
     let all = json!({ "type": "all", "kind": "suggestion", "last": notes["page"]["last"] });

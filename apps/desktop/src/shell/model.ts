@@ -1,4 +1,5 @@
 import type { Workspace } from "@viiiv/client";
+import { type Text } from "@viiiv/i18n";
 import { createContext, type ReactNode } from "react";
 
 import type { ipc, Project, ScriptView } from "../ipc";
@@ -15,9 +16,7 @@ export const isPlace = (screen: Screen): screen is Place =>
 
 // What the shell shows, whether the Host is on this PC or on another one.
 export type Model = {
-  project:
-    | { id: string; name: string; path?: string | null; scripts: readonly string[] }
-    | undefined;
+  project: { id: string; name: Text; path?: string | null; scripts: readonly string[] } | undefined;
   workspace: Workspace | null;
   // The same Script with what only this PC can do to it.
   session: Session | null;

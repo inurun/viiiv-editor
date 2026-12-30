@@ -6,7 +6,8 @@ export type SlotValue = string | number | boolean | readonly number[] | readonly
 
 export type Slot =
   | { state: "editing"; value: SlotValue }
-  | { state: "rejected"; value: SlotValue; reason: string };
+  // `reason` is what was thrown.
+  | { state: "rejected"; value: SlotValue; reason: unknown };
 
 export type Slots = ReturnType<typeof createSlots>;
 
@@ -57,7 +58,7 @@ export function createSlots(send: (key: string, value: SlotValue) => Promise<voi
       inFlight.delete(key);
       const isSuperseded = slots.get(key)?.value !== sent;
       const isQueued = queued.delete(key);
-      if (!isSuperseded) set(key, { state: "rejected", value: sent, reason: String(error) });
+      if (!isSuperseded) set(key, { state: "rejected", value: sent, reason: error });
       else if (isQueued) await run(key);
       return;
     }

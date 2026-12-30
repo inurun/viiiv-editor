@@ -6,6 +6,7 @@ import {
   type Note,
   type Workspace,
 } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 
 import { Button, CloseButton } from "../ui/Button";
 
@@ -59,6 +60,7 @@ export function NoteButtons({
   // Runs before the note goes away.
   before?: () => void;
 }) {
+  const t = useWords();
   const send = (review: (chosen: ChosenNotes) => Promise<boolean>) => () => {
     before?.();
     void review({ type: "one", row, id: note.id });
@@ -67,10 +69,10 @@ export function NoteButtons({
     <span className="end">
       {kindOf(note) === "suggestion" && (
         <Button disabled={!isOnline} onClick={send(accept)}>
-          Accept
+          {t.notes.accept}
         </Button>
       )}
-      <CloseButton disabled={!isOnline} label="Dismiss" onClick={send(dismiss)} />
+      <CloseButton disabled={!isOnline} label={t.notes.dismiss} onClick={send(dismiss)} />
     </span>
   );
 }
@@ -86,26 +88,29 @@ export const NoteCard = ({
   text: string;
   notes: readonly Note[];
   workspace: Workspace;
-}) => (
-  <ul aria-label={`Issues and suggestions of row ${id}`} className="note-card">
-    {notes.map((note) => (
-      <li key={note.id}>
-        <span className="grow">
-          {note.replacement !== undefined && <NoteText note={note} text={text} />}
-          <span className={note.replacement === undefined ? undefined : "note"}>
-            {note.message}
+}) => {
+  const t = useWords();
+  return (
+    <ul aria-label={t.notes.ofRow(id)} className="note-card">
+      {notes.map((note) => (
+        <li key={note.id}>
+          <span className="grow">
+            {note.replacement !== undefined && <NoteText note={note} text={text} />}
+            <span className={note.replacement === undefined ? undefined : "note"}>
+              {t.say(note.message)}
+            </span>
           </span>
-        </span>
-        <NoteButtons
-          // The person goes on in the line, since the button does not stay.
-          before={() =>
-            document.querySelector<HTMLElement>(`[data-row="${id}"] .text > input`)?.focus()
-          }
-          note={note}
-          row={id}
-          workspace={workspace}
-        />
-      </li>
-    ))}
-  </ul>
-);
+          <NoteButtons
+            // The person goes on in the line, since the button does not stay.
+            before={() =>
+              document.querySelector<HTMLElement>(`[data-row="${id}"] .text > input`)?.focus()
+            }
+            note={note}
+            row={id}
+            workspace={workspace}
+          />
+        </li>
+      ))}
+    </ul>
+  );
+};

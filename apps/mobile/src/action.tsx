@@ -1,30 +1,35 @@
+import { currentWords, useWords } from "@viiiv/i18n";
 import { useState } from "react";
 import { Alert, StyleSheet, Text } from "react-native";
 
 export function useAction() {
   const [isPending, setIsPending] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   function run(action: () => Promise<void>) {
     setIsPending(true);
-    setError("");
+    setError(null);
     action()
-      .catch((reason) => setError(String(reason)))
+      .catch(setError)
       .finally(() => setIsPending(false));
   }
   return { isPending, error, run };
 }
 
-export const Failure = ({ error }: { error: string }) =>
-  error !== "" && (
-    <Text accessibilityRole="alert" style={styles.error}>
-      {error}
-    </Text>
+export const Failure = ({ error }: { error: unknown }) => {
+  const t = useWords();
+  return (
+    error !== null && (
+      <Text accessibilityRole="alert" style={styles.error}>
+        {t.why(error)}
+      </Text>
+    )
   );
+};
 
 // Tells what is about to happen before it does.
 export const confirm = (label: string, note: string, run: () => void) =>
   Alert.alert(label, note, [
-    { text: "やめる", style: "cancel" },
+    { text: currentWords().cancel, style: "cancel" },
     { text: label, style: "destructive", onPress: run },
   ]);
 

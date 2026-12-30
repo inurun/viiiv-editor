@@ -50,7 +50,7 @@ impl Client {
     pub(super) fn texts(&self, view: View) -> String {
         let panel = self.panel(view);
         let nodes = panel["tree"].as_array().unwrap().iter();
-        let texts = nodes.filter_map(|node| node["text"].as_str());
+        let texts = nodes.filter_map(|node| node["text"]["en"].as_str().or(node["text"].as_str()));
         texts.collect::<Vec<_>>().join("\n")
     }
 
@@ -327,7 +327,11 @@ fn voices_become_one_file_at_their_times() {
     let file = dir.path().join("projects/default/exports/default.wav");
     let fails = |part: &str| {
         // Refused at once, or shown after the job.
-        let error = export.press(target, "export").err().unwrap_or_else(|| {
+        let error = export
+            .press(target, "export")
+            .err()
+            .map(|it| it.to_string());
+        let error = error.unwrap_or_else(|| {
             export.settle(target);
             let ended = &export.panel(target)["export"];
             assert_eq!(

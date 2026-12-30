@@ -11,7 +11,7 @@ use crate::folder::is_portable_name;
 use crate::http::{Endpoint, Method, Origin, Route};
 use crate::keys::Keys;
 use crate::surface::{Scope, Surface};
-use crate::text::is_shown;
+use crate::text::{Text, is_shown};
 
 const OFFICIAL_PREFIX: &str = "viiiv.";
 
@@ -356,8 +356,8 @@ pub enum When {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shortcut {
     pub name: String,
-    pub title: String,
-    pub description: Option<String>,
+    pub title: Text,
+    pub description: Option<Text>,
     /// Only a suggestion.
     pub keys: Option<Keys>,
     pub when: When,
@@ -381,12 +381,12 @@ impl Shortcut {
             Scope::Row => *when != When::Script,
             Scope::Script | Scope::Pc | Scope::Any => true,
         };
-        let description = description.as_deref().unwrap_or_default();
+        let mut description = description.iter();
         let reason = if name.len() > MAX_NAME_BYTES || !is_id_part(name) {
             "name"
-        } else if title.trim().is_empty() || !is_shown(title, MAX_TITLE_CHARS) {
+        } else if !title.is_shown(MAX_TITLE_CHARS) {
             "title"
-        } else if !is_shown(description, MAX_DESCRIPTION_CHARS) {
+        } else if !description.all(|text| text.is_shown(MAX_DESCRIPTION_CHARS)) {
             "description"
         } else if !keys.as_ref().is_none_or(Keys::is_portable) {
             "keys"
@@ -541,8 +541,8 @@ impl TryFrom<api::Shortcut> for Shortcut {
         let keys = shortcut.keys.map(Keys::try_from).transpose();
         Ok(Self {
             name: shortcut.name,
-            title: shortcut.title,
-            description: shortcut.description,
+            title: shortcut.title.try_into()?,
+            description: shortcut.description.map(Text::try_from).transpose()?,
             keys: keys.map_err(|error| Error::InvalidManifest(error.to_string()))?,
             when: match shortcut.when {
                 api::When::Script => When::Script,
@@ -872,7 +872,7 @@ mod tests {
     fn shortcut(name: &str) -> api::Shortcut {
         api::Shortcut {
             name: name.into(),
-            title: "Mark the line".into(),
+            title: api::Text::Plain("Mark the line".into()),
             description: None,
             keys: Some("Mod+Shift+M".into()),
             when: api::When::Row,
@@ -907,9 +907,9 @@ mod tests {
             &|s| s.name = "Mark".into(),
             &|s| s.name = "a.b".into(),
             &|s| s.name = "a".repeat(MAX_NAME_BYTES + 1),
-            &|s| s.title = " ".into(),
-            &|s| s.title = "safe\u{202e}x".into(),
-            &|s| s.description = Some("a\nb".into()),
+            &|s| s.title = api::Text::Plain(" ".into()),
+            &|s| s.title = api::Text::Plain("safe\u{202e}x".into()),
+            &|s| s.description = Some(api::Text::Plain("a\nb".into())),
             &|s| s.keys = Some("M".into()),
             &|s| s.keys = Some("Cmd+M".into()),
             &|s| s.when = api::When::Script,

@@ -1,4 +1,5 @@
-import { describeProblem, PLANS, RETURN_NOTE, SIGN_OUT_NOTE, useValue } from "@viiiv/client";
+import { describeProblem, useValue } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import type { RemoteHost } from "@viiiv/remote";
 import { useState } from "react";
 import { Button, ScrollView, StyleSheet, Text, TextInput } from "react-native";
@@ -14,12 +15,13 @@ type Action = ReturnType<typeof useAction>;
 type Props = { host: AccountAccess; isOnline: boolean };
 
 export function AccountButton({ host, isOnline }: Props) {
+  const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
   const account = useValue(host.account);
   return (
     <>
-      <Button disabled={!account} onPress={() => setIsOpen(true)} title="アカウント" />
-      <Sheet close={() => setIsOpen(false)} isOpen={isOpen} title="PC のアカウント">
+      <Button disabled={!account} onPress={() => setIsOpen(true)} title={t.account.title} />
+      <Sheet close={() => setIsOpen(false)} isOpen={isOpen} title={t.mobile.pcAccount}>
         <AccountView host={host} isOnline={isOnline} />
       </Sheet>
     </>
@@ -27,37 +29,40 @@ export function AccountButton({ host, isOnline }: Props) {
 }
 
 function AccountView({ host, isOnline }: Props) {
+  const t = useWords();
   const account = useValue(host.account);
   const action = useAction();
   if (!account) return null;
   const { accountManager: manager } = host;
   const { isSigningIn, problem } = account;
-  const shown = action.error || (action.isPending ? null : problem);
+  const shown = action.error ?? (action.isPending ? null : problem);
   return (
     <ScrollView
       automaticallyAdjustKeyboardInsets
       contentContainerStyle={styles.account}
       keyboardShouldPersistTaps="handled"
     >
-      {!isOnline && <Text accessibilityRole="alert">PC に接続していません。</Text>}
-      <Text>プラン：{PLANS[account.plan]}</Text>
+      {!isOnline && <Text accessibilityRole="alert">{t.mobile.notConnected}</Text>}
+      <Text>{t.mobile.plan(t.account.plans[account.plan])}</Text>
       {account.plan !== "none" ? (
         <>
           <Text>{account.email}</Text>
           <Button
             disabled={action.isPending || !isOnline}
             onPress={() => action.run(manager.refresh)}
-            title="プランを更新"
+            title={t.account.refresh}
           />
           <Button
             disabled={action.isPending}
             onPress={() => action.run(openAccountPage)}
-            title="アカウントの画面をブラウザで開く"
+            title={t.mobile.openAccountPage}
           />
           <Button
             disabled={action.isPending || !isOnline}
-            onPress={() => confirm("ログアウト", SIGN_OUT_NOTE, () => action.run(manager.signOut))}
-            title="ログアウト"
+            onPress={() =>
+              confirm(t.account.signOut, t.account.signOutNote, () => action.run(manager.signOut))
+            }
+            title={t.account.signOut}
           />
         </>
       ) : isSigningIn ? (
@@ -66,45 +71,46 @@ function AccountView({ host, isOnline }: Props) {
         <Button
           disabled={action.isPending || !isOnline}
           onPress={() => action.run(() => signIn(host))}
-          title="ブラウザでログイン"
+          title={t.account.signInWith}
         />
       )}
-      {shown !== null && <Failure error={describeProblem(shown)} />}
+      {shown !== null && <Failure error={describeProblem(t, shown)} />}
     </ScrollView>
   );
 }
 
 function Waiting({ action, host, isOnline }: Props & { action: Action }) {
+  const t = useWords();
   const [url, setUrl] = useState("");
   const { accountManager: manager } = host;
   const isBlocked = action.isPending || !isOnline;
   return (
     <>
-      <Text>ブラウザでログインを続けてください。</Text>
+      <Text>{t.account.continueIn}</Text>
       <Button
         disabled={isBlocked}
         onPress={() => action.run(() => signIn(host))}
-        title="もう一度ブラウザを開く"
+        title={t.account.openAgain}
       />
-      <Text>{RETURN_NOTE}</Text>
+      <Text>{t.account.returnNote}</Text>
       <TextInput
-        accessibilityLabel="ログイン用の URL"
+        accessibilityLabel={t.account.signInUrl}
         autoCapitalize="none"
         autoCorrect={false}
         onChangeText={setUrl}
-        placeholder="ログイン用の URL"
+        placeholder={t.account.signInUrl}
         style={styles.input}
         value={url}
       />
       <Button
         disabled={isBlocked || url.trim() === ""}
         onPress={() => action.run(() => manager.finishSignIn(url.trim()))}
-        title="ログイン"
+        title={t.account.signIn}
       />
       <Button
         disabled={!isOnline}
         onPress={() => action.run(manager.cancelSignIn)}
-        title="やめる"
+        title={t.cancel}
       />
     </>
   );

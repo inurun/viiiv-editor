@@ -123,7 +123,7 @@ fn the_speaker_list_is_kept_outside_the_script() {
     let options: Vec<_> = select
         .options
         .iter()
-        .map(|o| (&*o.value, &*o.label))
+        .map(|o| (&*o.value, o.label.get("en")))
         .collect();
     assert_eq!(
         options,

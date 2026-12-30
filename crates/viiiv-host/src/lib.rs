@@ -11,6 +11,7 @@ mod projects;
 mod seat;
 mod session;
 mod shelf;
+mod texts;
 
 pub use account::{Account, AccountView, Browser, NoToken, Servers, Token};
 pub use app::{App, AppState, AppView, Release, Updates};
@@ -24,12 +25,11 @@ pub use notes::{
 pub use people::{Change, Person, Place, Role};
 pub use permit::Permit;
 pub use private::save_private;
-pub use projects::{
-    NO_SCRIPT, ProjectId, ProjectView, ScriptId, ScriptKey, ScriptView, default_script,
-};
+pub use projects::{ProjectId, ProjectView, ScriptId, ScriptKey, ScriptView, default_script};
 pub use seat::{
     ExportState, ExportView, FailedVoices, Heard, HeardLine, HeardVoice, Making, Panel, Seat,
     SlotsChange, VoicesView,
 };
 pub use session::{Match, RowView, Session, Window, describe, last_of};
 pub use shelf::{CatalogState, OfferView, PluginView, ShortcutsView, StoreView};
+pub use texts::{conflict, no_artifact, no_script};

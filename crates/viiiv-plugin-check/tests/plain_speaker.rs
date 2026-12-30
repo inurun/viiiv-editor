@@ -15,7 +15,7 @@ fn shown(host: &Host, plugin: &Plugin) -> (String, Vec<String>, Vec<String>) {
     let (mut chosen, mut speakers) = (Vec::new(), Vec::new());
     for node in tree.unwrap().nodes() {
         match &node.kind {
-            UiKind::Text { text } => name.clone_from(text),
+            UiKind::Text { text } => name = text.to_string(),
             UiKind::ToggleGroup(group) => {
                 chosen.clone_from(&group.values);
                 speakers.extend(group.options.iter().map(|choice| choice.value.clone()));

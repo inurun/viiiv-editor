@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 use viiiv_plugin::{Ext, Script, Time};
 
 use super::*;
-use crate::prosody::{IS_FRESH, IS_OFF, IS_UNREADABLE, TOO_LONG};
 
 const TEXT: &str = "箸を、持つ";
 
@@ -56,23 +55,23 @@ fn settings_view() -> View {
     }
 }
 
-fn press(view: View, action: &str, settings: &Value) -> Result<Vec<Request>, String> {
+fn press(view: View, action: &str, settings: &Value) -> Result<Vec<Request>, Text> {
     let action = action.into();
     CloudProsody::update(Event::Action(Action { view, action }), context(settings))
 }
 
-fn set(view: View, slot: &str, value: &str, settings: &Value) -> Result<Vec<Request>, String> {
+fn set(view: View, slot: &str, value: &str, settings: &Value) -> Result<Vec<Request>, Text> {
     let slot = slot.into();
     let value = SlotValue::Text(value.into());
     let change = SlotChange { view, slot, value };
     CloudProsody::update(Event::SlotChanged(change), context(settings))
 }
 
-fn finished(row: &Row, output: Result<Value, &str>) -> Result<Vec<Request>, String> {
+fn finished(row: &Row, output: Result<Value, &str>) -> Result<Vec<Request>, Text> {
     let result = JobResult {
         id: EXTRACT.into(),
         row: Some(row.clone()),
-        output: output.map(|json| json.to_string()).map_err(Into::into),
+        output: output.map(|json| json.to_string()).map_err(Text::plain),
     };
     CloudProsody::update(Event::JobFinished(result), context(&json!({})))
 }
@@ -97,10 +96,10 @@ fn written(requests: &[Request]) -> Option<Value> {
     Some(serde_json::from_str(value).unwrap())
 }
 
-fn texts(view: View, settings: &Value) -> String {
+fn shown(view: View, settings: &Value) -> String {
     let nodes = CloudProsody::render(view, context(settings));
     let texts = nodes.into_iter().filter_map(|node| match node.kind {
-        UiKind::Text(text) => Some(text),
+        UiKind::Text(text) => Some(text.get("en").to_owned()),
         _ => None,
     });
     texts.collect::<Vec<_>>().join("\n")
@@ -149,11 +148,11 @@ fn extracted(row: Row) -> Row {
     with(row, &value)
 }
 
-fn checked(rows: Vec<Row>, output: Result<Value, &str>) -> Result<Vec<Request>, String> {
+fn checked(rows: Vec<Row>, output: Result<Value, &str>) -> Result<Vec<Request>, Text> {
     keep(CheckedRows {
         options: "{}".into(),
         rows,
-        output: output.map(|json| json.to_string()).map_err(Into::into),
+        output: output.map(|json| json.to_string()).map_err(Text::plain),
     })
 }
 
@@ -163,7 +162,7 @@ fn failures(requests: &[Request]) -> Vec<(u64, Vec<&str>)> {
         _ => None,
     });
     let notes = notes.map(|(row, notes)| {
-        let messages = notes.iter().map(|note| note.message.as_str());
+        let messages = notes.iter().map(|note| note.message.get("en"));
         (*row, messages.collect())
     });
     notes.collect()
@@ -203,7 +202,10 @@ fn a_line_that_the_cloud_does_not_take_is_not_sent() {
     let longest = "あ".repeat(200);
     assert!(press(view(&row(1, &longest)), EXTRACT, &json!({})).is_ok());
     let error = press(view(&row(1, &(longest + "あ"))), EXTRACT, &json!({})).unwrap_err();
-    assert!(error.contains(TOO_LONG), "{error}");
+    assert!(
+        error.get("en").contains(texts::too_long().get("en")),
+        "{error}"
+    );
 }
 
 #[test]
@@ -254,28 +256,28 @@ fn an_answer_that_does_not_fit_is_not_kept() {
     change("/prosody/moras/0/start", json!("0"));
     change("/status", json!("later"));
     let error = finished(&row(1, TEXT), Ok(answer(&[item(2)]))).unwrap_err();
-    assert!(error.contains("did not answer"), "{error}");
+    assert!(error.get("en").contains("did not answer"), "{error}");
     assert!(finished(&row(1, TEXT), Ok(json!([]))).is_err());
 }
 
 #[test]
 fn a_line_says_whether_its_prosody_is_still_right() {
     let none = json!({});
-    assert!(texts(view(&row(1, TEXT)), &none).contains("No prosody yet"));
+    assert!(shown(view(&row(1, TEXT)), &none).contains("No prosody yet"));
     let line = extracted(row(1, TEXT));
-    assert!(texts(view(&line), &none).contains("up to date"));
+    assert!(shown(view(&line), &none).contains("up to date"));
 
     let mut changed = line.clone();
     changed.text = "箸を置く".into();
-    assert!(texts(view(&changed), &none).contains("The text has changed"));
+    assert!(shown(view(&changed), &none).contains("The text has changed"));
     let happy = json!({ "style": "happy" });
-    assert!(texts(view(&line), &happy).contains("The style or the dictionary has changed"));
+    assert!(shown(view(&line), &happy).contains("The style or the dictionary has changed"));
     let word = |surface: &str| {
         let word = json!({ "surface": surface, "reading": "ハシ" });
         json!({ "words": { "1": word } })
     };
-    assert!(texts(view(&line), &word("箸")).contains("dictionary has changed"));
-    assert!(texts(view(&line), &word("橋")).contains("up to date"));
+    assert!(shown(view(&line), &word("箸")).contains("dictionary has changed"));
+    assert!(shown(view(&line), &word("橋")).contains("up to date"));
 }
 
 #[test]
@@ -292,7 +294,7 @@ fn a_prosody_can_be_turned_off_and_cleared() {
         with(row(1, TEXT), &written(&requests).unwrap())
     };
     let off = turn(&line, false);
-    assert!(texts(view(&off), &json!({})).contains("turned off"));
+    assert!(shown(view(&off), &json!({})).contains("turned off"));
     assert_eq!(turn(&off, true).ext[0].value, line.ext[0].value);
     let cleared = press(view(&off), CLEAR, &json!({})).unwrap();
     assert_eq!(written(&cleared), None);
@@ -321,11 +323,18 @@ fn a_check_sends_only_lines_that_need_it() {
     let items = json!([{ "id": "1", "text": TEXT }, { "id": "5", "text": "別の文" }]);
     assert_eq!(sent(&requests)["items"], items);
     let skipped = requests.iter().filter_map(|request| match request {
-        Request::Skip(Skipped { count, reason }) => Some((*count, reason.as_str())),
+        Request::Skip(Skipped { count, reason }) => Some((*count, reason.clone())),
         _ => None,
     });
     let skipped: Vec<_> = skipped.collect();
-    assert_eq!(skipped, [(1, IS_FRESH), (1, IS_OFF), (1, TOO_LONG)]);
+    assert_eq!(
+        skipped,
+        [
+            (1, texts::is_fresh()),
+            (1, texts::is_off()),
+            (1, texts::too_long())
+        ]
+    );
 
     let options = "{}".into();
     let rows = vec![extracted(row(2, TEXT))];
@@ -387,9 +396,8 @@ fn every_failure_says_what_to_do() {
     ] {
         let alone = finished(&row(1, TEXT), Err(code)).unwrap_err();
         let all = checked(vec![row(1, TEXT)], Err(code)).err().unwrap();
-        assert!(alone.contains(words), "{code}");
+        assert!(alone.get("en").contains(words), "{code}");
         assert_eq!(alone, all);
-        assert!(alone.is_ascii() || alone.contains('’'), "{alone}");
     }
 }
 
@@ -453,19 +461,6 @@ fn a_broken_ext_does_not_panic() {
 }
 
 #[test]
-fn the_page_is_in_english() {
-    let is_japanese = |c: char| matches!(c, '\u{3000}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}');
-    let line = extracted(row(1, "hashi"));
-    let words = json!({ "1": { "surface": "a", "reading": "" } });
-    let settings = json!({ "style": "happy", "words": words });
-    for view in [view(&line), settings_view()] {
-        for node in CloudProsody::render(view, context(&settings)) {
-            assert!(!format!("{node:?}").contains(is_japanese), "{node:?}");
-        }
-    }
-}
-
-#[test]
 fn a_line_that_cannot_be_read_is_asked_again_only_by_a_person_or_after_a_change() {
     let unreadable = |id: u64| json!({ "id": id.to_string(), "status": "error", "error": { "code": "reading_failed" } });
     let alone = finished(&row(1, "…"), Ok(answer(&[unreadable(1)]))).unwrap();
@@ -473,7 +468,7 @@ fn a_line_that_cannot_be_read_is_asked_again_only_by_a_person_or_after_a_change(
     assert_eq!(written(&alone), written(&all));
     assert!(failures(&all)[0].1[0].contains("dictionary"));
     let line = with(row(1, "…"), &written(&all).unwrap());
-    assert!(texts(view(&line), &json!({})).contains("can’t read this line"));
+    assert!(shown(view(&line), &json!({})).contains("can’t read this line"));
 
     let is_sent = |line: &Row, options: Value| {
         let options = options.to_string();
@@ -481,7 +476,9 @@ fn a_line_that_cannot_be_read_is_asked_again_only_by_a_person_or_after_a_change(
         let requests = ask(&CheckRows { options, rows }).unwrap();
         match requests.as_slice() {
             [Request::StartJob(_)] => true,
-            [Request::Skip(Skipped { count: 1, reason })] if reason == IS_UNREADABLE => false,
+            [Request::Skip(Skipped { count: 1, reason })] if *reason == texts::is_unreadable() => {
+                false
+            }
             requests => panic!("{requests:?}"),
         }
     };

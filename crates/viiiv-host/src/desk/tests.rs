@@ -409,7 +409,7 @@ fn nothing_is_sent_without_approval_or_to_an_invalid_origin() {
     client.install();
     client.set_origin(&engine.origin).unwrap();
     let error = client.press(row, "speakers").unwrap_err();
-    assert!(error.contains("not approved"), "{error}");
+    assert!(error.get("en").contains("not approved"), "{error}");
     for origin in [
         "https://127.0.0.1:1",
         "file:///etc/passwd",
@@ -504,7 +504,7 @@ fn a_failed_job_is_shown_until_the_next_action() {
     let (client, row) = Client::ready(dir.path(), &engine);
     client.choose_style(row, "4");
     client.settle(row);
-    let error = client.panel(row)["error"].clone();
+    let error = client.panel(row)["error"]["en"].clone();
     assert!(error.as_str().unwrap().contains("no such style"), "{error}");
     client.choose_style(row, "3");
     client.settle(row);
@@ -513,7 +513,7 @@ fn a_failed_job_is_shown_until_the_next_action() {
     client.set_origin("http://127.0.0.1:1").unwrap();
     client.press(row, "speakers").unwrap();
     client.settle(row);
-    assert!(client.panel(row)["error"].is_string());
+    assert!(client.panel(row)["error"]["en"].is_string());
 }
 
 #[test]
@@ -699,7 +699,7 @@ fn only_so_many_scripts_are_open_and_the_one_unused_for_longest_makes_room() {
         .map(|key| desk.seat(key).unwrap())
         .collect();
     let extra = &keys[MAX_OPEN_SCRIPTS];
-    assert_eq!(desk.seat(extra).err().unwrap(), TOO_MANY_SCRIPTS);
+    assert_eq!(desk.seat(extra).err().unwrap(), texts::too_many_scripts());
     assert!(desk.seat(&keys[0]).is_ok(), "it is open already");
 
     insert(&seats[3], "kept");
@@ -948,7 +948,12 @@ fn the_list_of_scripts_tells_who_speaks_in_them() {
     };
     let name = SlotValue::Text("ずんだ".to_owned());
     client.set(picker, "name:a", name).unwrap();
-    let cast = json!(["Narration", "ずんだ", "Speaker B", "Speaker C"]);
+    let cast = json!([
+        { "en": "Narration", "ja": "ナレーション" },
+        "ずんだ",
+        { "en": "Speaker B", "ja": "話者 B" },
+        { "en": "Speaker C", "ja": "話者 C" },
+    ]);
     assert_eq!(speakers(&client.desk), cast);
     client
         .seat
@@ -1013,4 +1018,30 @@ fn a_registered_project_is_shared_until_it_is_taken_off_the_list() {
     );
     let again = ScriptKey { project, ..made };
     assert_eq!(total(&desk.seat(&again).unwrap()), 1);
+}
+
+#[test]
+fn the_store_and_its_errors_are_in_every_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = Arc::new(Desk::new(dir.path().to_owned()));
+    let StoreView {
+        plugins, offers, ..
+    } = desk.store().unwrap().plugins;
+    let shown = serde_json::to_value((plugins, offers)).unwrap();
+    let views = shown.as_array().unwrap().iter();
+    let views: Vec<_> = views.flat_map(|it| it.as_array().unwrap()).collect();
+    assert_eq!(views.len(), 8);
+    for view in views {
+        for text in [&view["name"], &view["description"]] {
+            let is_translated = text["en"].is_string() && text["ja"].is_string();
+            assert!(is_translated || *text == "VOICEVOX", "{text}");
+        }
+    }
+    let missing = ScriptKey {
+        script: ScriptId::try_from("missing".to_owned()).unwrap(),
+        ..ScriptKey::default()
+    };
+    let error = desk.seat(&missing).err().unwrap();
+    assert_eq!(error.get("en"), "this Script does not exist");
+    assert_eq!(error.get("ja"), "この台本はありません");
 }

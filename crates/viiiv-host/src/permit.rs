@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use crate::desk::Reported;
-
-const NOT_ALLOWED: &str = "this is not allowed anymore";
+use crate::texts;
 
 type Guard = dyn Fn(&mut dyn FnMut()) + Send + Sync;
 
@@ -28,6 +27,6 @@ impl Permit {
         };
         let (mut run, mut done) = (Some(run), None);
         guard(&mut || done = run.take().map(|run| run()));
-        done.ok_or_else(|| NOT_ALLOWED.to_owned())
+        done.ok_or_else(texts::not_allowed)
     }
 }

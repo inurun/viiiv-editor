@@ -1,7 +1,6 @@
 import type { UiNode } from "@viiiv/ui-tree";
 import { expect, test } from "vitest";
 
-import { formatDay } from "../src/day";
 import { mergeTrees } from "../src/plugin/merge";
 
 const root: UiNode = { id: "root", parent: null, kind: "stack", direction: "row" };
@@ -57,11 +56,4 @@ test("what only some rows have, and what acts on one, is left out", () => {
   expect(merged.nodes.map(({ id }) => id)).toEqual(["root", "speaker", "speed"]);
   expect(mergeTrees([[root, button], tree("a", 1)])).toBeNull();
   expect(mergeTrees([])).toBeNull();
-});
-
-test("a day is told with its year only if that is another one", () => {
-  const now = new Date(2026, 11, 29, 9);
-  expect(formatDay(new Date(2026, 11, 29, 1).getTime(), now)).toBe("Today");
-  expect(formatDay(new Date(2026, 11, 28, 23).getTime(), now)).toBe("Dec 28");
-  expect(formatDay(new Date(2025, 11, 29).getTime(), now)).toBe("Dec 29, 2025");
 });

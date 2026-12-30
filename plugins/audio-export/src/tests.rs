@@ -36,7 +36,7 @@ fn voice(file: &[u8]) -> Voice {
 fn exported(
     skip: bool,
     steps: Vec<Vec<ExportRow>>,
-) -> Result<(Vec<u8>, Vec<Piece>, Progress), String> {
+) -> Result<(Vec<u8>, Vec<Piece>, Progress), Text> {
     let options = Options { gap_ms: 100, skip };
     let script = "main".into();
     let options = serde_json::to_string(&ExportOptions { script, options }).unwrap();
@@ -100,6 +100,7 @@ fn a_missing_voice_stops_the_export_or_is_skipped() {
         ]
     };
     let error = exported(false, steps()).err().unwrap();
+    let error = error.get("en");
     assert!(
         error.contains("1 line") && error.contains("line1"),
         "{error}"
@@ -120,6 +121,8 @@ fn a_missing_voice_stops_the_export_or_is_skipped() {
         "Exported 1 line to exports/main.wav",
         "1 line left out",
         "1 line skipped",
+        "1 行を exports/main.wav に書き出しました",
+        "1 行は音声がないため飛ばしました",
     ] {
         assert!(data.contains(part), "{data}");
     }
@@ -132,26 +135,28 @@ fn nothing_to_hear_and_voices_that_do_not_fit_are_explained() {
             exported(true, vec![rows])
                 .err()
                 .unwrap()
+                .get("en")
                 .contains("No audio")
         );
     }
     let other = line(2, None, voice(&wav(2_000, 1)));
     let error = exported(false, vec![vec![line(1, None, ready(1)), other]]);
-    assert!(error.err().unwrap().contains("format"));
+    assert!(error.err().unwrap().get("en").contains("format"));
     let error = exported(false, vec![vec![line(1, None, voice(b"OggS"))]]);
-    assert!(error.err().unwrap().contains("WAV"));
+    assert!(error.err().unwrap().get("en").contains("WAV"));
     let late = line(1, Some(u32::MAX), ready(1));
     assert!(
         exported(false, vec![vec![late]])
             .err()
             .unwrap()
+            .get("en")
             .contains("4 GB")
     );
 }
 
 #[test]
 fn the_options_are_kept_in_the_script() {
-    let change = |slot: &str, value| -> Result<String, String> {
+    let change = |slot: &str, value| -> Result<String, Text> {
         let view = View {
             surface: Surface::ExportTarget,
             subject: Subject::None,

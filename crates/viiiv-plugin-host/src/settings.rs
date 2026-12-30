@@ -10,6 +10,7 @@ use crate::error::{Error, Result};
 use crate::folder::replace;
 use crate::http::{Endpoint, Origin};
 use crate::manifest::{Capability, Manifest, PluginId, Tier};
+use crate::texts;
 
 const SCOPE_BYTES: usize = 8;
 
@@ -125,12 +126,10 @@ impl Settings {
     ) -> Result<()> {
         let mut declared = manifest.capabilities.iter();
         if !declared.any(|c| c.endpoint().is_some_and(|e| e.name == endpoint)) {
-            let reason = format!("endpoint {endpoint:?} is not declared");
-            return Err(Error::InvalidRequest(reason));
+            return Err(Error::Denied(texts::no_endpoint(endpoint)));
         }
         if !self.is_enabled(manifest) {
-            let reason = format!("{} is not enabled", manifest.id.as_str());
-            return Err(Error::InvalidRequest(reason));
+            return Err(Error::Denied(texts::not_enabled(manifest.id.as_str())));
         }
         self.change(manifest, |choice| {
             match origin {

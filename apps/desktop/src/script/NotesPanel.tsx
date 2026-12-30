@@ -7,6 +7,7 @@ import {
   type NotesQuery,
   type Workspace,
 } from "@viiiv/client";
+import { englishOf, useWords } from "@viiiv/i18n";
 import { rangeAround, visibleRange } from "@viiiv/ui-tree";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -26,8 +27,6 @@ const MAX_BEFORE = 16;
 
 const shorten = (before: string) => shortenStart(before, MAX_BEFORE);
 
-const NAMES: Record<NoteKind, string> = { issue: "issues", suggestion: "suggestions" };
-
 type Props = {
   kind: NoteKind;
   workspace: Workspace;
@@ -38,6 +37,7 @@ type Props = {
 
 // Everything of one kind in the order of the Script. Only the part that is visible is loaded.
 export function NotesPanel({ kind, workspace, isOnline, jump, getPlugins }: Props) {
+  const t = useWords();
   const { notes, showNotes, accept, dismiss } = workspace;
   const list = useRef<HTMLDivElement>(null);
   const [category, setCategory] = useState<string | null>(null);
@@ -74,7 +74,8 @@ export function NotesPanel({ kind, workspace, isOnline, jump, getPlugins }: Prop
   }
 
   // Nothing is left of a category once all of it was answered.
-  if (page && category !== null && !page.categories.includes(category)) setCategory(null);
+  if (page && category !== null && !page.categories.some((name) => englishOf(name) === category))
+    setCategory(null);
   // The list may have become shorter than where the person was.
   const isPast = page !== null && page.total > 0 && page.notes.length === 0;
   const comeBack = useEffectEvent(follow);
@@ -87,15 +88,15 @@ export function NotesPanel({ kind, workspace, isOnline, jump, getPlugins }: Prop
     <div className="review">
       <div className="notes" onScroll={follow} ref={list}>
         {page?.total === 0 && (
-          <EmptyState title={`No ${NAMES[kind]}`}>
+          <EmptyState title={kind === "issue" ? t.notes.noIssues : t.notes.noSuggestions}>
             {!canCheck && canGetPlugins && (
-              <Button onClick={getPlugins}>Get a Plugin that checks the Script</Button>
+              <Button onClick={getPlugins}>{t.notes.getChecker}</Button>
             )}
           </EmptyState>
         )}
         {page && page.total > 0 && (
           <ul
-            aria-label={kind === "issue" ? "Issues" : "Suggestions"}
+            aria-label={kind === "issue" ? t.notes.issues : t.notes.suggestions}
             style={{ height: page.total * NOTE_HEIGHT, paddingTop: page.start * NOTE_HEIGHT }}
           >
             <Entries isOnline={isOnline} jump={jump} page={page} workspace={workspace} />
@@ -111,19 +112,22 @@ export function NotesPanel({ kind, workspace, isOnline, jump, getPlugins }: Prop
           <span className="end">
             {(page.categories.length > 1 || category !== null) && (
               <Select
-                label="Category"
-                none="All categories"
+                label={t.shop.category}
+                none={t.notes.allCategories}
                 onChange={choose}
-                options={page.categories.map((name) => ({ value: name, label: name }))}
+                options={page.categories.map((name) => ({
+                  value: englishOf(name),
+                  label: t.say(name),
+                }))}
                 value={category}
               />
             )}
             <Button disabled={!isOnline} onClick={() => void dismiss(everything)}>
-              Dismiss all
+              {t.notes.dismissAll}
             </Button>
             {kind === "suggestion" && (
               <Button disabled={!isOnline} look="strong" onClick={() => void accept(everything)}>
-                Accept all
+                {t.notes.acceptAll}
               </Button>
             )}
           </span>
@@ -139,10 +143,11 @@ function Entries({
   isOnline,
   jump,
 }: Pick<Props, "workspace" | "isOnline" | "jump"> & { page: NotesList }) {
+  const t = useWords();
   return notes.map(({ index, row, text, note }, at) => (
     // By its place, so the focus goes on to the next one when a person answers this one.
     <li key={start + at}>
-      <Button look="quiet" onClick={() => jump({ index, id: row })} title={note.message}>
+      <Button look="quiet" onClick={() => jump({ index, id: row })} title={t.say(note.message)}>
         <span className="time note">{index + 1}</span>
         {note.replacement === undefined ? (
           <NoteText note={note} shorten={shorten} text={text} />
@@ -150,7 +155,7 @@ function Entries({
           <span className="note">{text}</span>
         )}
         {note.replacement === undefined ? (
-          <span className="note">{note.message}</span>
+          <span className="note">{t.say(note.message)}</span>
         ) : (
           <NoteText note={note} shorten={shorten} text={text} />
         )}
@@ -162,18 +167,19 @@ function Entries({
 
 // How the last check of each plugin went.
 function Checks({ workspace, isOnline }: Pick<Props, "workspace" | "isOnline">) {
+  const t = useWords();
   const { checks } = useValue(workspace.review);
   return checks.map((check) => {
-    const { status, skipped } = describeCheck(check);
+    const { status, skipped } = describeCheck(t, check);
     const isRunning = check.state === "running";
     return (
       <div className="check" key={check.plugin}>
         <span role={check.state === "failed" ? "alert" : "status"}>{status}</span>
         {isRunning && (
           <>
-            <progress aria-label={check.title} max={check.total} value={check.done} />
+            <progress aria-label={t.say(check.title)} max={check.total} value={check.done} />
             <Button disabled={!isOnline} onClick={() => workspace.stopCheck(check.plugin)}>
-              Stop
+              {t.stop}
             </Button>
           </>
         )}

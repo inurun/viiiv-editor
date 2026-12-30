@@ -45,7 +45,7 @@ fn assigned(style: u32) -> String {
     json!({"style": style}).to_string()
 }
 
-fn answered(row: Row, output: &str) -> Result<Vec<Request>, String> {
+fn answered(row: Row, output: &str) -> Result<Vec<Request>, Text> {
     let result = JobResult {
         id: READ.into(),
         row: Some(row),
@@ -68,13 +68,13 @@ fn read_row() -> Row {
     row(TEXT, Some(written(requests.unwrap())))
 }
 
-fn press(row: Row, action: &str) -> Result<Vec<Request>, String> {
+fn press(row: Row, action: &str) -> Result<Vec<Request>, Text> {
     let action = action.into();
     let view = view(row);
     Voicevox::update(Event::Action(Action { view, action }), context(None))
 }
 
-fn change(row: Row, slot: &str, value: SlotValue) -> Result<Vec<Request>, String> {
+fn change(row: Row, slot: &str, value: SlotValue) -> Result<Vec<Request>, Text> {
     let slot = slot.into();
     let view = view(row);
     let change = SlotChange { view, slot, value };
@@ -198,7 +198,7 @@ fn the_voices_can_be_given_to_speakers() {
         UiKind::Text(name) => Some((node.id, name)),
         _ => None,
     });
-    let voice = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+    let voice = |id: &str, name: &str| (id.to_owned(), Text::plain(name));
     let expected = [voice("voice:1", "A"), voice("voice:2", "A (y)")];
     assert_eq!(voices.collect::<Vec<_>>(), expected);
     let action = LIST_SPEAKERS.into();

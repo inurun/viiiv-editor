@@ -1,3 +1,4 @@
+import { useWords } from "@viiiv/i18n";
 import type { ReactNode } from "react";
 
 // A state that lasts, over the screen that it is about.
@@ -14,7 +15,9 @@ export const EmptyState = ({ title, children }: { title: string; children?: Reac
   </div>
 );
 
-export const ErrorText = ({ error }: { error: unknown }) =>
-  error === null || error === undefined || error === "" ? null : (
-    <p role="alert">{error instanceof Error ? error.message : String(error)}</p>
+export const ErrorText = ({ error }: { error: unknown }) => {
+  const t = useWords();
+  return error === null || error === undefined || error === "" ? null : (
+    <p role="alert">{t.why(error)}</p>
   );
+};

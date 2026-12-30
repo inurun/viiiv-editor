@@ -1,11 +1,12 @@
 import type { ScriptKey } from "@viiiv/client";
+import { everywhere, type Text } from "@viiiv/i18n";
 
 const HEADER_BYTES = 8;
 // Enough to fill a slow connection without holding up edits.
 const PARALLEL_PARTS = 4;
 
 type Part = { total: number; bytes: Uint8Array };
-type Waiting = { resolve: (part: Part) => void; reject: (reason: string) => void };
+type Waiting = { resolve: (part: Part) => void; reject: (reason: Text) => void };
 
 // Artifacts come in parts that the device asks for, so edits can go in between.
 export function createArtifacts(send: (message: unknown) => void) {
@@ -40,7 +41,7 @@ export function createArtifacts(send: (message: unknown) => void) {
           // oxlint-disable-next-line no-await-in-loop
           const { total, bytes } = await part(at, plugin, path, offset);
           if (total !== whole.length || bytes.length !== Math.min(size, total - offset)) {
-            throw new Error("the artifact changed meanwhile");
+            throw everywhere((t) => t.remote.changedMeanwhile);
           }
           whole.set(bytes, offset);
         }
@@ -53,8 +54,8 @@ export function createArtifacts(send: (message: unknown) => void) {
       const bytes = message.subarray(HEADER_BYTES);
       take(view.getUint32(0))?.resolve({ total: view.getUint32(4), bytes });
     },
-    fail: (id: number, reason: string) => take(id)?.reject(reason),
-    failAll(reason: string) {
+    fail: (id: number, reason: Text) => take(id)?.reject(reason),
+    failAll(reason: Text) {
       for (const id of waiting.keys()) take(id)?.reject(reason);
     },
   };

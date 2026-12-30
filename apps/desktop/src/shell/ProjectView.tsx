@@ -34,7 +34,7 @@ export function ProjectView({ id }: { id: string }) {
         },
         assets: ipc,
         describeScripts: ipc.scriptViews,
-        banner: error && (
+        banner: error !== null && (
           <Banner>
             <ErrorText error={error} />
           </Banner>
@@ -49,7 +49,7 @@ export function ProjectView({ id }: { id: string }) {
 function useSession(projectId: string, scripts: readonly string[] | undefined) {
   const [chosen, setChosen] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
   const [isAway, setIsAway] = useState(false);
   const first = (scripts?.includes("default") ? "default" : scripts?.[0]) ?? null;
   const wanted = isAway ? null : (chosen ?? first);
@@ -61,11 +61,11 @@ function useSession(projectId: string, scripts: readonly string[] | undefined) {
     next.open().then(
       () => {
         if (!isWanted) return;
-        setError("");
+        setError(null);
         setSession(next);
       },
       (reason) => {
-        if (isWanted) setError(String(reason));
+        if (isWanted) setError(reason);
       },
     );
     return () => {

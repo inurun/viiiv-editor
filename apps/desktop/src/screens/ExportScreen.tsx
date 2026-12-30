@@ -1,5 +1,6 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { SURFACES, usePanel, type Workspace } from "@viiiv/client";
+import { usePanel, type Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import type { Session } from "../session";
@@ -23,6 +24,7 @@ export function ExportScreen({
   isOnline: boolean;
   getPlugins: () => void;
 }) {
+  const t = useWords();
   const panel = usePanel(workspace.panels, "export-target", null);
   const names = usePluginNames();
   const known = usePluginsAt("export-target");
@@ -33,7 +35,7 @@ export function ExportScreen({
   return (
     <div className="script">
       <div className="page narrow">
-        <ul aria-label={SURFACES["export-target"]} className="targets">
+        <ul aria-label={t.surfaces["export-target"]} className="targets">
           {targets.map((id) => (
             <li key={id}>
               <Button
@@ -42,22 +44,30 @@ export function ExportScreen({
                 onClick={() => setChosen(id)}
               >
                 {names.get(id) ?? id}
-                <span className="note">{known?.find((it) => it.id === id)?.description}</span>
+                <span className="note">
+                  {t.say(known?.find((it) => it.id === id)?.description ?? "")}
+                </span>
               </Button>
             </li>
           ))}
         </ul>
-        {panel && targets.length === 0 && <EmptyState title="No Plugins to export with" />}
+        {panel && targets.length === 0 && <EmptyState title={t.exportPage.noPlugins} />}
         {known && (
           <Button look="quiet" onClick={getPlugins}>
             <PlusIcon />
-            Get Plugins
+            {t.plugin.get}
           </Button>
         )}
       </div>
       {shown && (
-        <aside aria-label="Export options" className="inspector">
-          <ResizeHandle edge="left" label="Options width" max={640} min={220} name="--inspector" />
+        <aside aria-label={t.exportPage.options} className="inspector">
+          <ResizeHandle
+            edge="left"
+            label={t.exportPage.optionsWidth}
+            max={640}
+            min={220}
+            name="--inspector"
+          />
           <div className="pane">
             <h2>{names.get(shown) ?? shown}</h2>
             <PluginPanels

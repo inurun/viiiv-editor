@@ -5,7 +5,7 @@ use viiiv_core::{ExtValue, RowId};
 
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
-use crate::text::is_shown;
+use crate::text::{Text, is_shown};
 
 const MAX_CATEGORY_CHARS: usize = 40;
 const MAX_MESSAGE_CHARS: usize = 500;
@@ -19,7 +19,7 @@ pub struct Note {
     /// In UTF-16.
     pub start: u32,
     pub end: u32,
-    pub message: String,
+    pub message: Text,
     /// A suggestion has one and an issue has none.
     pub replacement: Option<String>,
 }
@@ -30,13 +30,13 @@ pub struct RowNotes {
     pub row: RowId,
     /// The text that the notes are about.
     pub text: Box<str>,
-    pub category: String,
+    pub category: Text,
     pub notes: Vec<Note>,
 }
 
 impl RowNotes {
-    pub(crate) fn new(row: &api::Row, category: String, notes: Vec<api::Note>) -> Result<Self> {
-        if category.trim().is_empty() || !is_shown(&category, MAX_CATEGORY_CHARS) {
+    pub(crate) fn new(row: &api::Row, category: Text, notes: Vec<api::Note>) -> Result<Self> {
+        if !category.is_shown(MAX_CATEGORY_CHARS) {
             return Err(Error::InvalidRequest(format!("category {category:?}")));
         }
         let text = row.text.as_str();
@@ -55,7 +55,8 @@ impl RowNotes {
             let is_wanted = replacement
                 .as_ref()
                 .is_none_or(|new| *new != text[range] && is_shown(new, MAX_REPLACEMENT_CHARS));
-            if is_wanted && !message.trim().is_empty() && is_shown(&message, MAX_MESSAGE_CHARS) {
+            let message = Text::try_from(message)?;
+            if is_wanted && message.is_shown(MAX_MESSAGE_CHARS) {
                 found.push(Note {
                     start,
                     end,
@@ -77,12 +78,13 @@ impl RowNotes {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skipped {
     pub count: usize,
-    pub reason: String,
+    pub reason: Text,
 }
 
 impl Skipped {
     pub(crate) fn new(api::Skipped { count, reason }: api::Skipped) -> Result<Self> {
-        if reason.trim().is_empty() || !is_shown(&reason, MAX_REASON_CHARS) {
+        let reason = Text::try_from(reason)?;
+        if !reason.is_shown(MAX_REASON_CHARS) {
             return Err(Error::InvalidRequest(format!("reason {reason:?}")));
         }
         let count = count as usize;
@@ -116,7 +118,7 @@ pub fn byte_range(text: &str, start: u32, end: u32) -> Option<Range<usize>> {
 /// Asks the plugin about many lines, a few at a time, and a server about what it answers.
 #[derive(Debug)]
 pub struct Check {
-    pub title: String,
+    pub title: Text,
     pub(crate) options: String,
     /// Nothing for every line.
     pub rows: Vec<RowId>,
@@ -126,12 +128,12 @@ pub struct Check {
 
 impl Check {
     pub(crate) fn new(
-        title: String,
+        title: Text,
         options: String,
         rows: Vec<RowId>,
         max_rows: Option<u32>,
     ) -> Result<Self> {
-        if title.trim().is_empty() || !is_shown(&title, MAX_TITLE_CHARS) {
+        if !title.is_shown(MAX_TITLE_CHARS) {
             return Err(Error::InvalidRequest(format!("title {title:?}")));
         }
         let max_rows = max_rows.map(|max| {
@@ -181,10 +183,10 @@ mod tests {
         let note = api::Note {
             start,
             end,
-            message: "why".into(),
+            message: api::Text::Plain("why".into()),
             replacement: replacement.map(Into::into),
         };
-        RowNotes::new(&row, "Typos".into(), vec![note]).map(|found| found.notes)
+        RowNotes::new(&row, Text::Plain("Typos".into()), vec![note]).map(|found| found.notes)
     }
 
     #[test]

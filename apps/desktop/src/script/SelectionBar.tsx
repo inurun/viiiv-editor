@@ -1,5 +1,6 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { formatClock, plural, useView, type Row, type Workspace } from "@viiiv/client";
+import { formatClock, useView, type Row, type Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 
 import { useAction } from "../action";
 import { ManyPanels } from "../plugin/ManyPanels";
@@ -33,6 +34,7 @@ export function SelectionBar({
   speakers: readonly string[] | undefined;
   isOnline: boolean;
 }) {
+  const t = useWords();
   const picked = usePicks(picks);
   // The rows around may be loaded later than they were picked.
   useView(workspace.rows);
@@ -50,36 +52,36 @@ export function SelectionBar({
     shape: "inline",
   } as const;
   return (
-    <div aria-label="Selection" className="selection" role="toolbar">
+    <div aria-label={t.editor.selection} className="selection" role="toolbar">
       <div className="inline">
-        <strong>{plural(picked.length, hasSections ? "row" : "line")}</strong>
+        <strong>{hasSections ? t.rows(picked.length) : t.lines(picked.length)}</strong>
         {range && <span className="time note">{range}</span>}
         <span className="end">
           <Button look="quiet" onClick={() => actions.copy(picked)}>
-            Copy
+            {t.copy}
           </Button>
           <Button
             disabled={isDisabled}
             look="quiet"
             onClick={() => mutate(() => actions.duplicate(picked))}
           >
-            Duplicate
+            {t.commands["editor.duplicateLines"]}
           </Button>
           <Button
             disabled={isDisabled || picked.length < 2 || hasSections}
             look="quiet"
             onClick={() => mutate(() => actions.merge(picked))}
           >
-            Merge
+            {t.editor.merge}
           </Button>
           <Button
             disabled={isDisabled}
             look="quiet"
             onClick={() => mutate(() => actions.remove(picked))}
           >
-            Delete
+            {t.delete}
           </Button>
-          <CloseButton label="Clear selection" onClick={picks.clear} />
+          <CloseButton label={t.commands["editor.clearSelection"]} onClick={picks.clear} />
         </span>
       </div>
       <div className="controls">
@@ -90,7 +92,7 @@ export function SelectionBar({
             </ShortNames>
           </span>
         )}
-        <IconButton label="Add speaker" onClick={actions.openSpeakers}>
+        <IconButton label={t.cast.add} onClick={actions.openSpeakers}>
           <PlusIcon />
         </IconButton>
         <span className="end">

@@ -1,8 +1,10 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
+use viiiv_plugin_host::Text;
 
 use crate::desk::Reported;
+use crate::texts;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Release {
@@ -32,7 +34,7 @@ pub enum AppState {
         release: Release,
     },
     Failed {
-        reason: String,
+        reason: Text,
     },
 }
 
@@ -103,9 +105,12 @@ impl App {
         let mut state = self.state();
         let release = match &*state {
             AppState::Available { release } if release.version == version => release.clone(),
-            _ => return Err("this update is not available".to_owned()),
+            _ => return Err(texts::no_update()),
         };
-        let updates = self.updates.as_ref().ok_or("updates are not configured")?;
+        let updates = self
+            .updates
+            .as_ref()
+            .ok_or_else(texts::updates_not_configured)?;
         *state = AppState::Installing {
             release: release.clone(),
         };
@@ -173,7 +178,11 @@ mod tests {
 
     #[test]
     fn every_outcome_of_a_check_is_shown() {
-        let answers = vec![Err("offline".to_owned()), Ok(None), Ok(Some(release()))];
+        let answers = vec![
+            Err(Text::Plain("offline".to_owned())),
+            Ok(None),
+            Ok(Some(release())),
+        ];
         let updates = Server {
             answers: Mutex::new(answers),
             installs: Ok(()),
@@ -184,7 +193,7 @@ mod tests {
         for _ in 0..3 {
             app.check(changed);
         }
-        let reason = "offline".to_owned();
+        let reason = Text::Plain("offline".to_owned());
         let states = [
             AppState::Checking,
             AppState::Failed { reason },
@@ -204,13 +213,16 @@ mod tests {
     fn only_the_shown_version_is_installed_and_a_failure_can_be_repeated() {
         let updates = Server {
             answers: Mutex::new(vec![Ok(Some(release()))]),
-            installs: Err("bad signature".to_owned()),
+            installs: Err(Text::Plain("bad signature".to_owned())),
         };
         let app = App::new("1.0.0", Some(Box::new(updates)));
         assert!(app.install("2.0.0", || {}).is_err());
         app.check(|| {});
         assert!(app.install("3.0.0", || panic!("nothing changes")).is_err());
-        assert_eq!(app.install("2.0.0", || {}).unwrap_err(), "bad signature");
+        assert_eq!(
+            app.install("2.0.0", || {}).unwrap_err().get("en"),
+            "bad signature"
+        );
         assert_eq!(app.view().state, AppState::Available { release: release() });
     }
 }

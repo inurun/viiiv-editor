@@ -1,10 +1,13 @@
+import { englishOf, textOf } from "@viiiv/i18n";
 import { createSlots, type Slots, type SlotValue } from "@viiiv/ui-tree";
 
 import { timeSlot } from "./panel.ts";
 import { changeTime, type Time, type TimeEnd } from "./time.ts";
 
-// Why the Host refuses an edit that would hide a newer change.
-export const CONFLICT = "another device changed this first";
+// How the Host refuses an edit that would hide a newer change.
+const CONFLICT = "another device changed this first";
+
+export const isConflict = (reason: unknown) => englishOf(textOf(reason)).includes(CONFLICT);
 
 // Remembers what the person saw when starting to edit, so the Host can refuse to hide a newer change.
 export function createEdits(

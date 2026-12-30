@@ -20,6 +20,7 @@ mod sandbox;
 mod settings;
 mod surface;
 mod text;
+mod texts;
 mod ui;
 
 mod bindings {
@@ -50,7 +51,7 @@ pub use registry::Registry;
 pub use runtime::{Installed, Limits, Runtime, Wasm, read_wasm};
 pub use settings::{Grant, Settings};
 pub use surface::{Scope, Surface, View};
-pub use text::is_shown;
+pub use text::{FALLBACK, Text, is_shown};
 pub use ui::{
     Audio, Canvas, Choice, Direction, Flaw, Select, Slider, Switch, TextField, ToggleGroup, UiKind,
     UiNode, UiTree,

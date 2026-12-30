@@ -1,4 +1,5 @@
 import { usePanel, type Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import { useAction } from "../action";
@@ -30,18 +31,22 @@ type Props = {
 };
 
 // What was pasted stays here if it is refused, since nothing else has it.
-export const PasteDialog = ({ pasted, ...props }: Props & { pasted: readonly Pasted[] | null }) => (
-  <Dialog
-    isOpen={pasted !== null}
-    onOpenChange={(isOpen) => !isOpen && props.close()}
-    shape="medium"
-    title="Paste"
-  >
-    {pasted && <Review {...props} pasted={pasted} />}
-  </Dialog>
-);
+export const PasteDialog = ({ pasted, ...props }: Props & { pasted: readonly Pasted[] | null }) => {
+  const t = useWords();
+  return (
+    <Dialog
+      isOpen={pasted !== null}
+      onOpenChange={(isOpen) => !isOpen && props.close()}
+      shape="medium"
+      title={t.paste.title}
+    >
+      {pasted && <Review {...props} pasted={pasted} />}
+    </Dialog>
+  );
+};
 
 function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pasted[] }) {
+  const t = useWords();
   const cast = castIn(usePanel(workspace.panels, PICKER.surface, PICKER.row));
   const [chosen, setChosen] = useState<ReadonlyMap<string, Choice>>(new Map());
   const { mutate, error, isPending } = useAction();
@@ -74,17 +79,17 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
   return (
     <>
       {choices.size > 0 && cast && (
-        <ul aria-label="Speakers" className="names">
+        <ul aria-label={t.speakers} className="names">
           {[...choices].map(([name, choice]) => (
             <li key={name}>
               <span className="grow">{name}</span>
               <Select
-                label={`Speaker for ${name}`}
+                label={t.paste.speakerFor(name)}
                 onChange={(value) => setChosen(new Map(chosen).set(name, value as Choice))}
                 options={[
                   ...cast.speakers.map(({ value, label }) => ({ value: known(value), label })),
-                  { value: NEW, label: "New speaker" },
-                  { value: KEEP, label: "Not a speaker" },
+                  { value: NEW, label: t.paste.newSpeaker },
+                  { value: KEEP, label: t.paste.notSpeaker },
                 ]}
                 value={choice}
               />
@@ -105,12 +110,14 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
           );
         })}
       </ol>
-      {entries.length > MAX_SHOWN && <p className="note">{entries.length - MAX_SHOWN} more</p>}
+      {entries.length > MAX_SHOWN && (
+        <p className="note">{t.paste.more(entries.length - MAX_SHOWN)}</p>
+      )}
       <ErrorText error={error} />
       <div className="actions">
-        <Button onClick={close}>Cancel</Button>
+        <Button onClick={close}>{t.cancel}</Button>
         <Button disabled={isPending} look="strong" onClick={add}>
-          Add {entries.length}
+          {t.addCount(entries.length)}
         </Button>
       </div>
     </>

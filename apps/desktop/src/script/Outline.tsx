@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRow, useSelected, useValue, useView, type Value, type Workspace } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import type { Match } from "../ipc";
@@ -25,6 +26,7 @@ export function Outline({
   top: Value<number>;
   jump: Jump;
 }) {
+  const t = useWords();
   const { rows } = workspace;
   const [isOpen, setIsOpen] = useState(false);
   const { ids, start, total } = useView(rows);
@@ -38,13 +40,13 @@ export function Outline({
       isOpen={isOpen}
       onOpenChange={setIsOpen}
       side="left"
-      title="Outline"
+      title={t.editor.outline}
       trigger={
-        <button aria-label="Outline" className="outline" type="button">
+        <button aria-label={t.editor.outline} className="outline" type="button">
           {shown.map((id) => (
             <Tick id={id} key={id} rows={rows} />
           ))}
-          {rest > 0 && <span className="note">{rest}</span>}
+          {rest > 0 && <span className="note">{t.count(rest)}</span>}
         </button>
       }
     >
@@ -77,6 +79,7 @@ function Entries({
   first: number;
   jump: Jump;
 }) {
+  const t = useWords();
   const { ids, start, total } = useView(rows);
   const selected = useSelected(selection);
   const { data: sections = [], error } = useQuery({
@@ -107,13 +110,13 @@ function Entries({
   return (
     <>
       <ErrorText error={error} />
-      {from > 0 && <p className="note">{from} above</p>}
+      {from > 0 && <p className="note">{t.editor.above(from)}</p>}
       <ul className="matches">
         {list(sections.filter(({ index }) => index < from))}
         {list(nearby)}
         {list(sections.filter(({ index }) => index >= to))}
       </ul>
-      {total > to && <p className="note">{total - to} below</p>}
+      {total > to && <p className="note">{t.editor.below(total - to)}</p>}
     </>
   );
 }

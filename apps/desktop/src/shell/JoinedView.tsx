@@ -1,5 +1,6 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { ROLES, useValue } from "@viiiv/client";
+import { useValue } from "@viiiv/client";
+import { useWords } from "@viiiv/i18n";
 import { connectHost, type RemoteHost } from "@viiiv/remote";
 import { use, useState } from "react";
 
@@ -12,11 +13,6 @@ import { Banner } from "../ui/Notice";
 import { StayContext } from "./model";
 import { NameDialog } from "./NameDialog";
 import { Shell } from "./Shell";
-
-const STATES = {
-  connecting: "Reconnecting…",
-  refused: "Access removed",
-};
 
 // The person can go on without it, since the Host still knows this PC.
 const ignore = () => {};
@@ -59,6 +55,7 @@ export function JoinedView({ host: joined }: { host: JoinedHost }) {
 }
 
 function Connected({ host, name }: { host: RemoteHost; name: string }) {
+  const t = useWords();
   const state = useValue(host.state);
   const access = useValue(host.access);
   const workspace = useValue(host.workspace);
@@ -77,7 +74,7 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
           workspace: workspace && workspace.at.projectId === project?.id ? workspace : null,
           session: null,
           isOnline,
-          elsewhere: access ? `${name} · ${ROLES[access.role]}` : name,
+          elsewhere: access ? `${name} · ${t.roles[access.role]}` : name,
           shared: null,
           open(scriptId) {
             if (!project) return;
@@ -92,8 +89,8 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
           }),
           banner: (state !== "online" || notice) && (
             <Banner>
-              {state !== "online" && STATES[state]}
-              {notice && <span role="alert">{notice}</span>}
+              {state !== "online" && t.join[state]}
+              {notice && <span role="alert">{t.say(notice)}</span>}
               {state === "refused" && <JoinAgain name={name} />}
             </Banner>
           ),
@@ -105,12 +102,15 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
 }
 
 // This window may not add a PC, so it only tells how.
-const JoinAgain = ({ name }: { name: string }) => (
-  <Dialog title="Join again" trigger={<Button>Join again</Button>}>
-    <p>Ask an owner of {name} for a new code.</p>
-    <p>Then open Projects in your own window of viiiv, and choose “Join another PC”.</p>
-  </Dialog>
-);
+const JoinAgain = ({ name }: { name: string }) => {
+  const t = useWords();
+  return (
+    <Dialog title={t.join.again} trigger={<Button>{t.join.again}</Button>}>
+      <p>{t.join.askOwner(name)}</p>
+      <p>{t.join.howTo}</p>
+    </Dialog>
+  );
+};
 
 function JoinedProjects({
   host,
@@ -122,6 +122,7 @@ function JoinedProjects({
   // Null for the one that the Host opens.
   show: (project: string | null) => void;
 }) {
+  const t = useWords();
   const access = useValue(host.access);
   const stay = use(StayContext);
   return (
@@ -135,17 +136,17 @@ function JoinedProjects({
               show(null);
               stay();
             }}
-            label="Project name"
-            title="New Project"
+            label={t.projectList.projectName}
+            title={t.projectList.create}
             trigger={
-              <IconButton label="New Project">
+              <IconButton label={t.projectList.create}>
                 <PlusIcon />
               </IconButton>
             }
           />
         )}
       </div>
-      <ul aria-label="Projects" className="box">
+      <ul aria-label={t.projects} className="box">
         {access?.projects.map(({ id, name: label }) => (
           <li key={id}>
             <Button
@@ -156,7 +157,7 @@ function JoinedProjects({
                 stay();
               }}
             >
-              <strong>{label}</strong>
+              <strong>{t.say(label)}</strong>
             </Button>
           </li>
         ))}

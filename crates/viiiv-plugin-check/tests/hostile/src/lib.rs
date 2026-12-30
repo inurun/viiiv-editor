@@ -4,8 +4,8 @@ use viiiv_plugin::{
     Argument, Audio, Button, Canvas, Capability, CheckCall, CloudCall, Command, CommandCall,
     Context, Direction, Endpoint, Event, ExportCall, ExportPart, ExportRows, ExtWrite, Folder,
     Guest, HttpCall, Job, Manifest, Method, NewRow, Note, Piece, Request, Route, Row, RowInsert,
-    RowKind, RowNotes, RowRange, Setting, Shortcut, Skipped, Slider, Subject, Surface, Task, Tier,
-    Time, TimeWrite, UiKind, UiNode, View, VoiceSlice, When,
+    RowKind, RowNotes, RowRange, Setting, Shortcut, Skipped, Slider, Subject, Surface, Task, Text,
+    Tier, Time, TimeWrite, Translation, UiKind, UiNode, View, VoiceSlice, When,
 };
 
 /// Tests replace these bytes in the built module, so one build covers every flaw.
@@ -49,7 +49,7 @@ impl Guest for Hostile {
             ],
             shortcuts: vec![Shortcut {
                 name: "act".into(),
-                title: "Act".into(),
+                title: Text::plain("Act"),
                 description: None,
                 keys: Some("Mod+Shift+H".into()),
                 when: When::Row,
@@ -137,13 +137,20 @@ impl Guest for Hostile {
             }
             "bad-artifact" => {
                 let kind = UiKind::Audio(Audio {
-                    label: String::new(),
+                    label: Text::plain(""),
                     artifact: "../script/script.jsonl".into(),
                     action: "run".into(),
                 });
                 nodes.push(node("audio", Some("root"), kind));
             }
             "orphan" => nodes.push(text("orphan", "missing", String::new())),
+            "no-english" => {
+                let text = Text::Translated(vec![Translation {
+                    locale: "ja".into(),
+                    text: "日本語だけ".into(),
+                }]);
+                nodes.push(node("ja", Some("root"), UiKind::Text(text)));
+            }
             "cycle" => {
                 nodes.push(node("a", Some("b"), UiKind::Stack(Direction::Row)));
                 nodes.push(node("b", Some("a"), UiKind::Stack(Direction::Row)));
@@ -158,7 +165,7 @@ impl Guest for Hostile {
                 });
                 nodes.push(node("slider", Some("root"), kind));
                 let kind = UiKind::Button(Button {
-                    label: "Run".into(),
+                    label: Text::plain("Run"),
                     action: "run".into(),
                 });
                 nodes.push(node("run", Some("root"), kind));
@@ -167,7 +174,7 @@ impl Guest for Hostile {
         nodes
     }
 
-    fn update(event: Event, _context: Context) -> Result<Vec<Request>, String> {
+    fn update(event: Event, _context: Context) -> Result<Vec<Request>, Text> {
         let id_of = |view: View| match view.subject {
             Subject::Row(row) => Some(row.id),
             Subject::Script(script) => script.rows.first().map(|row| row.id),
@@ -302,7 +309,7 @@ impl Guest for Hostile {
             }
             "stray-skip" => Request::Skip(Skipped {
                 count: 1,
-                reason: "no reason".into(),
+                reason: Text::plain("no reason"),
             }),
             "foreign-note" => note(u64::MAX, 0, "Typos"),
             "far-note" => note(row, u32::MAX, "Typos"),
@@ -318,7 +325,7 @@ impl Guest for Hostile {
                 id: "job".into(),
                 row: None,
                 task: Task::Check(CheckCall {
-                    title: "Check".into(),
+                    title: Text::plain("Check"),
                     options: "{}".into(),
                     rows: vec![u64::MAX],
                     max_rows: None,
@@ -328,7 +335,7 @@ impl Guest for Hostile {
                 id: "job".into(),
                 row: None,
                 task: Task::Check(CheckCall {
-                    title: "Check".into(),
+                    title: Text::plain("Check"),
                     options: "{}".into(),
                     rows: Vec::new(),
                     max_rows: Some(0),
@@ -354,11 +361,11 @@ impl Guest for Hostile {
 fn note(row: u64, end: u32, category: &str) -> Request {
     Request::WriteNotes(RowNotes {
         row,
-        category: category.into(),
+        category: Text::plain(category),
         notes: vec![Note {
             start: 0,
             end,
-            message: "why".into(),
+            message: Text::plain("why"),
             replacement: None,
         }],
     })
@@ -442,7 +449,7 @@ fn node(id: &str, parent: Option<&str>, kind: UiKind) -> UiNode {
 }
 
 fn text(id: &str, parent: &str, text: String) -> UiNode {
-    node(id, Some(parent), UiKind::Text(text))
+    node(id, Some(parent), UiKind::Text(Text::plain(text)))
 }
 
 viiiv_plugin::export!(Hostile);

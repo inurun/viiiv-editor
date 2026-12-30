@@ -22,6 +22,7 @@ import type {
   SurfaceView,
   Time,
 } from "@viiiv/client";
+import { type Text } from "@viiiv/i18n";
 import type { Pairing } from "@viiiv/remote";
 import type { SlotValue } from "@viiiv/ui-tree";
 
@@ -46,7 +47,7 @@ export type News = "content" | "people";
 // `path` is only there for a folder that a person has registered.
 export type Project = {
   id: string;
-  name: string;
+  name: Text;
   path: string | null;
   scripts: string[];
   // When it was opened last. Null if it never was.
@@ -63,7 +64,7 @@ export type ScriptView = {
   lengthMs: number;
   editedMs: number | null;
   // The names of those that were set up for it.
-  speakers: string[];
+  speakers: Text[];
   found: string | null;
 };
 
@@ -75,7 +76,7 @@ export type Voices = {
   missing: number;
   making: { done: number; total: number } | null;
   // Where the first of them is and what went wrong there.
-  failed: { count: number; row: number; index: number; reason: string } | null;
+  failed: { count: number; row: number; index: number; reason: Text } | null;
   // Of the whole Script when it is played.
   lengthMs: number;
 };
@@ -111,7 +112,7 @@ export type Remote = {
   relay: string | null;
   link:
     | { state: "off" | "connecting" | "online" | "signedOut" }
-    | { state: "failed"; reason: string };
+    | { state: "failed"; reason: Text };
   devices: ({ id: string; name: string; isConnected: boolean } & Grant)[];
   offer: ({ code: string; seconds: number } & Grant) | null;
 };
@@ -189,7 +190,8 @@ export const scriptIpc = (script: string) => ({
   stopCheck: (plugin: string) => write<void>("stop_check", { script, plugin }),
   flush: () => write<void>("flush", { script }),
   // One for each view, which is null if its row is gone.
-  panels: (views: readonly SurfaceView[]) => read<(Panel | null)[]>("panels", { script, views }),
+  panels: (views: readonly SurfaceView[]) =>
+    read<(Panel<Text> | null)[]>("panels", { script, views }),
   act: (view: SurfaceView, plugin: string, action: string, base: number) =>
     write<void>("plugin_action", { script, view, plugin, action, base }),
   setSlot: (view: SurfaceView, plugin: string, slot: string, value: SlotValue, base: number) =>

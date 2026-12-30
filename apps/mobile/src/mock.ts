@@ -13,6 +13,7 @@ import {
   type SurfaceView,
   type Workspace,
 } from "@viiiv/client";
+import { currentWords, everywhere, type Text } from "@viiiv/i18n";
 import { accentTree, createSlots, type AccentLine } from "@viiiv/ui-tree";
 
 import { tracer } from "./trace";
@@ -34,14 +35,14 @@ export function createMock() {
   const people = createPeople();
   const panels = createPanels(selection, () => void arrive().then(refresh));
   const waiting = createValue(0);
-  const error = createValue("");
+  const error = createValue<Text>("");
   const history = createValue(NO_HISTORY);
   let range = { start: 0, count: 100 };
   let undo: Step[] = [];
   let redo: Step[] = [];
 
   const line = (id: number): Line =>
-    lines.get(id) ?? { id, kind: "line", text: `これは${id}行目の台詞です。` };
+    lines.get(id) ?? { id, kind: "line", text: currentWords().mobile.mockLine(id) };
 
   function row(id: number): Row {
     const { kind, text } = line(id);
@@ -117,7 +118,7 @@ export function createMock() {
   const slots = createSlots((key, value) =>
     request(() => {
       const target = slotTarget(key);
-      if (target.type === "text" && value === "") throw new Error("台詞が空です");
+      if (target.type === "text" && value === "") throw everywhere((t) => t.mobile.mockEmpty);
       const field = target.type === "plugin" ? target.slot.split(":")[0]! : "text";
       const id = target.type === "plugin" ? target.view.row! : target.row;
       edit(replace({ ...line(id), [field]: value ?? undefined }));
@@ -181,7 +182,7 @@ export function createMock() {
     undo: () => void request(() => replay(undo, redo)),
     redo: () => void request(() => replay(redo, undo)),
     artifact: async () => {
-      throw new Error("模擬データに音声はありません");
+      throw everywhere((t) => t.mobile.mockSilent);
     },
   };
 

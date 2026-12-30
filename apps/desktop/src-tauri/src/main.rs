@@ -3,6 +3,7 @@
 mod browser;
 mod joined;
 mod log;
+mod texts;
 mod update;
 mod windows;
 
@@ -21,7 +22,7 @@ use viiiv_host::{
     ScriptKey, ScriptView, Servers, SlotsChange, Store, VoicesView, Window,
 };
 use viiiv_plugin_host::{
-    Capability, Event, Keys, Origin, PluginId, SlotValue, Surface, View, WasmHash,
+    Capability, Event, Keys, Origin, PluginId, SlotValue, Surface, Text, View, WasmHash,
 };
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
 
@@ -93,7 +94,7 @@ fn assets(window: WebviewWindow, desk: Managed) -> Reported<Assets> {
 #[tauri::command(async)]
 fn asset(window: WebviewWindow, desk: Managed, path: String) -> Reported<Response> {
     let file = desk.asset(&windows::project_of(window.label())?, &path)?;
-    let bytes = fs::read(file).map_err(|error| error.to_string())?;
+    let bytes = fs::read(file).map_err(Text::from)?;
     Ok(Response::new(bytes))
 }
 
@@ -102,9 +103,9 @@ fn asset(window: WebviewWindow, desk: Managed, path: String) -> Reported<Respons
 fn open_project_folder(window: WebviewWindow, desk: Managed) -> Reported<()> {
     let folder = desk.project_folder(&windows::project_of(window.label())?)?;
     if !folder.is_dir() {
-        return Err("the folder of this Project is not there".to_owned());
+        return Err(texts::no_project_folder());
     }
-    browser::open(&folder).map_err(|error| error.to_string())
+    browser::open(&folder).map_err(Text::from)
 }
 
 /// The folder and none of its files, whose names a plugin chooses.
@@ -115,9 +116,9 @@ fn open_exports_folder(window: WebviewWindow, desk: Managed) -> Reported<()> {
     // A link would lead out of the Project.
     let is_folder = folder.symlink_metadata().is_ok_and(|it| it.is_dir());
     if !is_folder {
-        return Err("there is no exported file in this Project".to_owned());
+        return Err(texts::no_export());
     }
-    browser::open(&folder).map_err(|error| error.to_string())
+    browser::open(&folder).map_err(Text::from)
 }
 
 #[tauri::command(async)]
@@ -130,8 +131,12 @@ fn unregister_project(app: AppHandle, desk: Managed, project: ProjectId) -> Repo
 fn open_project(app: AppHandle, desk: Managed, project: ProjectId) -> Reported<()> {
     let projects = desk.projects()?;
     let found = projects.into_iter().find(|found| found.id == project);
-    let found = found.ok_or("the Project does not exist")?;
-    windows::open(&app, &windows::project_label(&project), &found.name)
+    let found = found.ok_or_else(texts::no_project)?;
+    windows::open(
+        &app,
+        &windows::project_label(&project),
+        &found.name.to_string(),
+    )
 }
 
 #[tauri::command(async)]
@@ -470,8 +475,7 @@ fn stop_check(
 #[tauri::command(async)]
 fn flush(window: WebviewWindow, windows: Here, desk: Managed, script: ScriptId) -> Reported<()> {
     let seat = windows.seat(window.label(), &desk, script)?;
-    seat.with(|session| session.flush())?
-        .map_err(|error| error.to_string())
+    seat.with(|session| session.flush())?.map_err(Text::from)
 }
 
 #[tauri::command(async)]
@@ -569,9 +573,7 @@ fn artifact(
 ) -> Reported<Response> {
     let seat = windows.seat(window.label(), &desk, script)?;
     let artifact = fs::read(seat.artifact(&plugin, &path)?);
-    artifact
-        .map(Response::new)
-        .map_err(|error| error.to_string())
+    artifact.map(Response::new).map_err(Text::from)
 }
 
 #[tauri::command(async)]
@@ -636,7 +638,7 @@ async fn run(
 ) -> Reported<()> {
     let desk = desk.inner().clone();
     let done = spawn_blocking(move || run(&desk)).await;
-    done.map_err(|error| error.to_string())?
+    done.map_err(|error| texts::failed(&error.to_string()))?
 }
 
 #[tauri::command]
@@ -827,7 +829,7 @@ async fn ask(
 ) -> Reported<()> {
     let account = account.inner().clone();
     let done = spawn_blocking(move || ask(&account)).await;
-    done.map_err(|error| error.to_string())?
+    done.map_err(|error| texts::failed(&error.to_string()))?
 }
 
 #[tauri::command]
@@ -1004,7 +1006,7 @@ fn main() -> tauri::Result<()> {
             if windows::may_call(label, invoke.message.command()) {
                 return commands(invoke);
             }
-            invoke.resolver.reject("this window may not do that");
+            invoke.resolver.reject(texts::not_for_window());
             true
         })
         .run(tauri::generate_context!())

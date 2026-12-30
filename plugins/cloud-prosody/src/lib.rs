@@ -1,15 +1,16 @@
 mod prosody;
 mod setup;
+mod texts;
 
 use serde::Serialize;
 use viiiv_plugin::{
     Action, Capability, CheckCall, CheckRows, CheckedRows, Choice, CloudCall, Context, Direction,
     Event, ExtWrite, Guest, Job, JobResult, Manifest, Note, Request, Row, RowKind, RowNotes,
-    Select, Shortcut, Skipped, SlotChange, SlotValue, Subject, Surface, Switch, Task, TextField,
-    Tier, UiKind, UiNode, View, When, button, node,
+    Select, Shortcut, Skipped, SlotChange, SlotValue, Subject, Surface, Switch, Task, Text,
+    TextField, Tier, UiKind, UiNode, View, When, button, node, unknown_action, unreadable,
 };
 
-use prosody::{Answers, CANNOT_READ, Freshness, Line, question, wanted};
+use prosody::{Answers, Freshness, Line, Obstacle, question, wanted};
 use setup::{PRESETS, Part, Setup, Style, Word};
 
 const ID: &str = "viiiv.cloud-prosody";
@@ -31,16 +32,13 @@ const SURFACE: &str = "surface:";
 const READING: &str = "reading:";
 const ACCENT: &str = "accent:";
 
-const EXTRACT_LINES: &str = "Extract prosody";
-const EXTRACT_LINE: &str = "Extract prosody of this line";
-
 struct CloudProsody;
 
 impl Guest for CloudProsody {
     fn describe() -> Manifest {
-        let shortcut = |name: &str, title: &str, when, surface, action: &str| Shortcut {
+        let shortcut = |name: &str, title: Text, when, surface, action: &str| Shortcut {
             name: name.into(),
-            title: title.into(),
+            title,
             description: None,
             keys: None,
             when,
@@ -61,14 +59,14 @@ impl Guest for CloudProsody {
             shortcuts: vec![
                 shortcut(
                     "extract",
-                    EXTRACT_LINES,
+                    texts::extract(),
                     When::Script,
                     Surface::ReviewPanel,
                     EXTRACT_ALL,
                 ),
                 shortcut(
                     "extract-line",
-                    EXTRACT_LINE,
+                    texts::extract_line(),
                     When::Line,
                     Surface::Inspector,
                     EXTRACT,
@@ -84,25 +82,25 @@ impl Guest for CloudProsody {
             (Surface::Inspector, Subject::Row(row)) if row.kind == RowKind::Line => {
                 inspect(&mut nodes, row, &setup);
             }
-            (Surface::ReviewPanel, _) => nodes.push(button(EXTRACT_ALL, "root", EXTRACT_LINES)),
+            (Surface::ReviewPanel, _) => nodes.push(button(EXTRACT_ALL, "root", texts::extract())),
             (Surface::SettingsPage, _) => set_up(&mut nodes, &setup),
             _ => {}
         }
         nodes
     }
 
-    fn update(event: Event, context: Context) -> Result<Vec<Request>, String> {
+    fn update(event: Event, context: Context) -> Result<Vec<Request>, Text> {
         let setup = Setup::of(&context.settings);
         match event {
             Event::Action(Action { view, action }) => match view.subject {
                 Subject::Row(row) => act(&row, &action, &setup),
                 Subject::Script(_) => act_on_script(&action, setup),
-                Subject::None => Err(unknown(&action)),
+                Subject::None => Err(unknown_action(&action)),
             },
             Event::SlotChanged(SlotChange { view, slot, value }) => match view.subject {
                 Subject::Row(row) => change(&row, &slot, &value),
                 Subject::Script(_) => change_setup(setup, &slot, &value),
-                Subject::None => Err(unknown(&slot)),
+                Subject::None => Err(unknown_action(&slot)),
             },
             Event::JobFinished(result) => finish(result, &setup),
             Event::Check(rows) => ask(&rows),
@@ -116,28 +114,23 @@ fn inspect(nodes: &mut Vec<UiNode>, row: &Row, setup: &Setup) {
     let line = Line::of(row);
     choose_style(nodes, line.style.as_ref());
     if let (None, Some(style)) = (&line.style, &setup.style) {
-        let note = format!("Without a style of its own: {}", label_of(style));
-        nodes.push(text("usual", &note));
+        nodes.push(text("usual", texts::usual_style(&label_of(style))));
     }
     let freshness = line.freshness(row, setup);
     let note = match freshness {
-        _ if !line.is_off && line.is_unreadable(&line.source(row, setup)) => CANNOT_READ,
-        None => "No prosody yet",
-        Some(_) if line.is_off => "The prosody is turned off",
-        Some(Freshness::Fresh) => "The prosody is up to date",
-        Some(Freshness::OtherText) => {
-            "The text has changed, so the prosody is not used. Extract it again"
-        }
-        Some(Freshness::OtherStyle) => {
-            "The style or the dictionary has changed. Extract the prosody again to hear it"
-        }
+        _ if !line.is_off && line.is_unreadable(&line.source(row, setup)) => texts::cannot_read(),
+        None => texts::no_prosody(),
+        Some(_) if line.is_off => texts::prosody_off(),
+        Some(Freshness::Fresh) => texts::up_to_date(),
+        Some(Freshness::OtherText) => texts::text_changed(),
+        Some(Freshness::OtherStyle) => texts::style_changed(),
     };
     nodes.push(text("state", note));
     let has_prosody = freshness.is_some();
     if has_prosody {
         let switch = UiKind::Switch(Switch {
             slot: USE.into(),
-            label: "Use for the voice".into(),
+            label: texts::use_for_voice(),
             value: !line.is_off,
         });
         nodes.push(node(USE, Some("root"), switch));
@@ -152,14 +145,14 @@ fn inspect(nodes: &mut Vec<UiNode>, row: &Row, setup: &Setup) {
     ));
     if !row.text.trim().is_empty() {
         let label = if has_prosody {
-            "Extract again"
+            texts::extract_again()
         } else {
-            EXTRACT_LINES
+            texts::extract()
         };
         nodes.push(button(EXTRACT, "controls", label));
     }
     if has_prosody {
-        nodes.push(button(CLEAR, "controls", "Clear prosody"));
+        nodes.push(button(CLEAR, "controls", texts::clear()));
     }
 }
 
@@ -168,20 +161,20 @@ fn choose_style(nodes: &mut Vec<UiNode>, style: Option<&Style>) {
     nodes.push(node(
         "style-label",
         Some("styles"),
-        UiKind::Text("Style".into()),
+        UiKind::Text(texts::style()),
     ));
-    let choice = |(value, label): (&str, &str)| Choice {
+    let choice = |(value, label): (&str, Text)| Choice {
         value: value.into(),
-        label: label.into(),
+        label,
     };
-    let presets = PRESETS.iter().map(|(_, value, label, _)| (*value, *label));
+    let presets = PRESETS.iter().map(|(_, value, label, _)| (*value, label()));
     let mut options: Vec<_> = presets.map(choice).collect();
     let own = match style {
         Some(Style::Own(own)) => own.as_str(),
         _ => "",
     };
     if !own.is_empty() {
-        options.push(choice((OWN, "Own words")));
+        options.push(choice((OWN, texts::own_words())));
     }
     let select = UiKind::Select(Select {
         slot: STYLE.into(),
@@ -192,33 +185,31 @@ fn choose_style(nodes: &mut Vec<UiNode>, style: Option<&Style>) {
         options,
     });
     nodes.push(node(STYLE, Some("styles"), select));
-    let placeholder = "Calm and slow, in Japanese";
     nodes.push(field(
         OWN_STYLE,
         "root",
-        "Style in own words",
+        texts::style_in_own_words(),
         own,
-        placeholder,
+        texts::own_example(),
     ));
 }
 
 /// The value and the label. Nothing for own words.
-fn preset_of(style: &Style) -> Option<(&'static str, &'static str)> {
+fn preset_of(style: &Style) -> Option<(&'static str, Text)> {
     let (_, value, label, _) = PRESETS.iter().find(|(preset, ..)| preset == style)?;
-    Some((value, label))
+    Some((value, label()))
 }
 
-fn label_of(style: &Style) -> &str {
+fn label_of(style: &Style) -> Text {
     match style {
-        Style::Own(own) => own,
-        preset => preset_of(preset).map_or("", |(_, label)| label),
+        Style::Own(own) => Text::plain(own),
+        preset => preset_of(preset).map_or_else(|| Text::plain(""), |(_, label)| label),
     }
 }
 
 fn set_up(nodes: &mut Vec<UiNode>, setup: &Setup) {
     choose_style(nodes, setup.style.as_ref());
-    let note = "Dictionary. The accent is the mora after which the pitch falls, or 0 if it stays";
-    nodes.push(text("dictionary", note));
+    nodes.push(text("dictionary", texts::dictionary()));
     for (id, word) in &setup.words {
         let Word {
             surface,
@@ -229,9 +220,19 @@ fn set_up(nodes: &mut Vec<UiNode>, setup: &Setup) {
         nodes.push(node(&line, Some("root"), UiKind::Stack(Direction::Row)));
         let accent = accent_nucleus.map(|nucleus| nucleus.to_string());
         for (part, label, value, placeholder) in [
-            (SURFACE, "Word", surface.as_str(), "As in the text"),
-            (READING, "Reading", reading, "In kana"),
-            (ACCENT, "Accent", &accent.unwrap_or_default(), "Automatic"),
+            (
+                SURFACE,
+                texts::word(),
+                surface.as_str(),
+                texts::as_in_text(),
+            ),
+            (READING, texts::reading(), reading, texts::in_kana()),
+            (
+                ACCENT,
+                texts::accent(),
+                &accent.unwrap_or_default(),
+                texts::automatic(),
+            ),
         ] {
             nodes.push(field(
                 &format!("{part}{id}"),
@@ -241,36 +242,41 @@ fn set_up(nodes: &mut Vec<UiNode>, setup: &Setup) {
                 placeholder,
             ));
         }
-        nodes.push(button(&format!("{REMOVE_WORD}{id}"), &line, "Remove"));
+        nodes.push(button(
+            &format!("{REMOVE_WORD}{id}"),
+            &line,
+            texts::remove(),
+        ));
     }
-    nodes.push(button(ADD_WORD, "root", "Add word"));
+    nodes.push(button(ADD_WORD, "root", texts::add_word()));
 }
 
-fn text(id: &str, text: &str) -> UiNode {
-    node(id, Some("root"), UiKind::Text(text.into()))
+fn text(id: &str, text: Text) -> UiNode {
+    node(id, Some("root"), UiKind::Text(text))
 }
 
-fn field(slot: &str, parent: &str, label: &str, value: &str, placeholder: &str) -> UiNode {
+fn field(slot: &str, parent: &str, label: Text, value: &str, placeholder: Text) -> UiNode {
     let field = UiKind::TextField(TextField {
         slot: slot.into(),
-        label: label.into(),
-        value: value.into(),
-        placeholder: placeholder.into(),
+        label,
+        value: Text::plain(value),
+        placeholder,
         is_multiline: false,
     });
     node(slot, Some(parent), field)
 }
 
-fn act(row: &Row, action: &str, setup: &Setup) -> Result<Vec<Request>, String> {
+fn act(row: &Row, action: &str, setup: &Setup) -> Result<Vec<Request>, Text> {
     let mut line = Line::of(row);
     match action {
         EXTRACT => {
             if row.kind == RowKind::Section || row.text.trim().is_empty() {
-                return Err("Write a text first".into());
+                return Err(texts::write_text());
             }
             let source = line.source(row, setup);
-            let reason = |reason| format!("The prosody of this line can’t be extracted: {reason}");
-            source.check().map_err(reason)?;
+            source
+                .check()
+                .map_err(|reason| texts::cannot_extract(&reason.into()))?;
             let body = question([(row.id, &source)].into_iter(), setup);
             Ok(vec![send(EXTRACT, Some(row), body)])
         }
@@ -278,15 +284,15 @@ fn act(row: &Row, action: &str, setup: &Setup) -> Result<Vec<Request>, String> {
             line.clear();
             Ok(vec![write_line(row, &line)?])
         }
-        action => Err(unknown(action)),
+        action => Err(unknown_action(action)),
     }
 }
 
-fn act_on_script(action: &str, mut setup: Setup) -> Result<Vec<Request>, String> {
+fn act_on_script(action: &str, mut setup: Setup) -> Result<Vec<Request>, Text> {
     match action {
         EXTRACT_ALL => {
             let check = Task::Check(CheckCall {
-                title: "Extracting prosody".into(),
+                title: texts::extracting(),
                 options: to_json(&setup)?,
                 rows: Vec::new(),
                 max_rows: Some(MAX_ITEMS),
@@ -298,14 +304,14 @@ fn act_on_script(action: &str, mut setup: Setup) -> Result<Vec<Request>, String>
             let id = action.strip_prefix(REMOVE_WORD);
             let id: u32 = id
                 .and_then(|id| id.parse().ok())
-                .ok_or_else(|| unknown(action))?;
+                .ok_or_else(|| unknown_action(action))?;
             setup.words.remove(&id);
         }
     }
     write_setup(&setup)
 }
 
-fn change(row: &Row, slot: &str, value: &SlotValue) -> Result<Vec<Request>, String> {
+fn change(row: &Row, slot: &str, value: &SlotValue) -> Result<Vec<Request>, Text> {
     let mut line = Line::of(row);
     match (slot, value) {
         (USE, SlotValue::Boolean(is_on)) => line.is_off = !is_on,
@@ -315,7 +321,7 @@ fn change(row: &Row, slot: &str, value: &SlotValue) -> Result<Vec<Request>, Stri
     Ok(vec![write_line(row, &line)?])
 }
 
-fn change_setup(mut setup: Setup, slot: &str, value: &SlotValue) -> Result<Vec<Request>, String> {
+fn change_setup(mut setup: Setup, slot: &str, value: &SlotValue) -> Result<Vec<Request>, Text> {
     let parts = [
         (SURFACE, Part::Surface),
         (READING, Part::Reading),
@@ -334,13 +340,13 @@ fn changed_style(
     style: Option<Style>,
     slot: &str,
     value: &SlotValue,
-) -> Result<Option<Style>, String> {
+) -> Result<Option<Style>, Text> {
     let is_own = matches!(style, Some(Style::Own(_)));
     match (slot, value) {
         (STYLE, SlotValue::Unset) => Ok(None),
         (STYLE, SlotValue::Text(value)) if value == OWN && is_own => Ok(style),
         (STYLE, SlotValue::Text(value)) => {
-            let style = Style::preset(value).ok_or("This style is not known")?;
+            let style = Style::preset(value).ok_or_else(texts::unknown_style)?;
             Ok(Some(style))
         }
         (OWN_STYLE, SlotValue::Text(text)) => {
@@ -348,12 +354,12 @@ fn changed_style(
             let preset = style.filter(|_| !is_own);
             Ok(Style::own(text)?.or(preset))
         }
-        (slot, _) => Err(unknown(slot)),
+        (slot, _) => Err(unknown_action(slot)),
     }
 }
 
 /// The answer about one line. The Host drops it if the line or the settings have changed since.
-fn finish(JobResult { id, row, output }: JobResult, setup: &Setup) -> Result<Vec<Request>, String> {
+fn finish(JobResult { id, row, output }: JobResult, setup: &Setup) -> Result<Vec<Request>, Text> {
     let (EXTRACT, Some(row)) = (id.as_str(), row) else {
         return Ok(Vec::new());
     };
@@ -369,14 +375,14 @@ fn finish(JobResult { id, row, output }: JobResult, setup: &Setup) -> Result<Vec
     Ok(vec![write_line(&row, &line)?, note(&row, failure)])
 }
 
-fn setup_of(options: &str) -> Result<Setup, String> {
-    serde_json::from_str(options).map_err(|_| "These options are not known".into())
+fn setup_of(options: &str) -> Result<Setup, Text> {
+    serde_json::from_str(options).map_err(|_| texts::unknown_options())
 }
 
-fn ask(CheckRows { options, rows }: &CheckRows) -> Result<Vec<Request>, String> {
+fn ask(CheckRows { options, rows }: &CheckRows) -> Result<Vec<Request>, Text> {
     let setup = setup_of(options)?;
     let mut sources = Vec::with_capacity(rows.len());
-    let mut skipped: Vec<Skipped> = Vec::new();
+    let mut skipped: Vec<(Obstacle, u32)> = Vec::new();
     for row in rows {
         let reason = match wanted(row, &setup) {
             Ok((_, source)) => {
@@ -385,15 +391,16 @@ fn ask(CheckRows { options, rows }: &CheckRows) -> Result<Vec<Request>, String> 
             }
             Err(reason) => reason,
         };
-        match skipped.iter_mut().find(|skipped| skipped.reason == reason) {
-            Some(skipped) => skipped.count += 1,
-            None => skipped.push(Skipped {
-                count: 1,
-                reason: reason.into(),
-            }),
+        match skipped.iter_mut().find(|(known, _)| *known == reason) {
+            Some((_, count)) => *count += 1,
+            None => skipped.push((reason, 1)),
         }
     }
-    let mut requests: Vec<_> = skipped.into_iter().map(Request::Skip).collect();
+    let skipped = skipped.into_iter().map(|(reason, count)| Skipped {
+        count,
+        reason: reason.into(),
+    });
+    let mut requests: Vec<_> = skipped.map(Request::Skip).collect();
     if !sources.is_empty() {
         let items = sources.iter().map(|(id, source)| (*id, source));
         requests.push(send(EXTRACT_ALL, None, question(items, &setup)));
@@ -401,7 +408,7 @@ fn ask(CheckRows { options, rows }: &CheckRows) -> Result<Vec<Request>, String> 
     Ok(requests)
 }
 
-fn keep(checked: CheckedRows) -> Result<Vec<Request>, String> {
+fn keep(checked: CheckedRows) -> Result<Vec<Request>, Text> {
     let CheckedRows {
         options,
         rows,
@@ -423,13 +430,13 @@ fn keep(checked: CheckedRows) -> Result<Vec<Request>, String> {
     Ok(requests)
 }
 
-fn answers(output: Result<String, String>) -> Result<Answers, String> {
-    let output = output.map_err(|code| explain(&code))?;
+fn answers(output: Result<String, Text>) -> Result<Answers, Text> {
+    let output = output.map_err(|code| explain(code.get("en")))?;
     Answers::parse(&output).ok_or_else(|| explain("unexpected_response"))
 }
 
 /// Leads a person to a line that failed, or takes back what was said about it.
-fn note(row: &Row, failure: Option<String>) -> Request {
+fn note(row: &Row, failure: Option<Text>) -> Request {
     let note = |message| Note {
         start: 0,
         end: 0,
@@ -438,7 +445,7 @@ fn note(row: &Row, failure: Option<String>) -> Request {
     };
     Request::WriteNotes(RowNotes {
         row: row.id,
-        category: "Prosody".into(),
+        category: texts::prosody(),
         notes: failure.into_iter().map(note).collect(),
     })
 }
@@ -456,41 +463,31 @@ fn start(id: &str, row: Option<&Row>, task: Task) -> Request {
     })
 }
 
-fn write_line(row: &Row, line: &Line) -> Result<Request, String> {
+fn write_line(row: &Row, line: &Line) -> Result<Request, Text> {
     let is_empty = *line == Line::default();
     let value = (!is_empty).then(|| to_json(line)).transpose()?;
     let row = Some(row.id);
     Ok(Request::WriteExt(ExtWrite { row, value }))
 }
 
-fn write_setup(setup: &Setup) -> Result<Vec<Request>, String> {
+fn write_setup(setup: &Setup) -> Result<Vec<Request>, Text> {
     let value = Some(to_json(setup)?);
     Ok(vec![Request::WriteExt(ExtWrite { row: None, value })])
 }
 
-fn to_json(value: &impl Serialize) -> Result<String, String> {
-    serde_json::to_string(value).map_err(|error| error.to_string())
-}
-
-fn unknown(name: &str) -> String {
-    format!("unknown action: {name}")
+fn to_json(value: &impl Serialize) -> Result<String, Text> {
+    serde_json::to_string(value).map_err(unreadable)
 }
 
 /// The code comes from the Host or the cloud.
-fn explain(code: &str) -> String {
+fn explain(code: &str) -> Text {
     match code {
-        "signed_out" | "session_ended" | "unauthorized" => {
-            "Sign in to viiiv to extract prosody".into()
-        }
-        "subscription_required" => "Extracting prosody needs the Pro plan".into(),
-        "rate_limit_exceeded" | "rate_limited" => {
-            "This account has reached its limit. Try again later. Lines that are done stay".into()
-        }
-        "offline" => "Can’t reach the viiiv Cloud. Check your connection, then try again".into(),
-        "upstream_timeout" | "upstream_unavailable" => {
-            "The viiiv Cloud is busy. Try again in a minute".into()
-        }
-        code => format!("The viiiv Cloud could not extract prosody ({code}). Try again later"),
+        "signed_out" | "session_ended" | "unauthorized" => texts::sign_in(),
+        "subscription_required" => texts::needs_pro(),
+        "rate_limit_exceeded" | "rate_limited" => texts::limit_reached(),
+        "offline" => texts::offline(),
+        "upstream_timeout" | "upstream_unavailable" => texts::is_busy(),
+        code => texts::failed(code),
     }
 }
 

@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { wordsOf, type Text } from "@viiiv/i18n";
+
 import {
   isPositionSlot,
+  panelIn,
   pluginSlot,
   rowOfNode,
   slotTarget,
   timeSlot,
+  type Panel,
   type SurfaceView,
 } from "../src/panel.ts";
 import { changeTime, describeTime, formatClock, formatTime, parseTime } from "../src/time.ts";
@@ -31,7 +35,7 @@ test("what is typed as a time is read back as it is shown", () => {
   assert.equal(parseTime("1:02:03.4"), 3_723_400);
   assert.equal(parseTime(" "), undefined);
   for (const text of ["a", "-1", "1:", "1:2:3:4", "99999999"]) {
-    assert.throws(() => parseTime(text), /Enter a time|too long/, text);
+    assert.throws(() => parseTime(text), { en: /Enter a time|too long/, ja: /時刻/ }, text);
   }
 });
 
@@ -40,7 +44,7 @@ test("one end of a time changes next to what waits for the other", () => {
   assert.deepEqual(changeTime(time, { endMs: "3" }), { startMs: 1_000, endMs: 3_000 });
   assert.deepEqual(changeTime(time, { startMs: "", endMs: "3" }), { endMs: 3_000 });
   assert.deepEqual(changeTime(undefined, { startMs: "" }), {});
-  assert.throws(() => changeTime(time, { startMs: "3" }), /The end/);
+  assert.throws(() => changeTime(time, { startMs: "3" }), { en: /The end/, ja: /終了/ });
 });
 
 test("a time is shown even if one end is missing", () => {
@@ -68,4 +72,86 @@ test("a node of a Timeline tells its row", () => {
     null,
     null,
   ]);
+});
+
+const play: Text = { en: "Play", ja: "再生" };
+const panel: Panel<Text> = {
+  ver: 1,
+  view: { surface: "inspector", row: 1 },
+  row: null,
+  plugins: [
+    {
+      plugin: "a.b",
+      tree: [
+        { id: "root", parent: null, kind: "stack", direction: "row" },
+        { id: "text", parent: "root", kind: "text", text: { en: "Only English" } },
+        { id: "play", parent: "root", kind: "button", action: "play", label: play },
+        {
+          id: "voice",
+          parent: "root",
+          kind: "select",
+          slot: "voice",
+          value: null,
+          options: [{ value: "1", label: play }],
+        },
+        {
+          id: "name",
+          parent: "root",
+          kind: "text-field",
+          slot: "name",
+          label: play,
+          value: "Play",
+          placeholder: play,
+          isMultiline: false,
+        },
+        {
+          id: "usual-name",
+          parent: "root",
+          kind: "text-field",
+          slot: "usual-name",
+          label: play,
+          value: play,
+          placeholder: play,
+          isMultiline: false,
+        },
+      ],
+      error: { en: "It failed", ja: "失敗しました" },
+      isStopped: false,
+      isBusy: false,
+    },
+  ],
+};
+
+test("two people see the same panel in their own languages", () => {
+  const [en, ja] = [wordsOf("en"), wordsOf("ja")].map((t) => panelIn(t, panel).plugins[0]!);
+  assert.equal(en!.error, "It failed");
+  assert.equal(ja!.error, "失敗しました");
+  const labelsOf = (nodes: typeof en) =>
+    nodes!.tree!.flatMap((node) => {
+      if (node.kind === "text") return [node.text];
+      if (node.kind === "select") return node.options.map(({ label }) => label);
+      if (node.kind === "text-field") return [node.label, node.placeholder, node.value];
+      return node.kind === "button" ? [node.label] : [];
+    });
+  assert.deepEqual(labelsOf(en), ["Only English", ...Array(8).fill("Play")]);
+  // What a person has typed is nobody's to translate.
+  assert.deepEqual(labelsOf(ja), [
+    "Only English",
+    "再生",
+    "再生",
+    "再生",
+    "再生",
+    "Play",
+    "再生",
+    "再生",
+    "再生",
+  ]);
+});
+
+test("a panel is written once for each language that it is shown in", () => {
+  const [en, ja] = [wordsOf("en"), wordsOf("ja")];
+  const first = panelIn(ja, panel);
+  assert.equal(panelIn(ja, panel), first);
+  assert.notEqual(panelIn(en, panel), first);
+  assert.notEqual(panelIn(ja, { ...panel }), first);
 });

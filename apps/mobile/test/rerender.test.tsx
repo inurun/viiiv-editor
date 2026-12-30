@@ -56,7 +56,7 @@ beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   await act(async () => createRoot(container).render(<App />));
-  await act(async () => button("模擬データで試す").click());
+  await act(async () => button("サンプルデータで試す").click());
 });
 
 beforeEach(() => {
@@ -69,7 +69,7 @@ test("selecting rows re-renders only the old and the new row", async () => {
   renders.length = 0;
   await act(async () => row(70).click());
   expect(renders.toSorted((a, b) => a - b)).toEqual([3, 70]);
-  expect(container.querySelector("input")!.value).toContain("70行目");
+  expect(container.querySelector("input")!.value).toContain("70 行目");
 });
 
 test.each([

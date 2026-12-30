@@ -1,4 +1,5 @@
-import { ROLES, type Role, type ScriptKey } from "@viiiv/client";
+import { type Role, type ScriptKey } from "@viiiv/client";
+import { useWords, type Words } from "@viiiv/i18n";
 import { useState } from "react";
 
 import type { Grant, Project, Scope } from "../ipc";
@@ -7,31 +8,25 @@ import { Select } from "../ui/Select";
 import { Choice } from "../ui/ToggleGroup";
 
 // Follows `may_create_script` and `may_create_project` of the Host.
-function noteOf(role: Role, scope: Scope["type"]) {
-  const canCreate = scope !== "scripts";
-  const edit = canCreate ? "Create, edit and play Scripts" : "Edit and play";
-  if (role === "guest") return edit;
-  return `${edit}. Manage Plugins and the account${canCreate ? ", create Projects" : ""}. Owners can run programs on this PC, so they reach beyond what you share. Choose this only for your own devices.`;
+function noteOf({ share }: Words, role: Role, scope: Scope["type"]) {
+  if (scope === "scripts")
+    return role === "guest" ? share.guestNoteOfScripts : share.ownerNoteOfScripts;
+  return role === "guest" ? share.guestNote : share.ownerNote;
 }
-
-const SCOPES: Record<Scope["type"], string> = {
-  allProjects: "All Projects",
-  projects: "Selected Projects",
-  scripts: "Selected Scripts",
-};
 
 const optionsOf = <Value extends string>(names: Record<Value, string>) =>
   Object.entries<string>(names).map(([value, label]) => ({ value: value as Value, label }));
 
-export function describeGrant({ role, scope }: Grant, projects: readonly Project[]) {
-  const nameOf = (id: string) => projects.find((project) => project.id === id)?.name ?? "None";
+export function describeGrant(t: Words, { role, scope }: Grant, projects: readonly Project[]) {
+  const nameOf = (id: string) =>
+    t.say(projects.find((project) => project.id === id)?.name ?? t.none);
   const shared =
     scope.type === "allProjects"
-      ? [SCOPES.allProjects]
+      ? [t.share.scopes.allProjects]
       : scope.type === "projects"
         ? scope.ids.map(nameOf)
         : scope.ids.map(({ projectId, scriptId }) => `${nameOf(projectId)}/${scriptId}`);
-  return `${ROLES[role]} · ${shared.join(", ") || "Nothing shared"}`;
+  return `${t.roles[role]} · ${shared.length > 0 ? t.list(shared) : t.share.nothing}`;
 }
 
 const keyOf = ({ projectId, scriptId }: ScriptKey) => `${projectId}/${scriptId}`;
@@ -51,6 +46,7 @@ export function GrantForm({
   submit: (grant: Grant) => void;
   isDisabled?: boolean;
 }) {
+  const t = useWords();
   const given: Scope = initial?.scope ?? { type: "allProjects" };
   const [type, setType] = useState(given.type);
   const [chosenRole, setRole] = useState(initial?.role);
@@ -66,8 +62,11 @@ export function GrantForm({
       ? []
       : projects.flatMap(({ id, name, scripts }) =>
           type === "projects"
-            ? [{ key: id, text: name }]
-            : scripts.map((script) => ({ key: `${id}/${script}`, text: `${name}/${script}` })),
+            ? [{ key: id, text: t.say(name) }]
+            : scripts.map((script) => ({
+                key: `${id}/${script}`,
+                text: `${t.say(name)}/${script}`,
+              })),
         );
   const isChosen = choices.some(({ key }) => chosen.has(key));
 
@@ -96,19 +95,19 @@ export function GrantForm({
         submit({ role, scope: scope() });
       }}
     >
-      <Choice label="Role" onChange={setRole} options={optionsOf(ROLES)} value={role} />
-      <p className="note">{noteOf(role, type)}</p>
+      <Choice label={t.share.role} onChange={setRole} options={optionsOf(t.roles)} value={role} />
+      <p className="note">{noteOf(t, role, type)}</p>
       <div className="title">
-        <h3>Access</h3>
+        <h3>{t.share.access}</h3>
         <Select
-          label="Access"
+          label={t.share.access}
           onChange={(next) => setType(next as Scope["type"])}
-          options={optionsOf(SCOPES)}
+          options={optionsOf(t.share.scopes)}
           value={type}
         />
       </div>
       {choices.length > 0 && (
-        <ul aria-label={SCOPES[type]} className="box checks">
+        <ul aria-label={t.share.scopes[type]} className="box checks">
           {choices.map(({ key, text }) => (
             <li key={key}>
               <label>

@@ -1,3 +1,4 @@
+import type { Text } from "@viiiv/i18n";
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import type { Held } from "./held.ts";
@@ -30,7 +31,7 @@ export type Workspace = {
   // The number of actions that the Host has not answered yet.
   waiting: Value<number>;
   // Why the last action failed. Empty if it did not.
-  error: Value<string>;
+  error: Value<Text>;
   // The rows that were asked for last.
   range: () => { start: number; count: number };
   show: (start: number, count: number) => void;

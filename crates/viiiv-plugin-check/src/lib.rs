@@ -6,8 +6,8 @@ use viiiv_core::{
 };
 use viiiv_plugin_host::{
     Answer, Audio, CheckStep, Error, Event, ExportStep, Failure, Folders, Grant, Installed, Limits,
-    Manifest, Plugin, Reply, Result, Runtime, Scope, SlotValue, Surface, Switch, TextField, Tier,
-    ToggleGroup, UiKind, UiTree, View, Voice,
+    Manifest, Plugin, Reply, Result, Runtime, Scope, SlotValue, Surface, Switch, Text, TextField,
+    Tier, ToggleGroup, UiKind, UiTree, View, Voice,
 };
 use wit_component::ComponentEncoder;
 
@@ -154,7 +154,7 @@ impl Check<'_> {
         }
         self.export(&ids)?;
         self.review(&ids)?;
-        for output in [Ok(String::new()), Err("failed".to_owned())] {
+        for output in [Ok(String::new()), Err(Text::Plain("failed".to_owned()))] {
             for row in [None, self.script.rows().last()] {
                 let (id, output) = ("\0unknown".to_owned(), output.clone());
                 self.update(Event::JobFinished { id, row, output })?;
@@ -219,7 +219,7 @@ impl Check<'_> {
             for output in JSON_SAMPLES.map(|json| Ok(json.to_owned())) {
                 self.update(Event::Checked(step.clone(), output))?;
             }
-            self.update(Event::Checked(step, Err("failed".to_owned())))?;
+            self.update(Event::Checked(step, Err(Text::Plain("failed".to_owned()))))?;
         }
         Ok(())
     }
