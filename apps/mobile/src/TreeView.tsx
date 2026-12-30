@@ -1,4 +1,4 @@
-import { useAudio, useSlot } from "@viiiv/client";
+import { formatTime, isPositionSlot, useAudio, useSlot } from "@viiiv/client";
 import {
   barAt,
   paint,
@@ -194,6 +194,7 @@ function Slider({ node, slots }: Props<"slider">) {
           style={[styles.fill, { width: `${((value - node.min) / (node.max - node.min)) * 100}%` }]}
         />
       </View>
+      {isPositionSlot(node.slot) && <Text>{formatTime(value)}</Text>}
       <Rejection slots={slots} slotKey={node.slot} />
     </View>
   );

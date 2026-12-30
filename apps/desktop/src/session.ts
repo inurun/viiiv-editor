@@ -9,6 +9,7 @@ import {
   NO_HISTORY,
   sendTime,
   slotTarget,
+  type ExportView,
   type Panel,
   type Row,
   type ScriptKey,
@@ -21,8 +22,22 @@ import {
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import { coalesce } from "./coalesce";
-import { scriptIpc } from "./ipc";
+import { scriptIpc, type Voices } from "./ipc";
+import { createPlayback } from "./script/playback";
 import { tracer } from "./trace";
+import { tell } from "./ui/Toaster";
+
+const TIMELINE: SurfaceView = { surface: "bottom-panel", row: null };
+const POSITION = "position";
+
+function positionIn(panel: Panel | null) {
+  for (const { plugin, tree } of panel?.plugins ?? []) {
+    for (const node of tree ?? []) {
+      if (node.kind === "slider" && node.slot === POSITION) return { plugin, ms: node.value };
+    }
+  }
+  return null;
+}
 
 // One Script of this PC on the screen.
 export function createSession(at: ScriptKey) {
@@ -35,6 +50,10 @@ export function createSession(at: ScriptKey) {
   const waiting = createValue(0);
   const error = createValue("");
   const history = createValue(NO_HISTORY);
+  // The export that was started last. Undefined until the Host has told.
+  const exporting = createValue<ExportView | null | undefined>(undefined);
+  const voices = createValue<Voices | null>(null);
+  let listeners = 0;
   let range = { start: 0, count: 100 };
   let ver = 0;
 
@@ -44,6 +63,7 @@ export function createSession(at: ScriptKey) {
     const window = await host.window(range.start, range.count, held.take());
     ver = window.ver;
     history.set({ canUndo: window.canUndo, canRedo: window.canRedo });
+    exporting.set(window.export ?? null);
     held.leave(window.gone);
     rows.load(window);
   });
@@ -72,6 +92,8 @@ export function createSession(at: ScriptKey) {
 
   function receive(view: SurfaceView, panel: Panel | null) {
     panels.receive(view, panel);
+    const position = view.surface === TIMELINE.surface ? positionIn(panel) : null;
+    if (position) playback.adopt(position.ms);
     if (panel !== null || view.row === null || view.row !== selection.get()) return;
     // The row is gone.
     selection.select(null);
@@ -87,8 +109,32 @@ export function createSession(at: ScriptKey) {
 
   const loadPeople = coalesce(async () => people.load(await host.people()));
 
+  // It may ask plugins about many lines, and nothing that a person does waits for it.
+  const loadVoices = coalesce(async () => voices.set((await host.voices()) ?? null));
+  const hearVoices = () => {
+    if (listeners > 0) loadVoices().catch(() => voices.set(null));
+  };
+
+  const playback = createPlayback({
+    heard: host.heard,
+    load: async ({ plugin, artifact }) => new Uint8Array(await host.artifact(plugin, artifact)),
+    async save(ms) {
+      // The Timeline may be closed.
+      const panel = panels.get(TIMELINE) ?? (await host.panels([TIMELINE]))[0] ?? null;
+      const position = positionIn(panel);
+      if (!position) return;
+      await host.setSlot(TIMELINE, position.plugin, POSITION, ms, ver);
+      panels.forget((view) => view.surface === TIMELINE.surface);
+      await loaderOf(TIMELINE.surface)();
+    },
+    report,
+    onNothing: () =>
+      tell("Nothing to play", "Make the voices first, or give the lines a start and an end."),
+  });
+
   const reload = async () => {
     panels.forget();
+    hearVoices();
     await Promise.all([loadRows(), loadPanels()]);
   };
 
@@ -163,7 +209,12 @@ export function createSession(at: ScriptKey) {
       host.selectRow(id).catch(report);
       loadPanels().catch(report);
     },
-    act: (view, plugin, action) => void run(() => host.act(view, plugin, action, seen(view))),
+    act: (view, plugin, action) =>
+      void run(async () => {
+        const isAtPosition = view.surface === TIMELINE.surface && playback.isPlaying.get();
+        if (isAtPosition) await playback.keep();
+        await host.act(view, plugin, action, seen(view));
+      }),
     insert: async (after, kind, texts, like) =>
       (await run(() => host.insertRows(after, kind, texts, like)))?.result ?? null,
     remove: async (ids) => (await run(() => host.deleteRows(ids, seenAll(ids)))) !== null,
@@ -193,6 +244,20 @@ export function createSession(at: ScriptKey) {
     replace: async (query: string, replacement: string) =>
       (await run(() => host.replaceText(query, replacement, ver))) !== null,
     flush: () => void run(host.flush),
+    playback,
+    exporting,
+    voices,
+    // Keeps up with the voices until the returned function is called.
+    watchVoices() {
+      listeners++;
+      hearVoices();
+      return () => void listeners--;
+    },
+    async updateVoices() {
+      // What is being typed belongs to them.
+      if (await ownSlots.commitAll()) await run(host.updateVoices);
+    },
+    stopVoices: () => void run(host.stopVoices),
     async open() {
       await host.open((news) => {
         (news === "people" ? loadPeople() : reload()).catch(report);

@@ -44,12 +44,27 @@ export const isSameView = (a: SurfaceView, b: SurfaceView) =>
 export const isEmptyView = ({ surface, row }: SurfaceView) =>
   row === null && ABOUT_ROWS.includes(surface);
 
+// How far the last export of a plugin is, or how it ended. A later one has a higher number.
+export type ExportView = {
+  number: number;
+  file: string;
+  // Exports again.
+  action?: string;
+  state: "running" | "done" | "failed";
+  // Rows that the plugin has seen.
+  done: number;
+  total: number;
+  percent: number;
+  atMs?: number;
+};
+
 export type PluginPanel = {
   plugin: string;
   tree: UiNode[] | null;
   error: string | null;
   isStopped: boolean;
   isBusy: boolean;
+  export?: ExportView;
 };
 // `row` is what the view is about, which is null if that is the Script.
 export type Panel = { ver: number; view: SurfaceView; row: Row | null; plugins: PluginPanel[] };
@@ -60,6 +75,9 @@ export type SlotTarget =
   | { type: "plugin"; view: SurfaceView; plugin: string; slot: string };
 
 const PLUGIN_SLOT = /^plugin:([a-z-]+):(\d*):([^:]+):(.*)$/s;
+// A slider of the Timeline that is where the Script is played, by the contract of the surface.
+const POSITION_SLOT = /^plugin:bottom-panel::[^:]+:position$/;
+const HEARD_ROW = /^row:(\d+)$/;
 const TEXT_SLOT = /^text:(\d+)$/;
 const TIME_SLOT = /^(startMs|endMs):(\d+)$/;
 
@@ -75,6 +93,14 @@ export const scoped = (view: SurfaceView, plugin: string, nodes: readonly UiNode
   nodes.map((node) =>
     "slot" in node ? { ...node, slot: pluginSlot(view, plugin, node.slot) } : node,
   );
+
+export const isPositionSlot = (key: string) => POSITION_SLOT.test(key);
+
+// The row that a node of the Timeline stands for.
+export function rowOfNode(id: string) {
+  const row = HEARD_ROW.exec(id)?.[1];
+  return row === undefined ? null : Number(row);
+}
 
 export function slotTarget(key: string): SlotTarget {
   const [, surface, row, plugin, slot] = PLUGIN_SLOT.exec(key) ?? [];

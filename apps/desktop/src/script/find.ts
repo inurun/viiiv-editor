@@ -5,7 +5,7 @@ import { useAction } from "../action";
 import type { Match } from "../ipc";
 import type { Session } from "../session";
 
-export type Jump = (match: Match) => void;
+export type Jump = (match: Pick<Match, "index" | "id">) => void;
 
 // What a person looks for, which the bar and the panel share.
 export function useFind(session: Session | null, jump: Jump) {

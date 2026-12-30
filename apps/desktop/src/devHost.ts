@@ -8,17 +8,18 @@ import {
   type SurfaceView,
   type Time,
 } from "@viiiv/client";
-import type { SlotValue } from "@viiiv/ui-tree";
+import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
 import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
-import { panel, run as runPlugin, send } from "./devPanel";
-import { castOf, type DevRow } from "./devPlugins";
+import { failureOf, isBusy, lastExport, panel, run as runPlugin, send, stopJobs } from "./devPanel";
+import { artifacts, castOf, type DevRow } from "./devPlugins";
 import { runKeybindings } from "./devKeybindings";
 import { projectOf, renameScript, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
 import { enabled } from "./devStore";
-import type { News, ScriptView } from "./ipc";
+import type { News, ScriptView, Voices } from "./ipc";
+import type { HeardLine } from "./script/playback";
 
 const MAX_WINDOW = 1_000;
 const MAX_MATCHES = 100;
@@ -37,6 +38,8 @@ type Script = {
   // The row 0, which holds what plugins keep for the Script.
   settings: DevRow;
   rows: DevRow[];
+  // The voices that were asked for together.
+  batch: ReadonlySet<number>;
   editedMs: number | null;
   nextId: number;
   undo: Step[];
@@ -67,6 +70,8 @@ type Args = {
   view: SurfaceView;
   views: SurfaceView[];
   rows: number[];
+  row: number | null;
+  ms: number;
 };
 
 const scripts = new Map<string, Script>();
@@ -90,7 +95,8 @@ function create(name: string, isSample: boolean): Script {
   const rows = seeds.map(([kind, text], at) => newRow(at + 1, kind, text));
   const settings = newRow(0, "line", "");
   const editedMs = rows.length > 0 ? Date.now() : null;
-  return { ver: 0, settings, rows, editedMs, nextId: rows.length + 1, undo: [], redo: [] };
+  const nextId = rows.length + 1;
+  return { ver: 0, settings, rows, batch: new Set(), editedMs, nextId, undo: [], redo: [] };
 }
 
 function position({ rows }: Script, id: number) {
@@ -171,6 +177,76 @@ function show(script: Script, view: SurfaceView) {
   const isGone = view.row !== null && !rows.some(({ id }) => id === view.row);
   const row = subject(script, view);
   return row && !isGone ? panel(view, row, rows, script.settings.ext, ver) : null;
+}
+
+const WAV_HEAD_BYTES = 44;
+const BYTES_PER_MS = 16;
+const GAP_MS = 300;
+
+type VoicedLine = {
+  row: DevRow;
+  index: number;
+  plugin?: string;
+  audio?: Extract<UiNode, { kind: "audio" }>;
+};
+
+// The voice of each line, from the first plugin that gives it one.
+const voicedLines = ({ rows, settings, ver }: Script) =>
+  rows.flatMap((row, index): VoicedLine[] => {
+    if (row.kind !== "line" || row.text.trim() === "") return [];
+    // The voice of a line is always in its ext here, and a long Script has few of them.
+    if (Object.keys(row.ext).length === 0) return [{ row, index }];
+    const { plugins } = panel({ surface: "line-row", row: row.id }, row, rows, settings.ext, ver);
+    for (const { plugin, tree } of plugins) {
+      const audio = tree?.find((node) => node.kind === "audio");
+      if (audio) return [{ row, index, plugin, audio }];
+    }
+    return [{ row, index }];
+  });
+
+function schedule(script: Script) {
+  let end = 0;
+  let isBegun = false;
+  return voicedLines(script).flatMap(({ row, index, plugin, audio }): HeardLine[] => {
+    const { startMs, endMs } = row.time ?? {};
+    const sound = audio?.isReady ? artifacts.get(audio.artifact) : undefined;
+    const own = startMs === undefined || endMs === undefined ? undefined : endMs - startMs;
+    const length = sound ? (sound.byteLength - WAV_HEAD_BYTES) / BYTES_PER_MS : own;
+    if (length === undefined) return [];
+    const start = Math.max(end, startMs ?? end + (isBegun ? GAP_MS : 0));
+    end = start + length;
+    isBegun = true;
+    const voice = sound ? { plugin: plugin!, artifact: audio!.artifact } : null;
+    return [{ row: row.id, index, startMs: start, endMs: end, voice }];
+  });
+}
+
+const missingIn = (script: Script) =>
+  voicedLines(script).filter(
+    ({ row, plugin, audio }) => audio && !audio.isReady && !isBusy(plugin!, row.id),
+  );
+
+function voicesOf(script: Script): Voices {
+  const missing = missingIn(script);
+  const failed = missing.filter(({ row, plugin }) => failureOf(plugin!, row.id) !== undefined);
+  const [first] = failed;
+  const batch = [...script.batch];
+  const left = voicedLines(script).filter(
+    ({ row, plugin }) => script.batch.has(row.id) && plugin && isBusy(plugin, row.id),
+  ).length;
+  return {
+    missing: missing.length,
+    making: left > 0 ? { done: batch.length - left, total: batch.length } : null,
+    failed: first
+      ? {
+          count: failed.length,
+          row: first.row.id,
+          index: first.index,
+          reason: failureOf(first.plugin!, first.row.id)!,
+        }
+      : null,
+    lengthMs: schedule(script).at(-1)?.endMs ?? 0,
+  };
 }
 
 function edit(script: Script, step: Step) {
@@ -260,7 +336,16 @@ function run(command: string, args: Args): unknown {
       const known = new Set(args.held.length > 0 ? rows.map(({ id }) => id) : []);
       const gone = args.held.filter((id) => !known.has(id));
       const history = { canUndo: script.undo.length > 0, canRedo: script.redo.length > 0 };
-      return { ver: script.ver, start, total: rows.length, rows: window, gone, ...history };
+      const last = { export: lastExport() };
+      return {
+        ver: script.ver,
+        start,
+        total: rows.length,
+        rows: window,
+        gone,
+        ...history,
+        ...last,
+      };
     }
     case "panels":
       return args.views.map((view) => show(script, view));
@@ -297,11 +382,40 @@ function run(command: string, args: Args): unknown {
         setSettings: (ext) => edit(script, replaceSettings(script, { ...script.settings, ext })),
         settings: () => script.settings.ext,
         setTime: (row, time) => patch(script, row, { time }),
+        setData(plugin, value) {
+          script.settings = {
+            ...script.settings,
+            ext: { ...script.settings.ext, [plugin]: value },
+          };
+        },
+        isWhole: () => missingIn(script).length === 0,
         insert(texts) {
           const added = texts.map((text) => newRow(script.nextId++, "line", text));
           edit(script, insert(script, rows.length, added));
         },
       });
+    }
+    case "voices":
+      return voicesOf(script);
+    case "update_voices": {
+      const missing = missingIn(script);
+      if (voicesOf(script).making === null) script.batch = new Set();
+      script.batch = new Set([...script.batch, ...missing.map(({ row }) => row.id)]);
+      for (const { row, plugin, audio } of missing) {
+        const view = { surface: "line-row", row: row.id };
+        run("plugin_action", { ...args, view, plugin: plugin!, action: audio!.action } as Args);
+      }
+      return;
+    }
+    case "stop_voices":
+      stopJobs(script.batch);
+      script.batch = new Set();
+      return;
+    case "heard": {
+      const lines = schedule(script);
+      const from = args.row === null ? -1 : position(script, args.row);
+      const isNext = (line: HeardLine) => (from < 0 ? line.endMs > args.ms : line.index >= from);
+      return { lengthMs: lines.at(-1)?.endMs ?? 0, line: lines.find(isNext) ?? null };
     }
     case "search":
       return find(script, ({ text }) => text.includes(args.query));

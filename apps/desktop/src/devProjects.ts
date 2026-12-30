@@ -108,6 +108,9 @@ const commands: Record<string, (args: Args) => unknown> = {
     return decode(FILES[path]);
   },
   open_project_folder() {},
+  open_exports_folder() {
+    throw "The development Host writes no files";
+  },
   projects() {
     projectOf();
     return projects;

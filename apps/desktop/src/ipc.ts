@@ -3,6 +3,7 @@ import type {
   Account,
   AccountManager,
   Capability,
+  ExportView,
   History,
   Kind,
   Manager,
@@ -20,6 +21,7 @@ import type {
 import type { Pairing } from "@viiiv/remote";
 import type { SlotValue } from "@viiiv/ui-tree";
 
+import type { Heard } from "./script/playback";
 import { tracer } from "./trace";
 
 export type Window = {
@@ -29,6 +31,8 @@ export type Window = {
   rows: Row[];
   // Those of the held rows that are not in the Script anymore.
   gone: number[];
+  // The one that was started last.
+  export: ExportView | null;
 } & History;
 export type Match = { index: number; id: number; text: string };
 
@@ -60,6 +64,16 @@ export type ScriptView = {
 
 // The keys that a person has chosen for commands. Null for one that shall have none.
 export type Chosen = Readonly<Record<string, string | null>>;
+
+export type Voices = {
+  // Those that could be made now.
+  missing: number;
+  making: { done: number; total: number } | null;
+  // Where the first of them is and what went wrong there.
+  failed: { count: number; row: number; index: number; reason: string } | null;
+  // Of the whole Script when it is played.
+  lengthMs: number;
+};
 
 export type Media = "audio" | "image" | "video";
 // `path` is seen from the folder of the Project, with `/` between the folders.
@@ -179,6 +193,10 @@ export const scriptIpc = (script: string) => ({
   ) => write<void>("plugin_slots", { script, ...where, rows, value, base }),
   artifact: (plugin: string, path: string) =>
     read<ArrayBuffer>("artifact", { script, plugin, path }),
+  voices: () => read<Voices>("voices", { script }),
+  updateVoices: () => write<void>("update_voices", { script }),
+  stopVoices: () => write<void>("stop_voices", { script }),
+  heard: (row: number | null, ms: number) => read<Heard>("heard", { script, row, ms }),
 });
 
 export type ScriptIpc = ReturnType<typeof scriptIpc>;
@@ -206,6 +224,7 @@ export const ipc = {
   assets: () => request<Assets>("assets"),
   asset: (path: string) => request<ArrayBuffer>("asset", { path }),
   openProjectFolder: () => request<void>("open_project_folder"),
+  openExportsFolder: () => request<void>("open_exports_folder"),
   store: () => read<Store>("store"),
   watchStore: watch("watch_store"),
   remote: () => read<Remote>("remote"),

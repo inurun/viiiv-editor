@@ -36,7 +36,9 @@ export function LineForm({
 }) {
   const { id, kind } = row;
   const hasDrawer = useIsDeclared("drawer");
+  const { playFrom } = actions;
   const keys = {
+    play: useKeysOf("editor.playFromHere"),
     duplicate: useKeysOf("editor.duplicateLines"),
     up: useKeysOf("editor.moveLinesUp"),
     down: useKeysOf("editor.moveLinesDown"),
@@ -84,6 +86,9 @@ export function LineForm({
         )}
         <Menu
           items={[
+            ...(playFrom
+              ? [{ label: "Play from here", keys: keys.play, run: () => playFrom(id) }]
+              : []),
             { label: "Duplicate", keys: keys.duplicate, run: () => void actions.duplicate([id]) },
             { label: "Move up", keys: keys.up, run: () => void actions.shift([id], -1) },
             { label: "Move down", keys: keys.down, run: () => void actions.shift([id], 1) },

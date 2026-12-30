@@ -1,20 +1,24 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
 import {
+  createSelection,
   createValue,
   SURFACES,
   textSlot,
   TOP,
   useSelected,
+  useValue,
   type Kind,
   type Workspace,
 } from "@viiiv/client";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from "react";
 
 import { isTextField, useCommands, type Run } from "../commands/dispatcher";
 import { isBare, keysOf } from "../keys";
 import { ManyPanels } from "../plugin/ManyPanels";
+import { Played } from "../plugin/played";
 import { PluginPanels, useIsDeclared } from "../plugin/PluginPanels";
+import type { Voices } from "../ipc";
 import type { Session } from "../session";
 import { IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -27,10 +31,16 @@ import { useFind, type Jump } from "./find";
 import { FindBar, FindPanel } from "./FindPanel";
 import { neighbour } from "./moves";
 import { Outline } from "./Outline";
+import { withPosition, type Playback } from "./playback";
+import { PlaybackBar } from "./PlaybackBar";
 import { createPicks, usePicks, type Picks } from "./picks";
 import { ROW_HEIGHT, RowList, useSpeakers, type RowActions } from "./RowList";
 import { AddSpeakers } from "./AddSpeakers";
 import { SelectionBar } from "./SelectionBar";
+
+// Nothing is played in the Script of another PC.
+const NOTHING = createSelection();
+const NO_VOICES = createValue<Voices | null>(null);
 
 export type BottomTab = "timeline" | "find";
 
@@ -105,7 +115,12 @@ export function ScriptScreen(props: Props) {
     write();
   }
 
+  const playback = session?.playback ?? null;
+  useEffect(() => () => playback?.pause(), [playback]);
+  useFollow(playback, list);
+
   const actions: RowActions = {
+    ...(playback && { playFrom: playback.playFrom }),
     writeAfter: writeAt,
     writeBefore(id, kind) {
       const { start, ids } = rows.view();
@@ -179,6 +194,24 @@ export function ScriptScreen(props: Props) {
     return true;
   }
   const runs: Record<string, Run> = {
+    "editor.play"() {
+      if (!playback || !isOnline) return false;
+      if (playback.isPlaying.get()) playback.pause();
+      else playback.play();
+    },
+    "editor.playFromHere"(event) {
+      const id = ownRow(event);
+      if (!playback || !isOnline || id === null) return false;
+      playback.playFrom(id);
+    },
+    "editor.stop"() {
+      if (!playback) return false;
+      playback.stop();
+    },
+    "editor.updateVoices"() {
+      if (!session || !isOnline) return false;
+      void session.updateVoices();
+    },
     "editor.insertLineBelow": (event) => onRow(event, (id) => actions.writeAfter(id, "line")),
     "editor.insertLineAbove": (event) => onRow(event, (id) => actions.writeBefore(id, "line")),
     "editor.insertSectionAbove": (event) =>
@@ -229,6 +262,7 @@ export function ScriptScreen(props: Props) {
           actions={actions}
           draft={draft}
           form={form}
+          heard={playback?.current ?? NOTHING}
           isOnline={isOnline}
           onAdded={write}
           onScroll={top.set}
@@ -271,12 +305,15 @@ export function ScriptScreen(props: Props) {
         )}
         <Tabs
           end={
-            <IconButton
-              label={bottom ? "Close bottom panel" : "Open bottom panel"}
-              onClick={() => setBottom(bottom ? null : "timeline")}
-            >
-              {bottom ? <CaretDownIcon /> : <CaretUpIcon />}
-            </IconButton>
+            <span className="end">
+              {session && <PlaybackBar isOnline={isOnline} jump={jump} session={session} />}
+              <IconButton
+                label={bottom ? "Close bottom panel" : "Open bottom panel"}
+                onClick={() => setBottom(bottom ? null : "timeline")}
+              >
+                {bottom ? <CaretDownIcon /> : <CaretUpIcon />}
+              </IconButton>
+            </span>
           }
           label="Bottom panel"
           onChange={(id) => setBottom(id as BottomTab)}
@@ -284,7 +321,7 @@ export function ScriptScreen(props: Props) {
             {
               id: "timeline",
               label: SURFACES["bottom-panel"],
-              content: <Timeline isOnline={isOnline} workspace={workspace} />,
+              content: <Timeline isOnline={isOnline} session={session} workspace={workspace} />,
             },
             ...(session
               ? [{ id: "find", label: "Find", content: <FindPanel find={find} jump={jump} /> }]
@@ -340,13 +377,57 @@ function Inspector({
   );
 }
 
-function Timeline({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+function Timeline({
+  workspace,
+  session,
+  isOnline,
+}: {
+  workspace: Workspace;
+  session: Session | null;
+  isOnline: boolean;
+}) {
   const hasTracks = useIsDeclared("timeline-track");
-  const shown = { workspace, isOnline, row: null };
+  const lengthMs = useValue(session?.voices ?? NO_VOICES)?.lengthMs ?? 0;
+  const played = useMemo(
+    () => session && { playback: session.playback, lengthMs },
+    [session, lengthMs],
+  );
+  const moved = useMemo(
+    () =>
+      session
+        ? { ...workspace, slots: withPosition(workspace.slots, session.playback) }
+        : workspace,
+    [workspace, session],
+  );
+  const shown = { workspace: moved, isOnline, row: null };
   return (
-    <>
+    <Played value={played}>
       <PluginPanels {...shown} surface="bottom-panel" />
       {hasTracks && <PluginPanels {...shown} surface="timeline-track" />}
-    </>
+    </Played>
   );
+}
+
+// Keeps the row that is heard on the screen, unless the person looks or writes elsewhere.
+function useFollow(playback: Playback | null, list: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    if (!playback) return undefined;
+    let last: number | null = null;
+    return playback.line.subscribe(() => {
+      const [line, box] = [playback.line.get(), list.current];
+      const isVisible = (index: number) => {
+        const top = index * ROW_HEIGHT;
+        return (
+          box !== null &&
+          top >= box.scrollTop &&
+          top + ROW_HEIGHT <= box.scrollTop + box.clientHeight
+        );
+      };
+      const isWithThem = last === null || isVisible(last);
+      last = line?.index ?? null;
+      if (!box || !line || isVisible(line.index) || !isWithThem) return;
+      if (isTextField(document.activeElement) && box.contains(document.activeElement)) return;
+      box.scrollTop = Math.max(0, (line.index - 1) * ROW_HEIGHT);
+    });
+  }, [playback, list]);
 }

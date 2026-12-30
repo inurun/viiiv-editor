@@ -1,4 +1,6 @@
+import { ArrowsClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowsClockwise";
 import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
+import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
   formatClock,
@@ -15,6 +17,7 @@ import {
   useView,
   type Kind,
   type Person,
+  type Selection,
   type Time,
   type Value,
   type View,
@@ -34,8 +37,10 @@ import {
 
 import { useKeysOf } from "../commands/dispatcher";
 import { isComposing } from "../keys";
+import { useIsHeard } from "../plugin/played";
 import { PluginBody, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
 import { Rejection, ShortNames } from "../plugin/TreeView";
+import { Button } from "../ui/Button";
 import { ContextMenu } from "../ui/Menu";
 import { Conflict, useIsInConflict } from "./Conflict";
 import type { Draft } from "./draft";
@@ -51,6 +56,8 @@ const FORM_HEIGHT = 86;
 const LOADED = { buffer: 50, margin: 10 };
 
 export type RowActions = {
+  // Missing where the Script cannot be played.
+  playFrom?: (id: number) => void;
   // Opens the form for a new row below this one.
   writeAfter: (id: number, kind: Kind) => void;
   writeBefore: (id: number, kind: Kind) => void;
@@ -75,6 +82,8 @@ type ListProps = {
   speakers: Speakers;
   // What to mark in the texts.
   wanted: Value<string>;
+  // The row that is played.
+  heard: Selection;
 };
 
 export function RowList({
@@ -84,6 +93,7 @@ export function RowList({
   isOnline,
   speakers,
   wanted,
+  heard,
   draft,
   form,
   onAdded,
@@ -144,6 +154,7 @@ export function RowList({
     <Line
       actions={actions}
       hasMarks={hasMarks}
+      heard={heard}
       id={id}
       isOnline={isOnline}
       key={id}
@@ -287,7 +298,9 @@ function RowMenu({
   const below = neighbour(rows.view(), chosen, 1);
   const canMerge = chosen.length > 1 && chosen.every((id) => rows.get(id)?.kind !== "section");
   const isOne = chosen.length === 1;
+  const { playFrom } = actions;
   const keys = {
+    play: useKeysOf("editor.playFromHere"),
     copy: useKeysOf("editor.copyLines"),
     duplicate: useKeysOf("editor.duplicateLines"),
     merge: useKeysOf("editor.mergeLines"),
@@ -302,6 +315,16 @@ function RowMenu({
   return (
     <ContextMenu
       items={[
+        ...(playFrom
+          ? [
+              {
+                label: "Play from here",
+                keys: keys.play,
+                isDisabled,
+                run: on(playFrom),
+              },
+            ]
+          : []),
         {
           label: "Copy",
           keys: keys.copy,
@@ -378,6 +401,7 @@ const Line = memo(function Line({
   hasMarks,
   speakers,
   wanted,
+  heard,
   moves,
 }: ListProps & { id: number; hasMarks: boolean; moves: Moves }) {
   const { rows, slots, selection, people, select } = workspace;
@@ -388,6 +412,7 @@ const Line = memo(function Line({
   const isSelected = useIsSelected(selection, id);
   const isInConflict = useIsInConflict(workspace, id);
   const isMoving = useIsMoving(moves, id);
+  const isHeard = useIsHeard(heard, id);
 
   useEffect(() => () => void slots.commit(key), [slots, key]);
 
@@ -396,7 +421,7 @@ const Line = memo(function Line({
   const text = (slot?.value as string | undefined) ?? row.text;
   return (
     <div
-      className={`entry ${row.kind}${isSelected ? " selected" : ""}${isMoving ? " moving" : ""}`}
+      className={`entry ${row.kind}${isSelected ? " selected" : ""}${isMoving ? " moving" : ""}${isHeard ? " heard" : ""}`}
       data-row={id}
     >
       {(isLine || row.time?.startMs !== undefined) && (
@@ -529,6 +554,31 @@ function Marks({
   return panel?.plugins
     .filter(({ plugin }) => (only?.includes(plugin) ?? true) && !except?.includes(plugin))
     .map((shown) => (
-      <PluginBody key={shown.plugin} shown={shown} view={panel.view} workspace={workspace} />
+      <Mark key={shown.plugin} shown={shown} view={panel.view} workspace={workspace} />
     ));
+}
+
+// There is no room for a reason in a row, so it is in the title.
+function Mark({ shown, view, workspace }: Parameters<typeof PluginBody>[0]) {
+  const audio = shown.tree?.find((node) => node.kind === "audio");
+  const hasFailed = !shown.isBusy && shown.error !== null && audio !== undefined;
+  return (
+    <>
+      {shown.isBusy && <CircleNotchIcon aria-label="Working" className="spinner" role="img" />}
+      {hasFailed && (
+        <Button
+          className="failed"
+          onClick={() => workspace.act(view, shown.plugin, audio.action)}
+          title={`${shown.error}. Press to try again`}
+        >
+          <ArrowsClockwiseIcon />
+          Failed
+        </Button>
+      )}
+      {/* It stays, because it plays what a person waits for. */}
+      <div hidden={shown.isBusy || hasFailed}>
+        <PluginBody shown={shown} view={view} workspace={workspace} />
+      </div>
+    </>
+  );
 }

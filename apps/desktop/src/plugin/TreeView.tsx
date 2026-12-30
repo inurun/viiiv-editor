@@ -1,5 +1,12 @@
 import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
-import { useAudio, useSlot } from "@viiiv/client";
+import {
+  formatTime,
+  isPositionSlot,
+  rowOfNode,
+  useAudio,
+  useSlot,
+  type Selection,
+} from "@viiiv/client";
 import {
   barAt,
   paint,
@@ -10,7 +17,7 @@ import {
   type UiNode,
   type UiTree,
 } from "@viiiv/ui-tree";
-import { createContext, use, useEffect, useRef, type PointerEvent } from "react";
+import { createContext, use, useEffect, useRef, type PointerEvent, type ReactNode } from "react";
 
 import { isComposing } from "../keys";
 import { Button } from "../ui/Button";
@@ -19,6 +26,7 @@ import { initialOf } from "../ui/Initial";
 import { Select, type Option } from "../ui/Select";
 import { Switch } from "../ui/Switch";
 import { Toggles } from "../ui/ToggleGroup";
+import { Played, useIsHeard } from "./played";
 
 type Props<Kind extends UiNode["kind"]> = {
   node: Extract<UiNode, { kind: Kind }>;
@@ -61,11 +69,11 @@ export function TreeView({
   switch (node.kind) {
     case "stack":
       return (
-        <div className={`stack ${node.direction}`}>
+        <Stack node={node}>
           {tree.children.get(node.id)?.map((child) => (
             <TreeView act={act} key={child.id} node={child} play={play} slots={slots} tree={tree} />
           ))}
-        </div>
+        </Stack>
       );
     case "text":
       return <Text text={node.text} />;
@@ -86,6 +94,39 @@ export function TreeView({
     case "text-field":
       return <TextSlot key={node.slot} node={node} slots={slots} />;
   }
+}
+
+type StackProps = { node: Extract<UiNode, { kind: "stack" }>; children: ReactNode };
+
+function Stack({ node, children }: StackProps) {
+  const played = use(Played);
+  const row = played && rowOfNode(node.id);
+  if (played && row !== null) {
+    return (
+      <HeardStack current={played.playback.current} node={node} row={row}>
+        {children}
+      </HeardStack>
+    );
+  }
+  return <div className={`stack ${node.direction}`}>{children}</div>;
+}
+
+// The row that is heard now stands out.
+function HeardStack({
+  node,
+  children,
+  current,
+  row,
+}: StackProps & { current: Selection; row: number }) {
+  const isHeard = useIsHeard(current, row);
+  return (
+    <div
+      aria-current={isHeard ? "true" : undefined}
+      className={`stack ${node.direction}${isHeard ? " heard" : ""}`}
+    >
+      {children}
+    </div>
+  );
 }
 
 function SelectSlot({ node, slots }: Props<"select">) {
@@ -203,11 +244,16 @@ function AudioButton({
 function Slider({ node, slots }: Props<"slider">) {
   const slot = useSlot(slots, node.slot);
   const commit = () => void slots.commit(node.slot);
+  const isPosition = isPositionSlot(node.slot);
+  const value = slotValue(slot, node.value, node.fallback);
+  // The plugin knows only of the times and not how long the sounds are.
+  const length = use(Played)?.lengthMs ?? 0;
   return (
-    <div>
+    <div className={isPosition ? "position" : undefined}>
       <input
-        aria-label="Value"
-        max={node.max}
+        aria-label={isPosition ? "Position" : "Value"}
+        aria-valuetext={isPosition ? formatTime(value) : undefined}
+        max={isPosition ? Math.max(node.max, length, value) : node.max}
         min={node.min}
         onBlur={commit}
         onChange={(event) => slots.input(node.slot, Number(event.target.value))}
@@ -215,8 +261,9 @@ function Slider({ node, slots }: Props<"slider">) {
         onPointerUp={commit}
         step="0.01"
         type="range"
-        value={slotValue(slot, node.value, node.fallback)}
+        value={value}
       />
+      {isPosition && <span className="time">{formatTime(value)}</span>}
       <Mixed slot={node.slot} />
       <Rejection slots={slots} slotKey={node.slot} />
     </div>

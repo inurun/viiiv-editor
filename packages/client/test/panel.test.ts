@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { pluginSlot, slotTarget, timeSlot, type SurfaceView } from "../src/panel.ts";
+import {
+  isPositionSlot,
+  pluginSlot,
+  rowOfNode,
+  slotTarget,
+  timeSlot,
+  type SurfaceView,
+} from "../src/panel.ts";
 import { changeTime, describeTime, formatClock, formatTime, parseTime } from "../src/time.ts";
 
 test("the key of a slot leads back to where it is", () => {
@@ -44,4 +51,21 @@ test("a time is shown even if one end is missing", () => {
 test("a clock is as wide for every time of less than ten minutes", () => {
   const shown = [0, 6_249, 59_999, 77_000, 754_300].map(formatClock);
   assert.deepEqual(shown, ["0:00.0", "0:06.2", "0:59.9", "1:17.0", "12:34.3"]);
+});
+
+test("only the position of a Timeline is where the Script is played", () => {
+  const timeline: SurfaceView = { surface: "bottom-panel", row: null };
+  assert.equal(isPositionSlot(pluginSlot(timeline, "viiiv.timeline", "position")), true);
+  assert.equal(isPositionSlot(pluginSlot(timeline, "viiiv.timeline", "zoom:position")), false);
+  const inspector: SurfaceView = { surface: "inspector", row: 3 };
+  assert.equal(isPositionSlot(pluginSlot(inspector, "viiiv.timeline", "position")), false);
+});
+
+test("a node of a Timeline tells its row", () => {
+  assert.deepEqual(["row:12", "row:", "arrow:1", "row:1:start"].map(rowOfNode), [
+    12,
+    null,
+    null,
+    null,
+  ]);
 });

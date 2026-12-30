@@ -29,8 +29,12 @@ type Ext = DevRow["ext"];
 type Reply = {
   ext?: unknown;
   settings?: Ext;
+  // Plugin Data, which no undo takes back.
+  data?: unknown;
   insert?: string[];
   time?: { row: number; time: Time };
+  // A file that this Host only pretends to write.
+  file?: string;
   job?: () => { ext?: unknown };
 };
 
@@ -88,6 +92,16 @@ const field = (
   value,
   placeholder,
   isMultiline,
+});
+
+const audio = (artifact: string, parent: string): UiNode => ({
+  id: "audio",
+  parent,
+  kind: "audio",
+  label: "Play",
+  artifact,
+  action: "synthesize",
+  isReady: artifacts.has(artifact),
 });
 
 const caption = (id: string, parent: string, shown: string): UiNode => ({
@@ -235,15 +249,6 @@ export const voicevox: DevPlugin = {
     }
     if (kind === "section") return [root];
     const voice = voiceOf(ext, settings);
-    const audio = (artifact: string, parent: string): UiNode => ({
-      id: "audio",
-      parent,
-      kind: "audio",
-      label: "Play",
-      artifact,
-      action: voice?.text === line ? "synthesize" : "read",
-      isReady: artifacts.has(artifact),
-    });
     if (surface === "line-row") {
       if (!voice || line === "") return [root];
       return [root, audio(voice.text === line ? artifactOf(voice) : "unread", "root")];
@@ -299,8 +304,11 @@ export const voicevox: DevPlugin = {
     if (action === "reset") return { ext: { ...voice, pitch: undefined } };
     return {
       job() {
-        artifacts.set(artifactOf(voice), synthesize(voice.pitch ?? original(voice)));
-        return {};
+        if (row.text.includes("!!")) throw "Can’t connect to VOICEVOX Engine";
+        const read =
+          voice.text === row.text ? voice : { ...voice, pitch: undefined, text: row.text };
+        artifacts.set(artifactOf(read), synthesize(read.pitch ?? original(read)));
+        return read === voice ? {} : { ext: read };
       },
     };
   },
@@ -321,8 +329,20 @@ const seconds = (ms: number | undefined) => (ms === undefined ? "" : String(ms /
 export const timeline: DevPlugin = {
   capabilities: [],
   surfaces: ["bottom-panel"],
-  render: (_, { rows }) => [
+  render: ({ ext }, { rows }) => [
     stack("root", null, "column"),
+    stack("time", "root", "row"),
+    caption("label", "time", "Position"),
+    {
+      id: "position",
+      parent: "time",
+      kind: "slider",
+      slot: "position",
+      value: (ext["viiiv.timeline"] as number | undefined) ?? 0,
+      fallback: 0,
+      min: 0,
+      max: 60_000,
+    },
     ...rows
       .filter(({ kind }) => kind === "line")
       .slice(0, 50)
@@ -335,6 +355,7 @@ export const timeline: DevPlugin = {
   ],
   act: () => ({}),
   setSlot(_, slot, value, { rows }) {
+    if (slot === "position") return { data: value };
     const [end, id] = slot.split(":") as ["startMs" | "endMs", string];
     const { [end]: _old, ...time } =
       rows.find((row) => row.id === Number(id))?.time ?? ({} as Time);
@@ -434,9 +455,7 @@ export const audioExport: DevPlugin = {
       button("export", "root", "Export WAV"),
     ];
   },
-  act: () => {
-    throw NO_FILES;
-  },
+  act: () => ({ file: "default.wav" }),
   setSlot: ({ ext }, slot, value) => ({
     ext: { ...(ext["viiiv.audio-export"] as AudioExport), [slot]: value },
   }),

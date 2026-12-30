@@ -1351,6 +1351,22 @@ main {
   background: CanvasText;
 }
 
+/* The row that is played. */
+.entry.heard {
+  background: var(--on);
+}
+
+.entry.heard::before {
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: 3px;
+  content: "";
+  background: CanvasText;
+  border-radius: 2px;
+}
+
 .text {
   position: relative;
   isolation: isolate;
@@ -1749,6 +1765,59 @@ main {
   padding: 8px 6px;
 }
 
+.playback,
+.making {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.playback .button.failed {
+  color: var(--alert);
+}
+
+.playback > .time {
+  padding: 0 6px;
+}
+
+.spinner {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.position {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+}
+
+.position > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.stack.heard {
+  background: var(--on);
+  border-radius: 6px;
+}
+
+.export {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.export progress {
+  width: 100%;
+  accent-color: CanvasText;
+}
+
 .matches {
   padding: 0;
   list-style: none;
@@ -1796,6 +1865,10 @@ main {
 .panels.inline .stack,
 .tail .stack {
   flex-wrap: nowrap;
+}
+
+.tail .button.failed {
+  color: var(--alert);
 }
 
 .tail .button {
