@@ -45,6 +45,7 @@ const bar = () => container.querySelector(".playback")!;
 const entry = (id: number) => container.querySelector(`[data-row="${id}"]`)!;
 const heardRows = () =>
   [...container.querySelectorAll<HTMLElement>(".entry.heard")].map((it) => Number(it.dataset.row));
+const notices = () => document.querySelector(".toaster")!.textContent;
 const position = () => container.querySelector<HTMLInputElement>('[aria-label="Position"]')!;
 const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
 
@@ -120,4 +121,24 @@ test("the Script is heard line by line, also from a chosen one", async () => {
   await until(() => heardRows()[0] === 3);
   await press("Stop", bar());
   expect(heardRows()).toEqual([]);
+});
+
+test("an export shows how far it is and how it ended", async () => {
+  await press("Export");
+  const status = () => container.querySelector(".export")?.textContent ?? "";
+  await press("Export WAV");
+  await until(() => /Exporting [1-9]\d%/.test(status()));
+  expect(container.querySelector(".modes")!.textContent).toMatch(/Export [1-9]\d%/);
+  await until(() => status().includes("Stopped"));
+  expect(status()).toContain("Lines 3/4");
+  await press("Script");
+  await press("Retry", bar());
+  await until(() => !bar().textContent!.includes("voice"));
+  await press("Export");
+  await press("Retry");
+  await press("Script");
+  await until(() => notices()!.includes("Export finished"));
+  await press("Export");
+  await until(() => found("Show folder") !== undefined);
+  expect(status()).toContain("Today");
 });

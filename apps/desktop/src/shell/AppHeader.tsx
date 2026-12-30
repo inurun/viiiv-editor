@@ -6,10 +6,11 @@ import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGl
 import { PuzzlePieceIcon } from "@phosphor-icons/react/dist/csr/PuzzlePiece";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
-import { usePeople, useValue, type Workspace } from "@viiiv/client";
+import { createValue, usePeople, useValue, type ExportView, type Workspace } from "@viiiv/client";
 
 import { useKeysOf } from "../commands/dispatcher";
 import { useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
+import type { Session } from "../session";
 import { ShareButton } from "../screens/RemoteSettings";
 import { PresenceTag } from "../script/RowList";
 import { Button, IconButton } from "../ui/Button";
@@ -46,6 +47,8 @@ const ORIGINS: Partial<Record<Screen, string>> = {
   assets: "Assets",
   plugins: "Plugins",
 };
+
+const NO_EXPORT = createValue<ExportView | null | undefined>(null);
 
 const weightOf = (isOn: boolean) => (isOn ? "fill" : "regular");
 
@@ -120,7 +123,9 @@ function ScriptHeader(props: Props) {
           </>
         )}
       </div>
-      {workspace && <Modes go={go} isElsewhere={elsewhere !== null} screen={screen} />}
+      {workspace && (
+        <Modes go={go} isElsewhere={elsewhere !== null} screen={screen} session={session} />
+      )}
       <div className="end">
         {workspace && <People workspace={workspace} />}
         {elsewhere !== null && <span className="note">{elsewhere}</span>}
@@ -154,7 +159,9 @@ function Modes({
   screen,
   go,
   isElsewhere,
-}: Pick<Props, "screen" | "go"> & { isElsewhere: boolean }) {
+  session,
+}: Pick<Props, "screen" | "go"> & { isElsewhere: boolean; session: Session | null }) {
+  const last = useValue(session?.exporting ?? NO_EXPORT);
   const plugins = usePluginsAt("mode-view");
   // A guest does not know which plugins are there.
   const unknown = isElsewhere ? [{ id: "", name: "Mode" }] : [];
@@ -170,7 +177,11 @@ function Modes({
         onChange={go}
         options={[
           { value: "script" as Screen, label: "Script", icon: TextAlignLeftIcon },
-          { value: "export", label: "Export", icon: ExportIcon },
+          {
+            value: "export",
+            label: last?.state === "running" ? `Export ${last.percent}%` : "Export",
+            icon: ExportIcon,
+          },
           ...modes,
         ]}
         value={screen}

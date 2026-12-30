@@ -1,5 +1,5 @@
-import { useValue, type ScriptKey, type SurfaceView } from "@viiiv/client";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { useValue, type ExportView, type ScriptKey, type SurfaceView } from "@viiiv/client";
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 
 import { commandsOf, resolve, type Command } from "../commands/commands";
 import { isTextField, useCommands, useShortcuts, type Run } from "../commands/dispatcher";
@@ -139,6 +139,24 @@ export function Shell({ model }: { model: Model }) {
     });
   }, [workspace]);
 
+  const tellExport = useEffectEvent((last: ExportView) => {
+    if (screen === "export") return;
+    if (last.state === "done") tell("Export finished", last.file);
+    else tell("Export stopped", `${last.file}. Export shows why.`);
+  });
+  useEffect(() => {
+    if (!session) return undefined;
+    const { exporting } = session;
+    // One that ended before is no news.
+    let ended = exporting.get()?.state === "running" ? null : exporting.get()?.number;
+    return exporting.subscribe(() => {
+      const last = exporting.get();
+      if (!last || last.state === "running" || last.number === ended) return;
+      ended = last.number;
+      tellExport(last);
+    });
+  }, [session]);
+
   if (screen === "projects") {
     return (
       <div className="shell">
@@ -246,7 +264,12 @@ export function Shell({ model }: { model: Model }) {
                 />
               )}
               {screen === "export" && (
-                <ExportScreen getPlugins={getPlugins} isOnline={isOnline} workspace={workspace} />
+                <ExportScreen
+                  getPlugins={getPlugins}
+                  isOnline={isOnline}
+                  session={session}
+                  workspace={workspace}
+                />
               )}
               {screen.startsWith("mode:") && (
                 <div className="page">
