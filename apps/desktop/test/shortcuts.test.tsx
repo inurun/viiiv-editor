@@ -7,14 +7,17 @@ import { App } from "../src/App";
 import { invoke } from "../src/devHost";
 
 const asked = vi.hoisted((): { command: string; args?: Record<string, unknown> }[] => []);
-const refused = vi.hoisted(() => new Set<string>());
+// How often each of these is still let through.
+const refused = vi.hoisted(() => new Map<string, number>());
 vi.mock("../src/devHost", async (load) => {
   const host = await load<typeof import("../src/devHost")>();
   return {
     ...host,
     invoke(command: string, args?: Record<string, unknown>) {
       asked.push({ command, args });
-      if (refused.has(command)) return Promise.reject("refused");
+      const left = refused.get(command);
+      if (left === 0) return Promise.reject("refused");
+      if (left !== undefined) refused.set(command, left - 1);
       return host.invoke(command, args);
     },
   };
@@ -33,6 +36,9 @@ async function press(label: string, within?: ParentNode) {
   if (!target) throw new Error(`no ${label}`);
   await act(async () => target.click());
   await wait();
+}
+async function until(isDone: () => boolean) {
+  for (let tries = 0; !isDone() && tries < 50; tries++) await wait();
 }
 const row = (id: number) => container.querySelector<HTMLInputElement>(`[aria-label="row ${id}"]`)!;
 const lines = () =>
@@ -57,6 +63,7 @@ async function keys(key: string, init: KeyboardEventInit = {}, target: Element =
   await wait();
   return event.defaultPrevented;
 }
+const dialog = () => document.querySelector<HTMLElement>("[role=dialog]:not(.toast)");
 const notices = () => document.querySelector(".toaster")?.textContent ?? "";
 const setting = (label: string) => container.querySelector(`.keybindings [aria-label="${label}"]`)!;
 const listed = () => [...container.querySelectorAll(".keybindings li")].map((it) => it.ariaLabel);
@@ -121,6 +128,31 @@ test("nothing runs while text is composed, a dialog or a menu is open", async ()
   await keys("b");
 });
 
+test("lines that are pasted again after a failure are not there twice", async () => {
+  const before = lines();
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  const text = "Speaker A: 一\n# 二\nSpeaker A: 三\n先生: 四";
+  Object.assign(event, { clipboardData: { getData: () => text } });
+  await act(async () => found("Next line")!.dispatchEvent(event));
+  await act(() => vi.waitFor(() => expect(dialog()!.querySelector(".names")).not.toBeNull()));
+  refused.set("insert_rows", 1);
+  refused.set("plugin_slots", 0);
+  await press("Add 4", dialog()!);
+  await until(() => found("Add 3", dialog()!) !== undefined);
+  refused.clear();
+  expect(lines()).toHaveLength(before.length + 1);
+  expect(notices()).toContain("1 line has no speaker yet");
+  expect(dialog()!.querySelector("[role=alert]")!.textContent).toContain("refused");
+  asked.length = 0;
+  await press("Add 3", dialog()!);
+  await until(() => dialog() === null);
+  const added = lines().filter((line) => !before.includes(line));
+  expect(added.toSorted()).toEqual(["一", "三", "二", "四"]);
+  expect(asked.filter(({ command }) => command === "plugin_slots")).toHaveLength(2);
+  for (let step = 0; lines().length > before.length && step < 9; step++) await keys("z");
+  expect(lines()).toEqual(before);
+});
+
 test("a shortcut of a plugin works on the text that is still being typed", async () => {
   const [, before] = lines();
   await act(async () => row(2).focus());
@@ -135,7 +167,7 @@ test("a shortcut of a plugin works on the text that is still being typed", async
   ]);
 
   // Nothing is exported without what the person sees.
-  refused.add("set_text");
+  refused.set("set_text", 0);
   await type(row(2), "typed too late");
   asked.length = 0;
   await keys("s", { shiftKey: true }, row(2));

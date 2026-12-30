@@ -25,7 +25,7 @@ const MAX_SHOWN = 50;
 type Props = {
   workspace: Workspace;
   close: () => void;
-  // Throws why the lines were not added.
+  // Throws why lines were not added. Those that were are no longer in `pasted` then.
   put: (entries: readonly Entry[], cast: Cast | null) => Promise<void>;
 };
 
@@ -47,7 +47,7 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
   const { mutate, error, isPending } = useAction();
 
   const guessed = cast ? guess(pasted, cast.speakers) : new Map<string, Choice>();
-  const choices = new Map([...guessed, ...chosen]);
+  const choices = new Map([...guessed].map(([name, it]) => [name, chosen.get(name) ?? it]));
   const entries = entriesOf(pasted, choices);
   const labels = new Map(cast?.speakers.map(({ value, label }) => [value, label]));
   const speakerOf = ({ name }: Pasted) => {
@@ -65,9 +65,9 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
       for (const { name, id } of added) final.set(name, known(id));
       if (cast && added.length > 0) {
         await addSpeakers(workspace, cast.plugin, added);
-        // They are there even if the lines are refused.
-        setChosen(final);
       }
+      // The new speakers are there even if lines are refused, and the guess for fewer lines may be another.
+      setChosen(final);
       await put(entriesOf(pasted, final), cast);
       close();
     });
@@ -97,7 +97,7 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
         {entries.slice(0, MAX_SHOWN).map(({ kind, text }, at) => {
           const speaker = speakerOf(pasted[at]!);
           return (
-            // The list never changes while it is shown.
+            // Nothing in the list has a state of its own.
             // oxlint-disable-next-line react/no-array-index-key
             <li className={kind} key={at}>
               {speaker !== undefined && <Initial name={speaker} />}

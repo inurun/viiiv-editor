@@ -8,6 +8,8 @@ type Spot = { places: readonly Place[] };
 // The speaker of the next line, if a person chose another one than the line before it has.
 export type Voice = { plugin: string; slot: string; value: SlotValue };
 
+type Added = { last: number; count: number };
+
 const MAX_PLACES = 200;
 
 // The line whose speaker the next one gets, as far as it is loaded.
@@ -66,25 +68,26 @@ export function createDraft() {
       spot.places = spot.places.filter(({ id }) => !gone.has(id));
       show();
     },
-    // Puts lines where the form is now, each after what was put there before. `insert` tells the last row.
+    // Puts lines where the form is now, each after what was put there before.
+    // `insert` tells the last row and how many there are, or null if there is none.
     put(
-      count: number,
-      insert: (after: number | null) => Promise<number | null>,
+      insert: (after: number | null) => Promise<Added | null>,
       view: () => View,
-    ): Promise<boolean> {
+    ): Promise<number> {
       const own = spot;
       async function run() {
         const place = own.places[0];
-        const last = await insert(place?.id ?? null);
-        if (last === null) return false;
-        if (!place) return true;
+        const added = await insert(place?.id ?? null);
+        if (!added) return 0;
+        const { last, count } = added;
+        if (!place) return count;
         const next = { id: last, index: place.index + count };
         own.places = [next, ...own.places].slice(0, MAX_PLACES);
-        if (own !== spot) return true;
+        if (own !== spot) return count;
         const { start, total, ids } = view();
         if (last === ids.at(-1) && start + ids.length >= total) spot = { places: [] };
         show();
-        return true;
+        return count;
       }
       // The end stays the end, so nothing has to wait there.
       if (own.places.length === 0) return run();

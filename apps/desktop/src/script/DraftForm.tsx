@@ -6,6 +6,7 @@ import { useLayoutEffect, useState, type RefObject } from "react";
 import { isComposing } from "../keys";
 import { ShortNames } from "../plugin/TreeView";
 import { Button, IconButton } from "../ui/Button";
+import { tell } from "../ui/Toaster";
 import { Choice } from "../ui/ToggleGroup";
 import { DraftSpeakers } from "./DraftSpeakers";
 import { modelOf, type Draft, type Voice } from "./draft";
@@ -63,25 +64,35 @@ export function DraftForm({
     if (draft.hasFocus.get() && document.activeElement === document.body) ref.current?.focus();
   }, [draft, ref]);
 
+  // Tells how many of the rows did not get the value.
   async function assign(at: Omit<Voice, "value">, to: readonly number[], value: SlotValue) {
+    let missed = 0;
     for (let from = 0; from < to.length; from += MAX_ROWS) {
       const part = to.slice(from, from + MAX_ROWS);
-      if (!(await setSlots({ ...at, surface: "line-form" }, part, value))) return;
+      if (!(await setSlots({ ...at, surface: "line-form" }, part, value))) missed += part.length;
     }
+    return missed;
   }
 
-  // Puts each run of lines or sections as one, and tells whether all of them are there.
+  // Puts each run of lines or sections as one, and tells how many are there and why the rest is not.
   async function put(entries: readonly Entry[], cast: Cast | null = null) {
     const voice = draft.voice.get();
+    let reason = "";
     const insertAt = async (place: number | null) => {
       let last = place;
+      let count = 0;
       const speaking = new Map<string, number[]>();
       const unnamed: number[] = [];
       for (const { kind: as, texts, speakers: ids } of runsOf(entries)) {
         const model = as === "line" ? modelOf(last, rows) : undefined;
         const added = await insert(last, as, texts, model);
-        if (added === null) return null;
+        if (added === null) {
+          // The speakers that are set below would hide it.
+          reason = error.get();
+          break;
+        }
         last = added;
+        count += texts.length;
         if (as === "section") continue;
         // The Host numbers the rows of one insertion without a gap.
         ids.forEach((id, at) => {
@@ -90,31 +101,39 @@ export function DraftForm({
           else speaking.set(id, [...(speaking.get(id) ?? []), row]);
         });
       }
-      if (voice) await assign({ plugin: voice.plugin, slot: voice.slot }, unnamed, voice.value);
+      let missed = 0;
+      if (voice) {
+        missed += await assign({ plugin: voice.plugin, slot: voice.slot }, unnamed, voice.value);
+      }
       if (cast) {
         for (const [id, to] of speaking) {
-          await assign({ plugin: cast.plugin, slot: "speaker" }, to, [id]);
+          missed += await assign({ plugin: cast.plugin, slot: "speaker" }, to, [id]);
         }
       }
-      return last;
+      if (missed > 0) tell(`${missed} ${missed === 1 ? "line has" : "lines have"} no speaker yet`);
+      return last === null || count === 0 ? null : { last, count };
     };
-    const isDone = await draft.put(entries.length, insertAt, rows.view);
-    if (isDone) onAdded();
-    return isDone;
+    const count = await draft.put(insertAt, rows.view);
+    if (count > 0) onAdded();
+    return { count, reason };
   }
 
   async function add() {
     if (text.trim() === "") return;
     draft.text.set("");
     draft.kind.set("line");
-    if (await put([{ kind, text }])) return;
+    if ((await put([{ kind, text }])).count > 0) return;
     // Whatever was typed meanwhile is worth more than a second try.
     if (draft.text.get() === "") draft.text.set(text);
     draft.kind.set(kind);
   }
 
   async function putPasted(entries: readonly Entry[], cast: Cast | null) {
-    if (!(await put(entries, cast))) throw error.get();
+    const { count, reason } = await put(entries, cast);
+    if (count === entries.length) return;
+    // A second try must not add the others again. It may have been closed meanwhile.
+    setPasted((now) => now && now.slice(count));
+    throw reason;
   }
 
   return (
