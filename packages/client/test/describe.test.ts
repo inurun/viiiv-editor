@@ -80,3 +80,11 @@ test("offers are grouped from the most to the least trusted", () => {
   );
   assert.equal(tierOf({ tier: "built-in", isSideloaded: false }), "Built-in");
 });
+
+test("what is sent to the cloud is told before a person allows it", () => {
+  const cloud: Capability = { "call-cloud": ["/v1/typo/check"] };
+  assert.equal(
+    describe(cloud, []),
+    "Send text of this Script to the viiiv Cloud with your account (/v1/typo/check)",
+  );
+});

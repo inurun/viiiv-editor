@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, Namespace, NewRow, RowId, Time, Ver};
 use viiiv_host::{
-    AccountView, Panel, Person, ProjectId, Role, RowView, ScriptId, ScriptKey, Session,
-    ShortcutsView, SlotsChange, Store,
+    AccountView, Chosen, NotesPage, NotesQuery, Panel, Person, ProjectId, Review, Role, RowView,
+    ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange, Store,
 };
 use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, View, WasmHash};
 
@@ -35,6 +35,9 @@ pub(crate) enum FromDevice {
         held: Vec<RowId>,
         /// What the device wants the panels of.
         views: Vec<View>,
+        /// What it wants to list, which `ToDevice::Notes` answers now and after every change.
+        #[serde(default)]
+        notes: Option<NotesQuery>,
     },
     Request(Request),
     Artifact {
@@ -172,6 +175,16 @@ pub(crate) enum Action {
         rows: Vec<RowId>,
         after: Option<RowId>,
     },
+    /// Puts suggestions into the script.
+    Accept {
+        chosen: Chosen,
+    },
+    Dismiss {
+        chosen: Chosen,
+    },
+    StopCheck {
+        plugin: PluginId,
+    },
     Undo,
     Redo,
     Act {
@@ -201,6 +214,13 @@ pub(crate) enum Work {
     Rows(RowsWork),
     /// The plugin decides what to commit.
     Plugin(PluginId, PluginWork),
+    /// It commits nothing.
+    Notes(NotesWork),
+}
+
+pub(crate) enum NotesWork {
+    Dismiss(Chosen),
+    StopCheck(PluginId),
 }
 
 pub(crate) enum PluginWork {
@@ -235,12 +255,13 @@ pub(crate) enum RowsWork {
     Duplicate(Vec<RowId>),
     Merge(Vec<RowId>),
     Move(Vec<RowId>, Option<RowId>),
+    Accept(Chosen),
 }
 
 impl RowsWork {
     pub(crate) fn edits(
         self,
-        session: &Session,
+        session: &mut Session,
         speakers: &[Namespace],
     ) -> Result<Vec<Edit>, String> {
         match self {
@@ -255,6 +276,7 @@ impl RowsWork {
             Self::Duplicate(rows) => session.duplication(&rows),
             Self::Merge(rows) => session.merging(&rows),
             Self::Move(rows, after) => session.moving(&rows, after),
+            Self::Accept(chosen) => session.accepting(&chosen),
         }
     }
 }
@@ -302,6 +324,9 @@ impl From<Action> for Work {
             Action::Duplicate { rows } => return Self::Rows(RowsWork::Duplicate(rows)),
             Action::Merge { rows } => return Self::Rows(RowsWork::Merge(rows)),
             Action::Move { rows, after } => return Self::Rows(RowsWork::Move(rows, after)),
+            Action::Accept { chosen } => return Self::Rows(RowsWork::Accept(chosen)),
+            Action::Dismiss { chosen } => return Self::Notes(NotesWork::Dismiss(chosen)),
+            Action::StopCheck { plugin } => return Self::Notes(NotesWork::StopCheck(plugin)),
             Action::Undo => Body::Undo,
             Action::Redo => Body::Redo,
             Action::Act {
@@ -380,6 +405,13 @@ pub(crate) enum ToDevice<'a> {
         /// About what this device itself has done there.
         can_undo: bool,
         can_redo: bool,
+        review: &'a Review,
+    },
+    /// The page that the device lists.
+    Notes {
+        at: &'a ScriptKey,
+        query: &'a NotesQuery,
+        page: NotesPage,
     },
     Panel {
         at: &'a ScriptKey,

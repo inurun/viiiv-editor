@@ -145,7 +145,9 @@ impl Guest for Voicevox {
                 }
             }
             Event::JobFinished(result) => finish(result, &context.settings),
-            Event::Rows(_) | Event::Export(_) => Ok(Vec::new()),
+            Event::Rows(_) | Event::Export(_) | Event::Check(_) | Event::Checked(_) => {
+                Ok(Vec::new())
+            }
         }
     }
 }

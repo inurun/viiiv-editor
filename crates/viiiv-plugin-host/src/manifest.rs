@@ -8,7 +8,7 @@ use viiiv_core::Namespace;
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
 use crate::folder::is_portable_name;
-use crate::http::{Endpoint, Origin, Route};
+use crate::http::{Endpoint, Method, Origin, Route};
 use crate::keys::Keys;
 use crate::surface::{Scope, Surface};
 use crate::text::is_shown;
@@ -275,24 +275,41 @@ pub enum Capability {
     ReadVoices,
     RunCommand(Command),
     ConnectHttp(Endpoint),
+    /// Paths of the viiiv Cloud.
+    CallCloud(BTreeSet<String>),
 }
 
 impl Capability {
     pub(crate) fn command(&self) -> Option<&Command> {
         match self {
             Self::RunCommand(command) => Some(command),
-            Self::ReadExt(_) | Self::ManageSettings | Self::ReadVoices | Self::ConnectHttp(_) => {
-                None
-            }
+            Self::ReadExt(_)
+            | Self::ManageSettings
+            | Self::ReadVoices
+            | Self::ConnectHttp(_)
+            | Self::CallCloud(_) => None,
         }
     }
 
     pub(crate) fn endpoint(&self) -> Option<&Endpoint> {
         match self {
             Self::ConnectHttp(endpoint) => Some(endpoint),
-            Self::ReadExt(_) | Self::ManageSettings | Self::ReadVoices | Self::RunCommand(_) => {
-                None
-            }
+            Self::ReadExt(_)
+            | Self::ManageSettings
+            | Self::ReadVoices
+            | Self::RunCommand(_)
+            | Self::CallCloud(_) => None,
+        }
+    }
+
+    pub(crate) fn cloud(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Self::CallCloud(paths) => Some(paths),
+            Self::ReadExt(_)
+            | Self::ManageSettings
+            | Self::ReadVoices
+            | Self::RunCommand(_)
+            | Self::ConnectHttp(_) => None,
         }
     }
 }
@@ -317,6 +334,10 @@ impl fmt::Display for Capability {
                 write!(f, "connect-http {name}: {origin}")?;
                 let mut routes = routes.iter();
                 routes.try_for_each(|Route { method, path }| write!(f, " {method:?} {path}"))
+            }
+            Self::CallCloud(paths) => {
+                f.write_str("call-cloud")?;
+                paths.iter().try_for_each(|path| write!(f, " {path}"))
             }
         }
     }
@@ -453,6 +474,19 @@ impl TryFrom<Unchecked> for Manifest {
                 return Err(Error::InvalidManifest(format!("routes of {name:?}")));
             }
         }
+        for paths in capabilities.iter().filter_map(Capability::cloud) {
+            if !matches!(tier, Tier::BuiltIn | Tier::Official) {
+                let reason = format!("a {tier:?} plugin cannot use the viiiv Cloud");
+                return Err(Error::InvalidManifest(reason));
+            }
+            if !(1..=MAX_ROUTES).contains(&paths.len())
+                || !paths.iter().all(|path| is_cloud_path(path))
+            {
+                return Err(Error::InvalidManifest(
+                    "paths of the viiiv Cloud".to_owned(),
+                ));
+            }
+        }
         if shortcuts.len() > MAX_SHORTCUTS {
             return Err(Error::InvalidManifest("too many shortcuts".to_owned()));
         }
@@ -544,6 +578,7 @@ impl TryFrom<api::Capability> for Capability {
                     .map_err(|error| Error::InvalidManifest(error.to_string()))?,
                 routes: endpoint.routes.into_iter().map(Route::from).collect(),
             }),
+            api::Capability::CallCloud(paths) => Self::CallCloud(paths.into_iter().collect()),
         })
     }
 }
@@ -560,6 +595,14 @@ impl From<api::Argument> for Argument {
 
 fn namespace(name: String) -> Result<Namespace> {
     Namespace::try_from(name).map_err(|error| Error::InvalidManifest(error.to_string()))
+}
+
+fn is_cloud_path(path: &str) -> bool {
+    let route = Route {
+        method: Method::Post,
+        path: path.to_owned(),
+    };
+    path.starts_with("/v1/") && route.is_valid()
 }
 
 fn is_id_part(part: &str) -> bool {

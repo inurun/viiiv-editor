@@ -1405,6 +1405,56 @@ main {
   display: none;
 }
 
+/* An Issue has a wave below it and a Suggestion a broken line, so both can be told apart without colors. */
+.noted > .issue {
+  text-decoration: underline wavy CanvasText 1px;
+  text-underline-offset: 4px;
+}
+
+.noted > .suggestion {
+  text-decoration: underline dashed CanvasText 2px;
+  text-underline-offset: 5px;
+}
+
+.noted > .issue.suggestion {
+  text-decoration: underline wavy CanvasText 1px;
+  border-bottom: 2px dashed CanvasText;
+}
+
+.note-card {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 12px;
+  z-index: 3;
+  display: grid;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  max-height: 240px;
+  padding: 8px 8px 8px 14px;
+  overflow-y: auto;
+  list-style: none;
+  background: Canvas;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 20px rgb(0 0 0 / 15%);
+}
+
+.note-card > li {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.note-card .grow {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+
+/* What a person writes there goes first. */
+.entry:has(+ .draft:focus-within) > .note-card {
+  display: none;
+}
+
 .entry.section > .text > :is(input, .found) {
   font-size: 1rem;
   font-weight: 600;
@@ -1677,6 +1727,14 @@ main {
   background: var(--note);
 }
 
+.outline i.noted:not(:first-child) {
+  width: 6px;
+  height: 6px;
+  margin: -2px 2px;
+  background: CanvasText;
+  border-radius: 50%;
+}
+
 .outline i:first-child {
   width: 24px;
   background: CanvasText;
@@ -1816,6 +1874,72 @@ main {
 .export progress {
   width: 100%;
   accent-color: CanvasText;
+}
+
+.bottom .tabs > .body:has(> .review) {
+  padding: 4px 0 0;
+  overflow: hidden;
+}
+
+.review {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.review .check,
+.review .plugin {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+}
+
+.review progress {
+  width: 120px;
+  accent-color: CanvasText;
+}
+
+.review > .notes {
+  flex: 1;
+  min-height: 36px;
+  overflow-y: auto;
+}
+
+.review > .notes > ul {
+  padding: 0;
+  list-style: none;
+}
+
+.review > .notes li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  height: 36px;
+}
+
+.review > .notes li > .button {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 48px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  padding: 3px 6px;
+  text-align: left;
+}
+
+.review > .notes li > .button > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.review > footer {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 6px 6px 0;
+  border-top: 1px solid var(--line);
 }
 
 .matches {

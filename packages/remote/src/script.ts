@@ -8,11 +8,17 @@ import {
   createValue,
   isSameView,
   NO_HISTORY,
+  NO_REVIEW,
   sendTime,
   slotTarget,
+  type ChosenNotes,
   type Kind,
+  type NotesList,
+  type NotesPage,
+  type NotesQuery,
   type Panel,
   type Person,
+  type Review,
   type Row,
   type ScriptKey,
   type Surface,
@@ -62,6 +68,13 @@ export type RowsMessage = {
   gone: number[];
   canUndo: boolean;
   canRedo: boolean;
+  review: Review;
+};
+export type NotesMessage = {
+  type: "notes";
+  at: ScriptKey;
+  query: NotesQuery;
+  page: NotesPage;
 };
 export type PanelMessage = {
   type: "panel";
@@ -90,6 +103,8 @@ type Action =
   | { type: "delete"; rows: readonly number[] }
   | { type: "undo" }
   | { type: "redo" }
+  | { type: "accept" | "dismiss"; chosen: ChosenNotes }
+  | { type: "stopCheck"; plugin: string }
   | { type: "act"; plugin: string; view: SurfaceView; action: string }
   | { type: "setSlot"; plugin: string; view: SurfaceView; slot: string; value: SlotValue }
   | {
@@ -142,6 +157,8 @@ export function createScript({
   const waiting = createValue(0);
   const error = createValue("");
   const history = createValue(NO_HISTORY);
+  const review = createValue(NO_REVIEW);
+  const notes = createValue<NotesList | null>(null);
   const pending: Request[] = [];
   let ver = 0;
   let seq = 0;
@@ -149,6 +166,8 @@ export function createScript({
   // What the last Show asked for.
   let asked = range;
   let views: readonly SurfaceView[] = [];
+  let listed: NotesQuery | null = null;
+  let askedNotes: NotesQuery | null = null;
   // The first Show of this opening on this connection. Answers to earlier ones are not for it.
   let first = 0;
   // The Host shows a device only one Script, so nothing is asked for one that was left.
@@ -163,10 +182,12 @@ export function createScript({
 
   function show() {
     asked = range;
+    askedNotes = listed;
     views = panels.wanted();
     const row = selection.get();
     const number = shows().add(row);
-    send({ type: "show", at, client, ...range, row, held: held.take(), views });
+    const query = listed && { notes: listed };
+    send({ type: "show", at, client, ...range, row, held: held.take(), views, ...query });
     return number;
   }
 
@@ -274,6 +295,21 @@ export function createScript({
       error.set(NOT_LOADED);
       return null;
     },
+    review,
+    notes,
+    showNotes(query) {
+      listed = query;
+      if (isShown && !shows().isWaiting()) show();
+      return () => {
+        if (listed !== query) return;
+        listed = null;
+        notes.set(null);
+        if (isShown && !shows().isWaiting()) show();
+      };
+    },
+    accept: async (chosen) => (await attempt({ type: "accept", chosen }, ver)) !== null,
+    dismiss: async (chosen) => (await attempt({ type: "dismiss", chosen }, ver)) !== null,
+    stopCheck: (plugin) => void attempt({ type: "stopCheck", plugin }, ver),
     hold: held.hold,
     history,
     undo: () => void attempt({ type: "undo" }, ver),
@@ -307,6 +343,7 @@ export function createScript({
       const pinned = new Set([shows().answer(message.shows), selection.get()]);
       ver = message.ver;
       history.set({ canUndo: message.canUndo, canRedo: message.canRedo });
+      review.set(message.review);
       held.leave(message.gone);
       rows.load({
         start: message.start,
@@ -314,7 +351,8 @@ export function createScript({
         rows: found,
         pinned: [...pinned].flatMap((row) => (row === null ? [] : (find(row) ?? []))),
       });
-      if (!shows().isWaiting() && (asked !== range || hasOtherViews() || held.hasNew())) show();
+      const isBehind = asked !== range || askedNotes !== listed || hasOtherViews() || held.hasNew();
+      if (!shows().isWaiting() && isBehind) show();
       return true;
     },
     receivePanel(message: PanelMessage) {
@@ -324,6 +362,9 @@ export function createScript({
       if (!isGone) return;
       selection.select(null);
       show();
+    },
+    receiveNotes({ query, page }: NotesMessage) {
+      if (listed !== null) notes.set({ ...page, query });
     },
     receiveCurrent: (message: CurrentMessage) => panels.confirm(message.ver),
     receivePeople: (message: PeopleMessage) => people.load(message.people),

@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use viiiv_core::Namespace;
-use viiiv_plugin_host::{Address, Manifest, PluginId, Settings, Surface, WasmHash};
+use viiiv_plugin_host::{Address, CloudCall, Manifest, PluginId, Settings, Surface, WasmHash};
 
+use crate::account::{Account, NoToken};
 use crate::app::{App, AppView};
 use crate::assets::{self, Assets};
 use crate::people::Change;
@@ -61,6 +62,7 @@ pub struct Desk {
     shelf: OnceLock<Reported<Shelf>>,
     catalog: String,
     app: App,
+    account: OnceLock<Arc<Account>>,
     store_watchers: Watchers,
     project_watchers: Watchers,
 }
@@ -96,6 +98,7 @@ impl Desk {
             shelf: OnceLock::new(),
             catalog: CATALOG.to_owned(),
             app: App::default(),
+            account: OnceLock::new(),
             store_watchers: Watchers::default(),
             project_watchers: Watchers::default(),
         }
@@ -116,6 +119,19 @@ impl Desk {
     #[must_use]
     pub fn with_idle_limit(self, idle_limit: Duration) -> Self {
         Self { idle_limit, ..self }
+    }
+
+    /// Lets official plugins use the viiiv Cloud as the person who is signed in. Only the first account counts.
+    pub fn use_account(&self, account: Arc<Account>) {
+        let _ = self.account.set(account);
+    }
+
+    /// Fails with a code for clients and plugins, never with what the server says.
+    pub(crate) fn call_cloud(&self, call: &CloudCall) -> Reported<String> {
+        let account = self.account.get().ok_or(NoToken::SignedOut)?;
+        let body = serde_json::from_str(call.body.as_json()).map_err(|error| error.to_string())?;
+        let answer = account.call::<serde_json::Value>(&call.path, &body);
+        Ok(answer.map(|answer| answer.to_string())?)
     }
 
     pub fn projects(&self) -> Reported<Vec<ProjectView>> {

@@ -190,7 +190,11 @@ impl Guest for PlainSpeaker {
                 cast.rename(id, &name)?;
                 write(None, Some(&cast))
             }
-            Event::Rows(_) | Event::JobFinished(_) | Event::Export(_) => Ok(Vec::new()),
+            Event::Rows(_)
+            | Event::JobFinished(_)
+            | Event::Export(_)
+            | Event::Check(_)
+            | Event::Checked(_) => Ok(Vec::new()),
         }
     }
 }

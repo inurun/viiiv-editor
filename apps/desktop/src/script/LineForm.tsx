@@ -78,7 +78,7 @@ export function LineForm({
             <PluginPanels {...form} except={speakers} key={id} />
           </>
         )}
-        <Suggestions id={id} workspace={workspace} />
+        <Proposals id={id} workspace={workspace} />
         {hasDrawer && (
           <Button look="quiet" onClick={actions.openDrawer}>
             {SURFACES.drawer}
@@ -150,15 +150,16 @@ function TimeField({
 }
 
 // What a plugin proposes for a line is taken or changed here, and nowhere by itself.
-function Suggestions({ id, workspace }: { id: number; workspace: Workspace }) {
+function Proposals({ id, workspace }: { id: number; workspace: Workspace }) {
   const panel = usePanel(workspace.panels, "line-popover", id);
   // A plugin that has nothing to say returns an empty stack.
   const count = panel?.plugins.filter(
     ({ tree, error }) => error !== null || (tree?.length ?? 0) > 1,
   ).length;
   if (!count) return null;
+  const title = SURFACES["line-popover"];
   return (
-    <Popover title="Suggestions" trigger={<Button look="quiet">Suggestions {count}</Button>}>
+    <Popover title={title} trigger={<Button look="quiet">{`${title} ${count}`}</Button>}>
       <PluginPanels isOnline row={id} surface="line-popover" workspace={workspace} />
     </Popover>
   );

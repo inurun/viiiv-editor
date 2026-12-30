@@ -7,9 +7,12 @@ import {
   createSelection,
   createValue,
   NO_HISTORY,
+  NO_REVIEW,
   sendTime,
   slotTarget,
   type ExportView,
+  type NotesList,
+  type NotesQuery,
   type Panel,
   type Row,
   type ScriptKey,
@@ -50,6 +53,9 @@ export function createSession(at: ScriptKey) {
   const waiting = createValue(0);
   const error = createValue("");
   const history = createValue(NO_HISTORY);
+  const review = createValue(NO_REVIEW);
+  const notes = createValue<NotesList | null>(null);
+  let listed: NotesQuery | null = null;
   // The export that was started last. Undefined until the Host has told.
   const exporting = createValue<ExportView | null | undefined>(undefined);
   const voices = createValue<Voices | null>(null);
@@ -64,8 +70,15 @@ export function createSession(at: ScriptKey) {
     ver = window.ver;
     history.set({ canUndo: window.canUndo, canRedo: window.canRedo });
     exporting.set(window.export ?? null);
+    review.set(window.review);
     held.leave(window.gone);
     rows.load(window);
+  });
+
+  const loadNotes = coalesce(async () => {
+    const query = listed;
+    const page = query && (await host.notes(query));
+    if (listed !== null && page) notes.set({ ...page, query });
   });
 
   const loaders = new Map<Surface, () => Promise<void>>();
@@ -143,7 +156,7 @@ export function createSession(at: ScriptKey) {
   const reload = async () => {
     panels.forget();
     hearVoices();
-    await Promise.all([loadRows(), loadPanels()]);
+    await Promise.all([loadRows(), loadPanels(), loadNotes()]);
   };
 
   async function wait<T>(action: () => Promise<T>) {
@@ -238,6 +251,20 @@ export function createSession(at: ScriptKey) {
         return null;
       });
     },
+    review,
+    notes,
+    showNotes(query) {
+      listed = query;
+      loadNotes().catch(report);
+      return () => {
+        if (listed !== query) return;
+        listed = null;
+        notes.set(null);
+      };
+    },
+    accept: async (chosen) => (await run(() => host.acceptNotes(chosen))) !== null,
+    dismiss: async (chosen) => (await run(() => host.dismissNotes(chosen))) !== null,
+    stopCheck: (plugin) => void run(() => host.stopCheck(plugin)),
     hold: held.hold,
     history,
     undo: () => void run(host.undo),

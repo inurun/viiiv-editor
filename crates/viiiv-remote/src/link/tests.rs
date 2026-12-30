@@ -2,9 +2,9 @@ use std::slice;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use viiiv_core::{ClientId, Kind, RowId};
+use viiiv_core::{ClientId, Kind, RowId, Ver};
 use viiiv_host::{Desk, NO_SCRIPT, ProjectId, Role, ScriptKey, Seat, Servers};
-use viiiv_plugin_host::{Origin, PluginId};
+use viiiv_plugin_host::{Note, Origin, PluginId, RowNotes};
 
 use super::*;
 use crate::channel::tests::{Greeter, greet};
@@ -82,6 +82,7 @@ impl Host {
             api: cloud,
         };
         let account = Account::open(dir.path(), servers, Box::new(|_| Ok(()))).unwrap();
+        desk.use_account(account.clone());
         let remote = Remote::start(desk.clone(), account.clone(), official, dir.path()).unwrap();
         let (queue, waiting) = mpsc::channel(MAX_WAITING_FRAMES);
         Self {
@@ -847,6 +848,39 @@ impl Shelves {
     }
 }
 
+/// Suggests to put `b` in place of the first letter of each row, and returns the id of the first suggestion.
+fn suggest(seat: &viiiv_host::Seat, rows: &[u64]) -> u64 {
+    let write = |session: &mut viiiv_host::Session| {
+        let notes = rows.iter().map(|row| RowNotes {
+            row: RowId(*row),
+            text: session.row(RowId(*row)).unwrap().text,
+            category: "Typos".to_owned(),
+            notes: vec![Note {
+                start: 0,
+                end: 1,
+                message: "why".to_owned(),
+                replacement: Some("b".to_owned()),
+            }],
+        });
+        let notes = notes.collect();
+        session.write_notes(&PLAIN.to_owned().try_into().unwrap(), notes)?;
+        Ok::<_, String>(session.row(RowId(rows[0])).unwrap().notes[0].id)
+    };
+    seat.edit(&desktop(), write).unwrap()
+}
+
+/// Everything that a person can do with the suggestion.
+fn reviews(row: u64, id: u64) -> [Value; 4] {
+    let one = json!({ "type": "one", "row": row, "id": id });
+    let all = json!({ "type": "all", "kind": "suggestion", "last": id });
+    [
+        json!({ "type": "accept", "chosen": one }),
+        json!({ "type": "accept", "chosen": all }),
+        json!({ "type": "dismiss", "chosen": one }),
+        json!({ "type": "stopCheck", "plugin": PLAIN }),
+    ]
+}
+
 fn text_in(host: &Host, key: &ScriptKey) -> String {
     let seat = host.desk.seat(key).unwrap();
     let row = seat.with(|session| session.row(RowId(1))).unwrap();
@@ -875,6 +909,10 @@ impl Host {
         let action = json!({ "type": "move", "rows": [1], "after": null });
         self.tell(phone, &request(&at(key), 2, &action));
         let moved = self.hear_a(phone, "reply");
+        for (seq, action) in (3..).zip(reviews(1, 1)) {
+            self.tell(phone, &request(&at(key), seq, &action));
+            assert_eq!(self.hear_a(phone, "reply")["error"], moved["error"]);
+        }
         let reasons = [
             &closed["reason"],
             &edited["error"],
@@ -1645,4 +1683,66 @@ fn a_device_hears_only_of_shortcuts_that_it_may_run() {
     host.tell(&phone, &request(&rows, 1, &action));
     let error = host.hear_a(&phone, "reply")["error"].clone();
     assert!(error.as_str().unwrap().contains("not enabled"), "{error}");
+}
+
+#[test]
+fn a_guest_accepts_suggestions_once_and_only_where_the_script_is_shared() {
+    let mut host = Host::start(0);
+    let Shelves { default, other, .. } = Shelves::fill(&host);
+    let phone = host.pair(&guest(Scope::Scripts([other.clone()].into())));
+    let hidden = host.desk.seat(&default).unwrap();
+    let id = suggest(&hidden, &[1]);
+    for (seq, action) in (1..).zip(reviews(1, id)) {
+        host.tell(&phone, &request(&at(&default), seq, &action));
+        assert_eq!(host.hear_a(&phone, "reply")["error"], NO_SCRIPT);
+    }
+    assert_eq!(text_in(&host, &default), "secret line");
+    let kept = hidden.with(|session| session.row(RowId(1)).unwrap().notes.len());
+    assert_eq!(kept, Ok(1));
+
+    let seat = host.desk.seat(&other).unwrap();
+    let add = |session: &mut viiiv_host::Session| {
+        session.insert(&desktop(), None, Kind::Line, "another line")
+    };
+    let second = seat.edit(&desktop(), add).unwrap().0;
+    let first = suggest(&seat, &[1, second]);
+    let mut listing = show(&other, Some(1));
+    listing["notes"] = json!({ "kind": "suggestion", "start": 0, "count": 9 });
+    host.tell(&phone, &listing);
+    let notes = host.hear_a(&phone, "notes");
+    assert_eq!(notes["page"]["total"], 2);
+    assert_eq!(notes["page"]["notes"][1]["row"], second);
+    let rows = host.hear_a(&phone, "rows");
+    assert_eq!(rows["review"]["suggestions"], 2);
+
+    let set = |session: &mut viiiv_host::Session| {
+        session.set_text(&desktop(), RowId(1), "typed", Ver::MAX)
+    };
+    seat.edit(&desktop(), set).unwrap();
+    let one = json!({ "type": "one", "row": 1, "id": first });
+    let accept = json!({ "type": "accept", "chosen": one });
+    host.tell(&phone, &request(&rows, 1, &accept));
+    assert!(host.hear_a(&phone, "reply")["error"].is_string());
+    assert_eq!(text_in(&host, &other), "typed");
+
+    let all = json!({ "type": "all", "kind": "suggestion", "last": notes["page"]["last"] });
+    let accept = request(&rows, 2, &json!({ "type": "accept", "chosen": all }));
+    for _ in 0..2 {
+        host.tell(&phone, &accept);
+        assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    }
+    let text = |seat: &viiiv_host::Seat| {
+        let row = seat.with(|session| session.row(RowId(second)));
+        row.unwrap().unwrap().text
+    };
+    assert_eq!(text(&seat), "bnother line".into());
+    host.tell(&phone, &request(&rows, 3, &json!({ "type": "undo" })));
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    assert_eq!(text(&seat), "another line".into());
+
+    let one = json!({ "type": "one", "row": second, "id": first + 1 });
+    let dismiss = json!({ "type": "dismiss", "chosen": one });
+    host.tell(&phone, &request(&rows, 4, &dismiss));
+    assert_eq!(host.hear_a(&phone, "notes")["page"]["total"], 0);
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
 }

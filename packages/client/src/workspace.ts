@@ -1,6 +1,7 @@
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import type { Held } from "./held.ts";
+import type { ChosenNotes, NotesList, NotesQuery, Review } from "./notes.ts";
 import type { Kind, Row, Surface, SurfaceView } from "./panel.ts";
 import type { Panels } from "./panels.ts";
 import type { People } from "./people.ts";
@@ -57,6 +58,16 @@ export type Workspace = {
   texts: (rows: readonly number[]) => Promise<readonly string[] | null>;
   // Tells whether the Host removed them.
   remove: (rows: readonly number[]) => Promise<boolean>;
+  // How many Issues and Suggestions there are, and how the checks go.
+  review: Value<Review>;
+  // The part of their list that was asked for last. Null until it is there.
+  notes: Value<NotesList | null>;
+  // Keeps up with this part of the list, until another one is asked for or the returned function is called.
+  showNotes: (query: NotesQuery) => () => void;
+  // Puts Suggestions into the Script. One undo takes all of them back.
+  accept: (chosen: ChosenNotes) => Promise<boolean>;
+  dismiss: (chosen: ChosenNotes) => Promise<boolean>;
+  stopCheck: (plugin: string) => void;
   // Keeps up with what is gone until the returned function is called.
   hold: Held["hold"];
   // Whether this person has something to undo or redo.

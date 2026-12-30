@@ -11,6 +11,7 @@ mod job;
 mod keys;
 mod manifest;
 mod message;
+mod note;
 mod packages;
 mod plugin;
 mod registry;
@@ -36,12 +37,13 @@ pub use error::{Error, Failure, Result};
 pub use export::{Export, ExportPart, ExportStep, LineVoice, Piece, Voice, VoiceFile};
 pub use folder::{Folders, is_portable_name};
 pub use http::{Endpoint, Method, Origin, Route};
-pub use job::Job;
+pub use job::{CloudCall, Job};
 pub use keys::Keys;
 pub use manifest::{
     Argument, Capability, Command, Folder, Manifest, PluginId, Shortcut, Tier, When,
 };
 pub use message::{Event, Reply, RowRange, Seen, SlotValue};
+pub use note::{Check, CheckStep, Note, RowNotes, Skipped, byte_range};
 pub use packages::{Package, Packages, Source, stage};
 pub use plugin::{Answer, Plugin};
 pub use registry::Registry;

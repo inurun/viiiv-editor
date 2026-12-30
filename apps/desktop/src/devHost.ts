@@ -1,7 +1,9 @@
 import {
   isEmptyView,
   TOP,
+  type ChosenNotes,
   type Kind,
+  type NotesQuery,
   type Person,
   type Row,
   type Surface,
@@ -14,6 +16,7 @@ import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
 import { failureOf, isBusy, lastExport, panel, run as runPlugin, send, stopJobs } from "./devPanel";
 import { artifacts, castOf, type DevRow } from "./devPlugins";
+import { createNotes, type DevNotes } from "./devNotes";
 import { runKeybindings } from "./devKeybindings";
 import { projectOf, renameScript, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
@@ -44,6 +47,7 @@ type Script = {
   nextId: number;
   undo: Step[];
   redo: Step[];
+  notes: DevNotes;
 };
 
 type Args = {
@@ -72,8 +76,10 @@ type Args = {
   rows: number[];
   row: number | null;
   ms: number;
+  chosen: ChosenNotes;
 };
 
+let told = () => {};
 const scripts = new Map<string, Script>();
 // Somebody else is always at the second row of the first Script.
 const COLLEAGUE: Person = { id: 1, name: "Test device 1", role: "guest", row: 2 };
@@ -96,7 +102,8 @@ function create(name: string, isSample: boolean): Script {
   const settings = newRow(0, "line", "");
   const editedMs = rows.length > 0 ? Date.now() : null;
   const nextId = rows.length + 1;
-  return { ver: 0, settings, rows, batch: new Set(), editedMs, nextId, undo: [], redo: [] };
+  const notes = createNotes(() => told());
+  return { ver: 0, settings, rows, batch: new Set(), editedMs, nextId, undo: [], redo: [], notes };
 }
 
 function position({ rows }: Script, id: number) {
@@ -319,6 +326,7 @@ function run(command: string, args: Args): unknown {
   const { rows } = script;
   switch (command) {
     case "open_script":
+      told = () => args.changed("content");
       return runPlugin("watch", { changed: () => args.changed("content") } as never);
     case "people":
       return isSample ? [COLLEAGUE] : [];
@@ -327,16 +335,15 @@ function run(command: string, args: Args): unknown {
     case "window": {
       const start = Math.min(args.start, rows.length);
       const end = start + Math.min(args.count, MAX_WINDOW);
-      const window = rows.slice(start, end).map(({ id, kind, text, time }): Row => ({
-        id,
-        kind,
-        text,
-        ...(time && { time }),
-      }));
+      const window = rows.slice(start, end).map((row): Row => {
+        const { id, kind, text, time } = row;
+        const notes = script.notes.of(row);
+        return { id, kind, text, ...(time && { time }), ...(notes.length > 0 && { notes }) };
+      });
       const known = new Set(args.held.length > 0 ? rows.map(({ id }) => id) : []);
       const gone = args.held.filter((id) => !known.has(id));
       const history = { canUndo: script.undo.length > 0, canRedo: script.redo.length > 0 };
-      const last = { export: lastExport() };
+      const last = { export: lastExport(), review: script.notes.review(rows) };
       return {
         ver: script.ver,
         start,
@@ -388,6 +395,7 @@ function run(command: string, args: Args): unknown {
             ext: { ...script.settings.ext, [plugin]: value },
           };
         },
+        check: (plugin, check) => script.notes.check(plugin, check, () => script.rows),
         isWhole: () => missingIn(script).length === 0,
         insert(texts) {
           const added = texts.map((text) => newRow(script.nextId++, "line", text));
@@ -500,6 +508,20 @@ function run(command: string, args: Args): unknown {
       return patch(script, args.id, {
         time: Object.keys(args.time).length > 0 ? args.time : undefined,
       });
+    case "notes":
+      return script.notes.page(rows, args.query as unknown as NotesQuery);
+    case "accept_notes": {
+      const places = new Map(rows.map(({ id }, at) => [id, at]));
+      const steps = [...script.notes.accept(rows, args.chosen)].map(([id, text]) => {
+        const at = places.get(id)!;
+        return replace(script, at, { ...rows[at]!, text });
+      });
+      return edit(script, all(steps));
+    }
+    case "dismiss_notes":
+      return script.notes.dismiss(rows, args.chosen);
+    case "stop_check":
+      return script.notes.stop(args.plugin);
     case "undo":
       return replay(script, script.undo, script.redo);
     case "redo":

@@ -77,6 +77,7 @@ fn main() -> Result<()> {
         Ok(())
     };
     let account = Account::open(dir, servers, Box::new(browser))?;
+    desk.use_account(account.clone());
     let official = named("VIIIV_RELAY_URL", OFFICIAL_RELAY);
     let remote = Remote::start(desk.clone(), account.clone(), &official, dir)?;
     remote.set_relay(Some(relay.clone()))?;

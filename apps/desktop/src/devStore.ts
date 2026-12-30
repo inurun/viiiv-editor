@@ -2,6 +2,7 @@ import type { AppStatus, Capability, Category, Offer, Plugin, Store, Surface } f
 
 import {
   audioExport,
+  cloudCheck,
   everywhere,
   speaker,
   subtitle,
@@ -65,6 +66,14 @@ const builtIn = [
   release("viiiv.subtitle", "built-in", "0.1.0", "Subtitles", subtitle, "export"),
 ];
 const official = release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox, "speakers");
+const cloud = release(
+  "viiiv.cloud-check",
+  "official",
+  "0.1.0",
+  "Typo & Reading Check",
+  cloudCheck,
+  "writing",
+);
 // The newer release appears once the older one is installed.
 const verified = [
   release(VERIFIED, "verified", "0.1.0", "Verified example", marker([reads("pitch")])),
@@ -135,7 +144,11 @@ export function isApproved(id: string) {
 
 function offered(): Release[] {
   const first = held.has(VERIFIED) ? verified[1]! : verified[0]!;
-  return [official, ...(catalog.state === "read" ? [first, everywhereElse, thirdParty] : [])];
+  return [
+    official,
+    cloud,
+    ...(catalog.state === "read" ? [first, everywhereElse, thirdParty] : []),
+  ];
 }
 
 function view(plugin: Held): Plugin {

@@ -85,6 +85,10 @@ export function Shell({ model }: { model: Model }) {
       return;
     }
     workspace.act(view, plugin, action);
+    if (view.surface === "review-panel") {
+      if (bottom !== "issues") setBottom("suggestions");
+      if (screen !== "script") tell(title, "Started. Script shows what it finds.");
+    }
     if (view.surface === "export-target" && screen !== "export") {
       tell(title, "Started. Export shows how it goes.");
     }

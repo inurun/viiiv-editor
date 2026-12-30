@@ -3,6 +3,7 @@ mod app;
 mod assets;
 mod desk;
 mod keybindings;
+mod notes;
 mod people;
 mod permit;
 mod private;
@@ -16,6 +17,10 @@ pub use app::{App, AppState, AppView, Release, Updates};
 pub use assets::{Asset, Assets};
 pub use desk::{Desk, MAX_OPEN_SCRIPTS, Reported, Store};
 pub use keybindings::Keybindings;
+pub use notes::{
+    CheckState, CheckView, Chosen, ListedNote, NoteFilter, NoteKind, NoteView, NotesPage,
+    NotesQuery, Review, SkippedView,
+};
 pub use people::{Change, Person, Place, Role};
 pub use permit::Permit;
 pub use private::save_private;

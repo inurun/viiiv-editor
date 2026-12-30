@@ -1,4 +1,4 @@
-package viiiv:plugin@0.3.0;
+package viiiv:plugin@0.4.0;
 
 /// Plugins import nothing: they receive the script as data and return requests that the Host checks and performs.
 /// The Host may replace the instance between any two calls, so state belongs in ext, or in `data` if it can be made again.
@@ -91,6 +91,8 @@ interface api {
     /// in milliseconds. The Host moves it while it plays, plays on from where it is set, and shows
     /// the time next to it. The node `row:<row-id>` is that row, which stands out while it is heard.
     bottom-panel,
+    /// Above the lists of issues and suggestions, for what finds them. The Host lists the notes itself.
+    review-panel,
     /// Material along the time.
     timeline-track,
     /// Another way to see the script, on the whole screen.
@@ -120,6 +122,9 @@ interface api {
     run-command(command),
     /// Ask a server through the Host.
     connect-http(endpoint),
+    /// Post JSON to these paths of the viiiv Cloud as the person who is signed in on this PC. Each starts with `/v1/`.
+    /// The plugin never gets the token or the address. Only built-in and official plugins can declare it.
+    call-cloud(list<string>),
   }
 
   record endpoint {
@@ -331,6 +336,10 @@ interface api {
     job-finished(job-result),
     /// Asks for the next part of the file of an `export` task. The answer is one `export-part` and nothing else.
     %export(export-rows),
+    /// Hands over the next rows of a `check` task. The answer is at most one job that asks a server, without a row, and `skip`.
+    check(check-rows),
+    /// The answer of that server. The answer to it is only `write-notes` and `skip`. An error ends the check and is shown.
+    checked(checked-rows),
   }
 
   record action {
@@ -373,6 +382,20 @@ interface api {
     is-last: bool,
   }
 
+  record check-rows {
+    /// The one of the `check-call`.
+    options: json,
+    /// Lines in script order. The Host decides how many come at once.
+    rows: list<row>,
+  }
+
+  record checked-rows {
+    options: json,
+    /// Those of `check-rows` that are still the same.
+    rows: list<row>,
+    output: result<string, string>,
+  }
+
   record export-row {
     row: row,
     voice: voice,
@@ -404,6 +427,38 @@ interface api {
     read-rows(row-range),
     start-job(job),
     export-part(export-part),
+    write-notes(row-notes),
+    /// Only in a check.
+    skip(skipped),
+  }
+
+  /// Lines that were not checked, which the person hears of.
+  record skipped {
+    count: u32,
+    /// Up to 100 characters, such as `no reading`. The Host adds up the lines with the same reason, of which a check has at most 8.
+    reason: string,
+  }
+
+  /// What the plugin has to say about a row that came with the event. It replaces what the plugin said about the row in the same category.
+  /// The Host shows it only while the text of the row is the same as in the event, and forgets it when the script is closed.
+  /// The script changes only when a person accepts a suggestion.
+  record row-notes {
+    row: row-id,
+    /// Shown to people, who can accept one category alone. Up to 40 characters, such as `Typos`.
+    category: string,
+    notes: list<note>,
+  }
+
+  /// An issue, or a suggestion if there is a replacement.
+  /// The Host leaves out one that would change nothing, and one with characters that people do not see.
+  record note {
+    /// UTF-16 offsets in the text of the row, not inside a surrogate pair. An issue with an empty range is about the whole row.
+    start: u32,
+    end: u32,
+    /// Why, in up to 500 characters on one line.
+    message: string,
+    /// Takes the place of the range, in up to 2,000 characters on one line.
+    replacement: option<string>,
   }
 
   /// Writes to the plugin's own namespace, in a row that came with the event or, without one, in the script itself. No value removes the ext.
@@ -478,6 +533,26 @@ interface api {
     send-http(http-call),
     /// Makes a file for the person from the whole script. Has no `row`.
     %export(export-call),
+    /// Has no `row`.
+    send-cloud(cloud-call),
+    /// Goes through the lines with `check` and `checked`, one part after the other. Has no `row`, and ends without `job-finished`.
+    /// A later one of the same plugin takes its place, and a person can stop it. What it has found so far stays.
+    check(check-call),
+  }
+
+  record cloud-call {
+    /// One of the declared paths.
+    path: string,
+    /// The output is the body of the answer, or a code such as `signed_out`, `offline`, `subscription_required` or `rate_limited`.
+    body: json,
+  }
+
+  record check-call {
+    /// Shown while it runs, up to 60 characters.
+    title: string,
+    options: json,
+    /// Rows that came with the event, or every line of the script if there are none.
+    rows: list<row-id>,
   }
 
   record export-call {
@@ -511,6 +586,6 @@ interface api {
   render: func(view: view, context: context) -> list<ui-node>;
 
   /// The Host performs either all requests or none. An error is shown to the user.
-  /// One answer has at most 1,000 writes, 10,000 rows to insert, 1,000 rows to read over all ranges, and 16 jobs.
+  /// One answer has at most 1,000 writes, 10,000 rows to insert, 1,000 rows to read over all ranges, 4,000 notes, and 16 jobs.
   update: func(event: event, context: context) -> result<list<request>, string>;
 }

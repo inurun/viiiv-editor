@@ -1,13 +1,16 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
 use viiiv_core::{
     Body, ClientId, Commit, Durability, Edit, Error, ExtValue, FieldEdit, Handled, Kind, Namespace,
     NewRow, Op, Request, Result, Row, RowId, Script, Time, Ver,
 };
+use viiiv_plugin_host::{PluginId, RowNotes};
 
 use crate::desk::Reported;
+use crate::notes::{Chosen, ListedNote, Listing, NoteView, Notes, NotesPage, NotesQuery, Review};
 
 /// Shown to the person whose edit is refused.
 pub(crate) const CONFLICT: &str = "another device changed this first";
@@ -64,6 +67,9 @@ pub struct RowView {
     pub text: Box<str>,
     #[serde(skip_serializing_if = "Time::is_unset")]
     pub time: Time,
+    /// In the order of their places in the text.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<NoteView>,
 }
 
 #[derive(Default, Serialize)]
@@ -72,6 +78,7 @@ pub struct Window {
     pub start: usize,
     pub total: usize,
     pub rows: Vec<RowView>,
+    pub review: Review,
 }
 
 #[derive(Serialize)]
@@ -84,9 +91,10 @@ pub struct Match {
 pub struct Session {
     dir: PathBuf,
     script: Script,
-    order: Vec<RowId>,
+    order: Arc<Vec<RowId>>,
     /// The rows whose text or ext has changed since this was taken. `RowId::SCRIPT` stands for all of them.
     changed: HashSet<RowId>,
+    pub(crate) notes: Notes,
 }
 
 impl Session {
@@ -97,9 +105,10 @@ impl Session {
             Script::create(dir, Durability::PowerLoss)?
         };
         Ok(Self {
-            order: script.rows().iter().map(|row| row.id).collect(),
+            order: Arc::new(script.rows().iter().map(|row| row.id).collect()),
             script,
             changed: HashSet::new(),
+            notes: Notes::new(),
             dir: dir.canonicalize()?,
         })
     }
@@ -127,6 +136,7 @@ impl Session {
             start,
             total,
             rows,
+            review: self.notes.review(),
         }
     }
 
@@ -170,6 +180,7 @@ impl Session {
             kind: row.kind,
             text: row.text.clone(),
             time: row.time,
+            notes: self.notes.of(id).to_vec(),
         })
     }
 
@@ -219,6 +230,66 @@ impl Session {
             self.set_fields(author, edits, base)?;
         }
         Ok(count)
+    }
+
+    /// Puts suggestions into the script. Undo takes all of them back at once.
+    pub fn accept(&mut self, author: &ClientId, chosen: &Chosen) -> Reported<()> {
+        let edits = self.accepting(chosen)?;
+        // A suggestion is only there while the text is the one that it was made for.
+        self.commit(author, edits, Ver::MAX)
+    }
+
+    pub fn accepting(&mut self, chosen: &Chosen) -> Reported<Vec<Edit>> {
+        let texts = self.notes.accept(chosen)?.into_iter();
+        let edits = texts.map(|(id, text)| Edit::Field(FieldEdit::SetText { id, text }));
+        let edits: Vec<_> = edits.collect();
+        if added_bytes(&edits) > MAX_ADDED_BYTES {
+            return Err(TOO_MUCH.to_owned());
+        }
+        Ok(edits)
+    }
+
+    pub fn dismiss(&mut self, chosen: &Chosen) -> Reported<()> {
+        self.notes.dismiss(chosen)
+    }
+
+    /// Leaves out what is about a text that a row does not have anymore.
+    pub fn write_notes(&mut self, plugin: &PluginId, found: Vec<RowNotes>) -> Reported<()> {
+        for notes in found {
+            let row = notes.row;
+            let current = self.script.rows().get(row).map(|row| &row.text);
+            if current == Some(&notes.text) {
+                self.notes.write(plugin, notes)?;
+                self.follow(row);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn order(&self) -> Arc<Vec<RowId>> {
+        self.order.clone()
+    }
+
+    pub(crate) fn list(&self, query: &NotesQuery) -> Listing {
+        self.notes.list(&query.filter, self.order())
+    }
+
+    pub(crate) fn fill(&self, page: &mut NotesPage, places: Vec<(usize, RowId, u64)>) {
+        let listed = places.into_iter().filter_map(|(index, row, id)| {
+            let note = self.notes.of(row).iter().find(|note| note.id == id)?;
+            Some(ListedNote {
+                index,
+                row,
+                text: self.script.rows().get(row)?.text.clone(),
+                note: note.clone(),
+            })
+        });
+        page.notes = listed.collect();
+    }
+
+    fn follow(&mut self, id: RowId) {
+        let row = self.script.rows().get(id);
+        self.notes.follow(id, row.map(|row| &*row.text));
     }
 
     pub fn insert(
@@ -488,6 +559,11 @@ impl Session {
             {
                 self.touch(*id);
             }
+            match op {
+                Op::SetText { id, .. } | Op::Delete { id } => self.follow(*id),
+                Op::Insert { row, .. } => self.follow(row.id),
+                _ => {}
+            }
         }
         if commit.ops.iter().any(|op| matches!(op, Op::Move { .. })) {
             return self.reindex_moved(commit);
@@ -500,12 +576,12 @@ impl Session {
                     let at = last.filter(|at| self.order.get(*at).copied() == *after);
                     let at = at.or_else(|| after.and_then(|after| self.position(after)));
                     let at = at.map_or(0, |at| at + 1);
-                    self.order.insert(at, row.id);
+                    Arc::make_mut(&mut self.order).insert(at, row.id);
                     last = Some(at);
                 }
                 Op::Delete { id } => {
                     if let Some(at) = self.position(*id) {
-                        self.order.remove(at);
+                        Arc::make_mut(&mut self.order).remove(at);
                     }
                 }
                 Op::Move { .. }
@@ -525,7 +601,7 @@ impl Session {
                 Op::Move { id, after } => touched.extend([*id, after.unwrap_or(RowId::SCRIPT)]),
                 Op::Insert { .. } | Op::Delete { .. } => {
                     let rows = self.script.rows().iter();
-                    self.order = rows.map(|row| row.id).collect();
+                    self.order = Arc::new(rows.map(|row| row.id).collect());
                     return;
                 }
                 _ => {}
@@ -545,7 +621,7 @@ impl Session {
             Some(before) => rows.next(self.order[before]),
             None => rows.first(),
         };
-        let places = self.order[first..end].iter_mut();
+        let places = Arc::make_mut(&mut self.order)[first..end].iter_mut();
         places
             .zip(rows.iter_from(start))
             .for_each(|(place, row)| *place = row.id);
@@ -564,7 +640,7 @@ mod tests {
 
     fn assert_indexed(session: &Session) {
         let rows: Vec<_> = session.script.rows().iter().map(|row| row.id).collect();
-        assert_eq!(session.order, rows);
+        assert_eq!(*session.order, rows);
     }
 
     fn texts(session: &Session) -> Vec<Box<str>> {
@@ -773,7 +849,7 @@ mod tests {
             (row.text, row.time),
             ("a b c".into(), Time::new(start, end).unwrap())
         );
-        assert_eq!(session.order, [first]);
+        assert_eq!(*session.order, [first]);
         session.undo(&author).unwrap();
         assert_eq!(texts(&session), ["a", "b c"].map(Box::from));
     }

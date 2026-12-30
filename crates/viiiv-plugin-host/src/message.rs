@@ -9,8 +9,9 @@ use crate::error::{Error, Result};
 use crate::export::{Export, ExportPart, ExportStep, Piece, Voice};
 use crate::folder::{Folders, Place, is_portable_name};
 use crate::http::{Endpoint, HttpCall};
-use crate::job::{Job, Task};
+use crate::job::{CloudCall, Job, Task};
 use crate::manifest::{Capability, Command, Folder, Manifest};
+use crate::note::{Check, CheckStep, RowNotes, Skipped};
 use crate::settings::Grant;
 use crate::surface::{Scope, Surface, View};
 
@@ -18,6 +19,7 @@ const MAX_WRITES: usize = 1_000;
 const MAX_NEW_ROWS: usize = 10_000;
 const MAX_ROWS: usize = 1_000;
 const MAX_JOBS: usize = 16;
+const MAX_NOTES: usize = 4_000;
 const MAX_INPUT_BYTES: usize = 4 << 20;
 /// Rows that a view of the script has before and after the one where the person is.
 const ROWS_BEFORE: usize = 25;
@@ -63,6 +65,10 @@ pub enum Event {
     },
     /// Asks for `Reply::part`.
     Export(ExportStep),
+    /// Asks for one of `Reply::jobs` or none.
+    Check(CheckStep),
+    /// Asks for `Reply::notes`.
+    Checked(CheckStep, std::result::Result<String, String>),
 }
 
 impl Event {
@@ -93,6 +99,8 @@ impl Seen {
             api::Event::Rows(rows) => rows,
             api::Event::JobFinished(event) => event.row.into_iter().collect(),
             api::Event::Export(event) => event.rows.into_iter().map(|row| row.row).collect(),
+            api::Event::Check(event) => event.rows,
+            api::Event::Checked(event) => event.rows,
         };
         Self {
             rows,
@@ -101,8 +109,12 @@ impl Seen {
     }
 
     fn check(&self, id: u64) -> Result<RowId> {
-        if self.rows.iter().any(|row| row.id == id) {
-            return Ok(RowId(id));
+        self.row(id).map(|row| RowId(row.id))
+    }
+
+    fn row(&self, id: u64) -> Result<&api::Row> {
+        if let Some(row) = self.rows.iter().find(|row| row.id == id) {
+            return Ok(row);
         }
         let reason = format!("row {id} did not come with the event");
         Err(Error::InvalidRequest(reason))
@@ -136,6 +148,8 @@ pub struct Reply {
     pub reads: Vec<RowRange>,
     pub jobs: Vec<Job>,
     pub part: Option<ExportPart>,
+    pub notes: Vec<RowNotes>,
+    pub skipped: Vec<Skipped>,
 }
 
 /// What one loaded plugin may see and do.
@@ -230,6 +244,11 @@ impl Access {
         })
     }
 
+    fn rows(&self, budget: &mut Budget, script: &Script, ids: Vec<RowId>) -> Result<Vec<api::Row>> {
+        let rows = ids.into_iter().map(|id| self.row(budget, script, id));
+        rows.collect()
+    }
+
     pub(crate) fn settings(&self, budget: &mut Budget, script: &Script) -> Result<Vec<api::Ext>> {
         if self.grant.approved.contains(&Capability::ManageSettings) {
             return self.ext(budget, script, RowId::SCRIPT, script.namespaces());
@@ -293,9 +312,7 @@ impl Access {
                 },
             }),
             Event::Rows(range) => {
-                let rows = range.ids(script.rows()).into_iter();
-                let rows = rows.map(|id| self.row(budget, script, id));
-                api::Event::Rows(rows.collect::<Result<_>>()?)
+                api::Event::Rows(self.rows(budget, script, range.ids(script.rows()))?)
             }
             Event::JobFinished { id, row, output } => {
                 let row = row.map(|row| self.row(budget, script, row)).transpose()?;
@@ -324,6 +341,18 @@ impl Access {
                     is_last: step.is_last,
                 })
             }
+            Event::Check(CheckStep { options, rows }) => {
+                let rows = self.rows(budget, script, rows)?;
+                api::Event::Check(api::CheckRows { options, rows })
+            }
+            Event::Checked(CheckStep { options, rows }, output) => {
+                let rows = self.rows(budget, script, rows)?;
+                api::Event::Checked(api::CheckedRows {
+                    options,
+                    rows,
+                    output,
+                })
+            }
         })
     }
 
@@ -339,16 +368,22 @@ impl Access {
     }
 
     pub(crate) fn is_current(&self, script: &Script, seen: &Seen) -> bool {
-        let mut budget = Budget::default();
-        let mut is_same_row = |row: &api::Row| {
-            let current = self.row(&mut budget, script, RowId(row.id));
-            current.is_ok_and(|current| current == *row)
-        };
-        seen.rows.iter().all(&mut is_same_row)
+        self.unchanged(script, seen).count() == seen.rows.len()
             && seen.settings.as_ref().is_none_or(|settings| {
                 let current = self.settings(&mut Budget::default(), script);
                 current.is_ok_and(|current| current == *settings)
             })
+    }
+
+    /// The rows of `seen` that are still the same.
+    pub(crate) fn unchanged(&self, script: &Script, seen: &Seen) -> impl Iterator<Item = RowId> {
+        let mut budget = Budget::default();
+        seen.rows.iter().filter_map(move |row| {
+            let current = self.row(&mut budget, script, RowId(row.id));
+            current
+                .is_ok_and(|current| current == *row)
+                .then_some(RowId(row.id))
+        })
     }
 
     pub(crate) fn reply(
@@ -362,8 +397,11 @@ impl Access {
             api::Event::Export(step) => Some(step.is_last),
             _ => None,
         };
+        let is_check = matches!(event, api::Event::Check(_));
+        let is_checked = matches!(event, api::Event::Checked(_));
         let count = requests.len();
         let mut new_rows = 0;
+        let mut noted = 0;
         let mut reply = Reply {
             seen: Seen::of(event, context),
             ..Reply::default()
@@ -416,7 +454,8 @@ impl Access {
                 api::Request::ReadRows(range) => reply.reads.push(range.try_into()?),
                 api::Request::StartJob(job) => {
                     job.row.map(|row| reply.seen.check(row)).transpose()?;
-                    reply.jobs.push(self.job(job)?);
+                    let job = self.job(job, &reply.seen)?;
+                    reply.jobs.push(job);
                 }
                 api::Request::ExportPart(part) => {
                     if !part.head.is_empty() && last_step != Some(true) {
@@ -430,10 +469,37 @@ impl Access {
                         head: part.head,
                     });
                 }
+                api::Request::WriteNotes(api::RowNotes {
+                    row,
+                    category,
+                    notes,
+                }) => {
+                    noted += notes.len();
+                    let row = reply.seen.row(row)?;
+                    reply.notes.push(RowNotes::new(row, category, notes)?);
+                }
+                api::Request::Skip(skipped) => reply.skipped.push(Skipped::new(skipped)?),
             }
         }
         if reply.part.is_some() != last_step.is_some() || last_step.is_some() && count != 1 {
             let reason = "an export takes one part and nothing else".to_owned();
+            return Err(Error::InvalidRequest(reason));
+        }
+        let is_question = match reply.jobs.as_slice() {
+            [] => true,
+            [job] => job.row.is_none() && matches!(job.task, Task::Http(_) | Task::Cloud(_)),
+            _ => false,
+        };
+        if is_check && !(is_question && count == reply.jobs.len() + reply.skipped.len()) {
+            let reason = "a check takes one job that asks a server".to_owned();
+            return Err(Error::InvalidRequest(reason));
+        }
+        if is_checked && count != reply.notes.len() + reply.skipped.len() {
+            let reason = "a check takes only notes at its end".to_owned();
+            return Err(Error::InvalidRequest(reason));
+        }
+        if !is_check && !is_checked && !reply.skipped.is_empty() {
+            let reason = "only a check has lines to skip".to_owned();
             return Err(Error::InvalidRequest(reason));
         }
         let rows = reply
@@ -445,6 +511,7 @@ impl Access {
             (new_rows, MAX_NEW_ROWS, "new rows"),
             (rows.sum(), MAX_ROWS, "rows"),
             (reply.jobs.len(), MAX_JOBS, "jobs"),
+            (reply.notes.len().max(noted), MAX_NOTES, "notes"),
         ] {
             if count > max {
                 return Err(Error::InvalidRequest(format!("too many {what}")));
@@ -482,7 +549,7 @@ impl Access {
     }
 
     /// A request that does not fit the declaration is a flaw of the plugin, so it is found even without approval.
-    fn job(&self, api::Job { id, row, task }: api::Job) -> Result<Job> {
+    fn job(&self, api::Job { id, row, task }: api::Job, seen: &Seen) -> Result<Job> {
         let (capability, task) = match task {
             api::Task::RunCommand(call) => {
                 let is_named = |command: &Command| command.name == call.command;
@@ -504,6 +571,29 @@ impl Access {
                 (Some(capability), Task::Http(call))
             }
             api::Task::Export(call) => (None, self.export(row, call)?),
+            api::Task::SendCloud(call) => {
+                let mut declared = self.manifest.capabilities.iter();
+                let capability = declared
+                    .find(|it| it.cloud().is_some_and(|paths| paths.contains(&call.path)))
+                    .ok_or_else(|| {
+                        Error::InvalidRequest(format!("{:?} is not declared", call.path))
+                    })?;
+                let body = ExtValue::parse(call.body).map_err(invalid)?;
+                let path = call.path;
+                (Some(capability), Task::Cloud(CloudCall { path, body }))
+            }
+            api::Task::Check(api::CheckCall {
+                title,
+                options,
+                rows,
+            }) => {
+                if row.is_some() {
+                    return Err(Error::InvalidRequest("a check has no row".to_owned()));
+                }
+                let rows = rows.into_iter().map(|row| seen.check(row));
+                let check = Check::new(title, options, rows.collect::<Result<_>>()?)?;
+                (None, Task::Check(check))
+            }
         };
         capability.map_or(Ok(()), |capability| self.require(capability))?;
         Ok(Job {

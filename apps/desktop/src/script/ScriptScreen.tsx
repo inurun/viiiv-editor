@@ -30,6 +30,7 @@ import { createDraft } from "./draft";
 import { useFind, type Jump } from "./find";
 import { FindBar, FindPanel } from "./FindPanel";
 import { neighbour } from "./moves";
+import { NotesPanel } from "./NotesPanel";
 import { Outline } from "./Outline";
 import { withPosition, type Playback } from "./playback";
 import { PlaybackBar } from "./PlaybackBar";
@@ -42,7 +43,7 @@ import { SelectionBar } from "./SelectionBar";
 const NOTHING = createSelection();
 const NO_VOICES = createValue<Voices | null>(null);
 
-export type BottomTab = "timeline" | "find";
+export type BottomTab = "timeline" | "issues" | "suggestions" | "find";
 
 type Props = {
   workspace: Workspace;
@@ -72,6 +73,7 @@ export function ScriptScreen(props: Props) {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const speakers = useSpeakers();
   const canInspect = useIsDeclared("inspector");
+  const { issues, suggestions } = useValue(workspace.review);
 
   const jump: Jump = ({ index, id }) => {
     if (list.current) list.current.scrollTop = index * ROW_HEIGHT;
@@ -80,6 +82,8 @@ export function ScriptScreen(props: Props) {
   const find = useFind(session, jump);
   const marked = isFinding || bottom === "find" ? find.found : "";
   useEffect(() => wanted.set(marked), [wanted, marked]);
+
+  const reviewed = { workspace, isOnline, jump, getPlugins };
 
   // The form moves in the next render.
   const write = () =>
@@ -322,6 +326,18 @@ export function ScriptScreen(props: Props) {
               id: "timeline",
               label: SURFACES["bottom-panel"],
               content: <Timeline isOnline={isOnline} session={session} workspace={workspace} />,
+            },
+            {
+              id: "issues",
+              label: "Issues",
+              count: issues,
+              content: <NotesPanel {...reviewed} kind="issue" />,
+            },
+            {
+              id: "suggestions",
+              label: "Suggestions",
+              count: suggestions,
+              content: <NotesPanel {...reviewed} kind="suggestion" />,
             },
             ...(session
               ? [{ id: "find", label: "Find", content: <FindPanel find={find} jump={jump} /> }]

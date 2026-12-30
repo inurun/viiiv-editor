@@ -58,6 +58,14 @@ fn every_flaw_is_reported() {
         ("two-parts", "one part"),
         ("early-head", "head before"),
         ("foreign-voice", "voice of row"),
+        ("stray-skip", "only a check"),
+        ("stray-write", "a check takes"),
+        ("foreign-note", "did not come with"),
+        ("far-note", "range 0 to"),
+        ("hidden-note", "category"),
+        ("many-notes", "too many notes"),
+        ("row-check", "did not come with"),
+        ("other-cloud", "not declared"),
         ("export-row", "export of"),
         ("export-escape", "export of"),
     ] {
@@ -73,6 +81,7 @@ fn every_flaw_is_reported() {
         "claims-built-in",
         "official-id",
         "foreign-server",
+        "cloud",
         "shell",
         "foreign-shortcut",
     ] {

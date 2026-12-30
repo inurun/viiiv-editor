@@ -1,20 +1,22 @@
 import type { UiNode } from "@viiiv/ui-tree";
 
+import type { Note } from "./notes.ts";
 import type { Time, TimeEnd } from "./time.ts";
 
 export type Kind = "line" | "section";
-// `time` is missing if neither its start nor its end is set.
-export type Row = { id: number; kind: Kind; text: string; time?: Time };
+// `time` is missing if neither its start nor its end is set, and `notes` if there are none.
+export type Row = { id: number; kind: Kind; text: string; time?: Time; notes?: Note[] };
 
 export const SURFACES = {
   "speaker-picker": "Speakers",
   "line-form": "Line form",
   "line-row": "Line marks",
-  "line-popover": "Suggestions",
+  "line-popover": "Proposals",
   inspector: "Inspector",
   drawer: "Fine-tune",
   "bottom-panel": "Timeline",
   "timeline-track": "Tracks",
+  "review-panel": "Checks",
   "mode-view": "Mode",
   "export-target": "Export",
   "settings-page": "Script settings",

@@ -554,7 +554,8 @@ impl State {
             Capability::ReadExt(_)
             | Capability::ManageSettings
             | Capability::ReadVoices
-            | Capability::RunCommand(_) => None,
+            | Capability::RunCommand(_)
+            | Capability::CallCloud(_) => None,
         });
         let surfaces: Vec<_> = manifest.surfaces.iter().copied().collect();
         PluginView {

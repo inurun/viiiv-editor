@@ -147,6 +147,11 @@ impl Plugin {
         self.access.is_current(script, seen)
     }
 
+    /// The rows of `seen` that are still the same.
+    pub fn unchanged(&self, script: &Script, seen: &Seen) -> Vec<RowId> {
+        self.access.unchanged(script, seen).collect()
+    }
+
     /// Performs `Reply::data`.
     pub fn write_data(&self, value: Option<ExtValue>) -> io::Result<()> {
         let value = value.map(|value| value.as_json().to_owned());

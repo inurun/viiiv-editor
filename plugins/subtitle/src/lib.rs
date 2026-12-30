@@ -187,7 +187,7 @@ impl Guest for Subtitle {
             }
             Event::JobFinished(result) => finish(result, Data::of(&context)),
             Event::Export(rows) => Ok(vec![Request::ExportPart(export(rows)?)]),
-            Event::Rows(_) => Ok(Vec::new()),
+            Event::Rows(_) | Event::Check(_) | Event::Checked(_) => Ok(Vec::new()),
         }
     }
 }

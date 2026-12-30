@@ -4,6 +4,8 @@ export type Capability =
   | "manage-settings"
   | "read-voices"
   | { "read-ext": string }
+  // Paths of the viiiv Cloud.
+  | { "call-cloud": string[] }
   | {
       "run-command": {
         name: string;
@@ -36,7 +38,7 @@ export type Endpoint = { name: string; declared: string; origin: string };
 
 export type Tier = "built-in" | "official" | "verified" | "third-party";
 
-export type Category = "speakers" | "visuals" | "export" | "other";
+export type Category = "speakers" | "visuals" | "writing" | "export" | "other";
 
 // `surfaces` is empty if the Catalog does not say. `sha256` names exactly this offer when it is installed.
 export type Offer = {
@@ -112,6 +114,7 @@ export const TIERS: Record<Tier, string> = {
 export const CATEGORIES: Record<Category, string> = {
   speakers: "Speakers",
   visuals: "Visuals",
+  writing: "Writing",
   export: "Export",
   other: "Other",
 };

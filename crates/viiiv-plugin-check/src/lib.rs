@@ -5,8 +5,8 @@ use viiiv_core::{
     ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, NewRow, RowId, Script, Time,
 };
 use viiiv_plugin_host::{
-    Answer, Audio, Error, Event, ExportStep, Failure, Folders, Grant, Installed, Limits, Manifest,
-    Plugin, Reply, Result, Runtime, Scope, SlotValue, Surface, Switch, TextField, Tier,
+    Answer, Audio, CheckStep, Error, Event, ExportStep, Failure, Folders, Grant, Installed, Limits,
+    Manifest, Plugin, Reply, Result, Runtime, Scope, SlotValue, Surface, Switch, TextField, Tier,
     ToggleGroup, UiKind, UiTree, View, Voice,
 };
 use wit_component::ComponentEncoder;
@@ -153,6 +153,7 @@ impl Check<'_> {
             }
         }
         self.export(&ids)?;
+        self.review(&ids)?;
         for output in [Ok(String::new()), Err("failed".to_owned())] {
             for row in [None, self.script.rows().last()] {
                 let (id, output) = ("\0unknown".to_owned(), output.clone());
@@ -203,6 +204,22 @@ impl Check<'_> {
                 };
                 state = reply.part.and_then(|part| part.state);
             }
+        }
+        Ok(())
+    }
+
+    /// Any plugin can get these, with options that it may never have written.
+    fn review(&mut self, ids: &[RowId]) -> Result<()> {
+        for options in JSON_SAMPLES {
+            let step = CheckStep {
+                options: options.to_owned(),
+                rows: ids.to_vec(),
+            };
+            self.update(Event::Check(step.clone()))?;
+            for output in JSON_SAMPLES.map(|json| Ok(json.to_owned())) {
+                self.update(Event::Checked(step.clone(), output))?;
+            }
+            self.update(Event::Checked(step, Err("failed".to_owned())))?;
         }
         Ok(())
     }

@@ -1,8 +1,8 @@
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
 import { Fragment, type ReactNode } from "react";
 
-// `group` stands above the first tab that has it.
-export type Tab = { id: string; label: string; group?: string; content: ReactNode };
+// `count` stands behind the label if there is something. `group` stands above the first tab that has it.
+export type Tab = { id: string; label: string; count?: number; group?: string; content: ReactNode };
 
 export const Tabs = ({
   label,
@@ -41,6 +41,12 @@ export const Tabs = ({
             )}
             <BaseTabs.Tab className="tab" value={tab.id}>
               {tab.label}
+              {!!tab.count && (
+                <>
+                  {" "}
+                  <span className="note">{tab.count.toLocaleString("en-US")}</span>
+                </>
+              )}
             </BaseTabs.Tab>
           </Fragment>
         ))}

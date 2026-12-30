@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockRea
 use serde::Serialize;
 use viiiv_core::{Body, ClientId, Commit, Edit, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
-    Account, Change, Desk, NO_SCRIPT, Permit, Place, ProjectId, Reported, RowView, ScriptId,
-    ScriptKey, Seat, describe, last_of,
+    Account, Change, Desk, NO_SCRIPT, NotesQuery, Permit, Place, ProjectId, Reported, Review,
+    RowView, ScriptId, ScriptKey, Seat, describe, last_of,
 };
 use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, View};
 
@@ -19,7 +19,8 @@ use crate::link::Frames;
 use crate::remote::Remote;
 use crate::store::DeviceKey;
 use crate::wire::{
-    FromDevice, Manage, PluginWork, Request, RowsWork, Shared, ToDevice, Work, artifact_header,
+    FromDevice, Manage, NotesWork, PluginWork, Request, RowsWork, Shared, ToDevice, Work,
+    artifact_header,
 };
 
 const ARTIFACT_PART_BYTES: u64 = 48 << 10;
@@ -143,6 +144,7 @@ enum Input {
         row: Option<RowId>,
         held: Vec<RowId>,
         views: Vec<View>,
+        notes: Option<NotesQuery>,
     },
     Request(Request),
     Create(u32, Create),
@@ -256,10 +258,12 @@ impl Guest {
             has_stale_panel,
             range: (0, 0),
             held: Vec::new(),
+            query: None,
             author: None,
             shows: 0,
             place: None,
             shown: Shown::default(),
+            notes: Vec::new(),
             people: Vec::new(),
             access: Vec::new(),
         };
@@ -287,6 +291,7 @@ impl Guest {
                 row,
                 held,
                 views,
+                notes,
             } => Input::Show {
                 at,
                 start,
@@ -295,6 +300,7 @@ impl Guest {
                 row,
                 held,
                 views,
+                notes,
             },
             FromDevice::CreateScript {
                 id,
@@ -421,6 +427,7 @@ struct Shown {
     rows: HashMap<RowId, RowView>,
     gone: Vec<RowId>,
     history: History,
+    review: Review,
 }
 
 /// Commits what the person does and keeps the rows of the device up to date.
@@ -433,12 +440,15 @@ struct Rows {
     range: (usize, usize),
     /// Rows that the device refers to.
     held: Vec<RowId>,
+    /// What the device lists.
+    query: Option<NotesQuery>,
     /// Who the device is at the script that it shows.
     author: Option<ClientId>,
     shows: u64,
     /// At the script that the device shows.
     place: Option<Place>,
     shown: Shown,
+    notes: Vec<u8>,
     people: Vec<u8>,
     access: Vec<u8>,
 }
@@ -460,7 +470,9 @@ impl Rows {
                     row,
                     held,
                     views,
+                    notes,
                 } => {
+                    self.query = notes;
                     self.range = (start, count);
                     self.held = held;
                     self.author = self.author_of(&client);
@@ -565,6 +577,7 @@ impl Rows {
     fn leave(&mut self) {
         self.place = None;
         self.shown = Shown::default();
+        self.notes.clear();
         *self.stage.showing() = None;
     }
 
@@ -686,6 +699,8 @@ impl Rows {
             };
             (window, selected, session.gone(&self.held), history)
         });
+        let query = self.query.as_ref().filter(|_| view.is_ok());
+        let page = query.and_then(|query| Some((query, seat.notes(query).ok()?)));
         // The grant may have changed while this waited for the script.
         if !self.stage.may_show(at) {
             self.close(at, NOT_SHARED.to_owned());
@@ -713,7 +728,12 @@ impl Rows {
             && new.is_empty()
             && gone == self.shown.gone
             && history == self.shown.history
+            && window.review == self.shown.review
             && (window.start, window.total) == (self.shown.start, self.shown.total);
+        if let Some((query, page)) = page {
+            let notes = ToDevice::Notes { at, query, page };
+            self.stage.send_new(&mut self.notes, &notes);
+        }
         if is_same && !is_asked {
             return;
         }
@@ -728,6 +748,7 @@ impl Rows {
             gone: &gone,
             can_undo: history.can_undo,
             can_redo: history.can_redo,
+            review: &window.review,
         });
         self.shown = Shown {
             at: Some(at.clone()),
@@ -737,6 +758,7 @@ impl Rows {
             rows,
             gone,
             history,
+            review: window.review,
         };
     }
 
@@ -758,8 +780,13 @@ impl Rows {
         // Tells more than that the request was refused.
         let mut reason = None;
         // The edits of `rows` are made once the script is locked.
+        let mut notes = None;
         let (body, rows, plugin) = match action.into() {
             Work::Commit(body) => (body, None, None),
+            Work::Notes(work) => {
+                notes = Some(work);
+                (Body::Effect { inputs: Vec::new() }, None, None)
+            }
             Work::Rows(rows) => (Body::Edit(Vec::new()), Some(rows), None),
             Work::Plugin(plugin, work) => {
                 if let PluginWork::Slots(change) = &work {
@@ -818,9 +845,16 @@ impl Rows {
                     }));
                 }
                 let handled = session.receive(&author, request);
-                handled.map_err(|error| describe(&error))
-            });
-            handled.map(|handled| (handled, seat))
+                let handled = handled.map_err(|error| describe(&error))?;
+                if let (Handled::RunEffect, Some(NotesWork::Dismiss(chosen))) = (&handled, &notes) {
+                    session.dismiss(chosen)?;
+                }
+                Ok(handled)
+            })?;
+            if let (Handled::RunEffect, Some(NotesWork::StopCheck(plugin))) = (&handled, &notes) {
+                seat.stop_check(plugin)?;
+            }
+            Ok((handled, seat))
         });
         let result = match (handled, plugin) {
             (Ok((Handled::RunEffect, seat)), Some((plugin, work))) => {

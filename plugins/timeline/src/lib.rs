@@ -115,7 +115,11 @@ impl Guest for Timeline {
                 }
                 Err(format!("unknown input: {slot}"))
             }
-            Event::Rows(_) | Event::JobFinished(_) | Event::Export(_) => Ok(Vec::new()),
+            Event::Rows(_)
+            | Event::JobFinished(_)
+            | Event::Export(_)
+            | Event::Check(_)
+            | Event::Checked(_) => Ok(Vec::new()),
         }
     }
 }

@@ -422,11 +422,7 @@ impl Account {
     }
 
     /// Asks the API as the person. Whoever needs it goes through here and never sees a token.
-    pub fn call<T: DeserializeOwned>(
-        &self,
-        path: &'static str,
-        body: &Value,
-    ) -> Result<T, NoToken> {
+    pub fn call<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T, NoToken> {
         let token = self.token(Resource::Api)?;
         let answer = self.cloud.api(path, body, &token);
         let may_be_old = match &answer {
@@ -686,4 +682,4 @@ impl Account {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -19,6 +19,7 @@ import {
   createScript,
   createShows,
   type CurrentMessage,
+  type NotesMessage,
   type PanelMessage,
   type PeopleMessage,
   type ReplyMessage,
@@ -41,6 +42,7 @@ export type Access = { role: Role; canCreateProjects: boolean; projects: SharedP
 type Message =
   | RowsMessage
   | PanelMessage
+  | NotesMessage
   | CurrentMessage
   | PeopleMessage
   | ReplyMessage
@@ -183,6 +185,9 @@ export function connectHost({
         return;
       case "panel":
         current?.receivePanel(message);
+        return;
+      case "notes":
+        current?.receiveNotes(message);
         return;
       case "current":
         current?.receiveCurrent(message);

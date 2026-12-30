@@ -24,6 +24,7 @@ const WASM_LIMIT: Duration = Duration::from_mins(3);
 #[serde(rename_all = "kebab-case")]
 pub enum Category {
     Speakers,
+    Writing,
     Visuals,
     Export,
     /// Also one that only a newer app knows.
@@ -38,6 +39,8 @@ impl Category {
             Self::Speakers
         } else if surfaces.contains(&Surface::ExportTarget) {
             Self::Export
+        } else if surfaces.contains(&Surface::ReviewPanel) {
+            Self::Writing
         } else {
             Self::Other
         }

@@ -13,6 +13,8 @@ export const COMMAND_WARNING =
 export const runsCommand = (capabilities: readonly Capability[]) =>
   capabilities.some((capability) => typeof capability === "object" && "run-command" in capability);
 
+const CLOUD_TARGET = "text of this Script to the viiiv Cloud with your account";
+
 const PLAIN = {
   "manage-settings": "Read and change the settings of every Plugin in this Script",
   "read-voices": "Read audio made by other Plugins",
@@ -27,6 +29,9 @@ export function partsOf(capability: Capability, endpoints: readonly Endpoint[]) 
   }
   if ("read-ext" in capability) {
     return { verb: "Read", target: `Data of ${capability["read-ext"]}`, detail: "" };
+  }
+  if ("call-cloud" in capability) {
+    return { verb: "Send", target: CLOUD_TARGET, detail: capability["call-cloud"].join(", ") };
   }
   const whole = describe(capability, endpoints);
   if ("run-command" in capability) {
@@ -43,6 +48,9 @@ export function partsOf(capability: Capability, endpoints: readonly Endpoint[]) 
 export function describe(capability: Capability, endpoints: readonly Endpoint[]) {
   if (typeof capability === "string") return PLAIN[capability];
   if ("read-ext" in capability) return `Read data of ${capability["read-ext"]}`;
+  if ("call-cloud" in capability) {
+    return `Send ${CLOUD_TARGET} (${capability["call-cloud"].join(", ")})`;
+  }
   if ("run-command" in capability) {
     const { program, args, folder } = capability["run-command"];
     const shown = args.map((arg) => {

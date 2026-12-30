@@ -30,6 +30,7 @@ const hostRow = (id: number) => ({
   id,
   kind: "line",
   text: edited.get(id) ?? `line ${id}`,
+  ...(host.notes.has(id) && { notes: host.notes.get(id) }),
   ...(times.has(id) && { time: times.get(id) }),
 });
 
@@ -40,6 +41,8 @@ const host = vi.hoisted(() => ({
   tell: (() => {}) as (news: string) => void,
   panelGate: Promise.resolve() as Promise<unknown>,
   marks: "mark",
+  notes: new Map<number, object[]>(),
+  review: { issues: 0, suggestions: 0, checks: [] as object[] },
   insertGate: Promise.resolve() as Promise<unknown>,
   order: Array.from({ length: 50_000 }, (_, at) => at + 1),
 }));
@@ -128,6 +131,7 @@ vi.mock("@tauri-apps/api/core", () => {
           gone: [],
           canUndo: true,
           canRedo: false,
+          review: host.review,
         };
       }
       if (command === "store") {
@@ -316,17 +320,36 @@ test("what plugins say about the lines re-renders no row", async () => {
   expect(renders).toEqual([]);
 });
 
-test("a suggestion is taken from the line without rendering any row", async () => {
+test("a proposal is taken from the line without rendering any row", async () => {
   await settle(() => field(22).focus());
   renders.length = 0;
   host.sent.length = 0;
-  await settle(() => button("Suggestions 1").click());
+  await settle(() => button("Proposals 1").click());
   expect(document.querySelector(".popover")!.textContent).toContain("shorter");
   await settle(() => button("Apply").click());
   expect(host.sent).toMatchObject([
     { view: { surface: "line-popover", row: 22 }, plugin: PLUGIN, action: "take" },
   ]);
   expect(renders).toEqual([]);
+});
+
+test("what a check finds re-renders only its row, and marks it", async () => {
+  await settle(() => field(22).focus());
+  renders.length = 0;
+  const note = { id: 1, plugin: PLUGIN, category: "Typos", message: "Misspelled word" };
+  host.notes.set(24, [{ ...note, start: 0, end: 4, replacement: "Line" }]);
+  host.review = { issues: 0, suggestions: 1, checks: [] };
+  await settle(() => host.tell("content"));
+  expect(renders).toEqual([24]);
+  expect(entry(24).querySelector(".noted .suggestion")!.textContent).toBe("line");
+  expect(entry(24).querySelector(".note-card")).toBeNull();
+  await settle(() => field(24).focus());
+  expect(entry(24).querySelector(".note-card")!.textContent).toContain("Line 24Misspelled word");
+  host.notes.clear();
+  host.review = { issues: 0, suggestions: 0, checks: [] };
+  await settle(() => host.tell("content"));
+  expect(entry(24).querySelector(".noted, .note-card")).toBeNull();
+  await settle(() => field(22).focus());
 });
 
 test("a time at the left of a line opens the field that changes it", async () => {

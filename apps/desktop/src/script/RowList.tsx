@@ -47,6 +47,7 @@ import type { Draft } from "./draft";
 import { DraftForm } from "./DraftForm";
 import { Highlight } from "./Highlight";
 import { LineForm } from "./LineForm";
+import { NoteCard, NoteMarks } from "./Notes";
 import { createMoves, drag, neighbour, useIsMoving, type Moves } from "./moves";
 import { useIsPicked, usePicks, type Picks } from "./picks";
 
@@ -419,6 +420,8 @@ const Line = memo(function Line({
   if (!row) return null;
   const isLine = row.kind === "line";
   const text = (slot?.value as string | undefined) ?? row.text;
+  // They are about the text that the Host has.
+  const notes = text === row.text ? row.notes : undefined;
   return (
     <div
       className={`entry ${row.kind}${isSelected ? " selected" : ""}${isMoving ? " moving" : ""}${isHeard ? " heard" : ""}`}
@@ -464,6 +467,7 @@ const Line = memo(function Line({
           readOnly={!isOnline}
           value={text}
         />
+        {notes && <NoteMarks notes={notes} text={text} />}
         <Highlight text={text} wanted={wanted} />
       </span>
       <div className="tail">
@@ -485,6 +489,9 @@ const Line = memo(function Line({
         ) : (
           <LineForm actions={actions} row={row} speakers={speakers} workspace={workspace} />
         ))}
+      {isSelected && isOnline && notes && (
+        <NoteCard id={id} notes={notes} text={text} workspace={workspace} />
+      )}
       {isOnline && (
         <InsertButton
           label={`Insert a line below row ${id}`}

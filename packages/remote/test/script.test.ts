@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { NO_REVIEW } from "@viiiv/client";
+
 import { createScript, createShows, type RowsMessage } from "../src/script.ts";
 
 const at = { projectId: "default", scriptId: "default" };
@@ -33,6 +35,7 @@ function start() {
       gone: [],
       canUndo: false,
       canRedo: false,
+      review: NO_REVIEW,
       ...news,
     });
   load([1, 2]);
@@ -112,4 +115,43 @@ test("several rows are changed by one request, and their texts are told only if 
   assert.equal(error.get(), "");
   assert.equal(await texts([1, 9]), null);
   assert.match(error.get(), /not loaded/);
+});
+
+test("the list of notes is asked for with the rows, and what is chosen in it is sent once", async () => {
+  const { sent, script, load, reply, review, notes, showNotes, accept, dismiss, stopCheck } =
+    start();
+  const query = { kind: "suggestion", category: null, start: 0, count: 100 } as const;
+  const release = showNotes(query);
+  assert.deepEqual((sent.at(-1) as object as { notes: object }).notes, query);
+  const page = { start: 0, total: 0, last: 4, categories: [], notes: [] };
+  script.receiveNotes({ type: "notes", at, query, page });
+  load([1, 2], { review: { issues: 0, suggestions: 3, checks: [] } });
+  assert.deepEqual(notes.get(), { ...page, query });
+  assert.equal(review.get().suggestions, 3);
+
+  const all = { type: "all", kind: "suggestion", category: null, last: 4 } as const;
+  const one = { type: "one", row: 1, id: 2 } as const;
+  const done = [accept(all), dismiss(one)];
+  stopCheck("p");
+  assert.deepEqual(
+    sent.slice(-3).map(({ action }) => action),
+    [
+      { type: "accept", chosen: all },
+      { type: "dismiss", chosen: one },
+      { type: "stopCheck", plugin: "p" },
+    ],
+  );
+  for (const seq of [1, 2, 3]) reply(seq);
+  assert.deepEqual(await Promise.all(done), [true, true]);
+
+  const next = showNotes({ ...query, start: 100 });
+  const count = sent.length;
+  release();
+  assert.equal(sent.length, count);
+  load([1, 2]);
+  next();
+  assert.equal("notes" in sent.at(-1)!, false);
+  // One that was on its way.
+  script.receiveNotes({ type: "notes", at, query, page });
+  assert.equal(notes.get(), null);
 });

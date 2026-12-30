@@ -8,6 +8,8 @@ import {
 } from "@viiiv/client";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
+import type { DevCheck } from "./devNotes";
+
 const NO_FILES = "The development Host writes no files";
 const SAMPLE_RATE = 8_000;
 const MORA_SECONDS = 0.15;
@@ -36,10 +38,17 @@ type Reply = {
   // A file that this Host only pretends to write.
   file?: string;
   job?: () => { ext?: unknown };
+  check?: DevCheck;
 };
 
 // `rows` and `settings` are those of the Script.
-type Scene = { surface: Surface; rows: readonly DevRow[]; settings: Ext };
+type Scene = {
+  surface: Surface;
+  rows: readonly DevRow[];
+  settings: Ext;
+  // The row where the person is.
+  selected?: number | null;
+};
 
 export type DevPlugin = {
   capabilities: Capability[];
@@ -325,6 +334,46 @@ export const voicevox: DevPlugin = {
 };
 
 const seconds = (ms: number | undefined) => (ms === undefined ? "" : String(ms / 1_000));
+
+const CHECKS: Record<string, { category: string; title: string }> = {
+  "check-typos": { category: "Typos", title: "Checking typos" },
+  "check-readings": { category: "Readings", title: "Checking readings" },
+};
+
+export const cloudCheck: DevPlugin = {
+  capabilities: [
+    { "call-cloud": ["/v1/typo/check", "/v1/reading/check"] },
+    { "read-ext": "voicevox" },
+  ],
+  surfaces: ["review-panel"],
+  shortcuts: [
+    shortcut("Check typos", "Mod+Shift+T", "script", "review-panel", "check-typos"),
+    shortcut("Check readings", "Mod+Shift+Y", "script", "review-panel", "check-readings"),
+    shortcut("Check typos in this line", null, "line", "review-panel", "check-typos-line"),
+    shortcut("Check the reading of this line", null, "line", "review-panel", "check-readings-line"),
+  ],
+  render: (_, { selected = null }) => [
+    stack("root", null, "row"),
+    button("check-typos", "root", "Check typos"),
+    button("check-readings", "root", "Check readings"),
+    ...(selected === null
+      ? []
+      : [
+          button("check-typos-line", "root", "Check typos in this line"),
+          button("check-readings-line", "root", "Check the reading of this line"),
+        ]),
+  ],
+  act(_, action, { rows, selected }) {
+    const isLine = action.endsWith("-line");
+    const { category, title } = CHECKS[action.replace(/-line$/, "")]!;
+    const wanted = rows.filter(
+      ({ id, kind, text }) => kind === "line" && text !== "" && (!isLine || id === selected),
+    );
+    if (wanted.length === 0) throw "There is nothing to check";
+    return { check: { category, title, rows: wanted.map(({ id }) => id) } };
+  },
+  setSlot: () => ({}),
+};
 
 export const timeline: DevPlugin = {
   capabilities: [],

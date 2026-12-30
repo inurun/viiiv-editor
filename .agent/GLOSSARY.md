@@ -32,6 +32,10 @@
 | **Artifact**            | 入力から Plugin が生成する、再計算可能な成果物・キャッシュ（合成音声、チェック結果、提案など） |
 | **Input Hash**          | Artifact の新旧判定に使う入力のハッシュ                            |
 | **Accept**              | Artifact の提案や生成物を Persisted（台本や `assets/`）へ確定させる操作  |
+| **チェック** | Plugin が行をまとめて調べ、Issue と Suggestion を返す処理。Host が行を小分けにして渡す |
+| **Issue** | 行の本文の一部か全体への指摘。人が直すか Dismiss する |
+| **Suggestion** | 行の本文の一部を置き換える提案。人が Accept するまで本文は変わらない |
+| **Dismiss** | Issue や Suggestion を、本文を変えずに消す操作 |
 | **Op**                  | 編集操作                                                |
 | **Commit**              | Op を Journal へ確定すること                                |
 | **Undo**                | Commit した編集の取り消し                                    |
@@ -50,10 +54,10 @@
 | **Third-party Plugin** | 上記以外の第三者製 Plugin                                                                                                              |
 | **Plugin ストア**    | アプリ内で Plugin をインストールする UI                                                                                                |
 | **Catalog**          | Plugin ストアが読む、入れられる Plugin の一覧（`plugins.json`） |
-| **カテゴリ** | Plugin ストアで探すための分類（`Speakers`・`Visuals`・`Export`・`Other`）。Catalog が決め、信頼を表す区分とは別 |
+| **カテゴリ** | Plugin ストアで探すための分類（`Speakers`・`Visuals`・`Writing`・`Export`・`Other`）。Catalog が決め、信頼を表す区分とは別 |
 | **ストア外**           | Catalog を通さず、URL かファイルから Plugin を入れること。区分はいつも Third-party |
 | **Manifest**         | Plugin が自分の識別子・区分・名前空間・Surface・Capability・ショートカットを申告する宣言。Host が保存し、使っていない Plugin はこれだけを持つ |
-| **Surface**          | Plugin が UI を表示する場所（`inspector`、`bottom-panel`、`export-target` など 13 種） |
+| **Surface**          | Plugin が UI を表示する場所（`inspector`、`bottom-panel`、`export-target` など 14 種） |
 | **Capability**       | Host が Plugin に許可制で貸し出す外部アクセス手段                                                                                    |
 | **コマンド** | キーで始められる操作。ID は、本体が `core.` か `editor.` で始まる名前、Plugin が `<Plugin の ID>.<名前>` |
 | **ショートカット** | Plugin が Manifest で宣言するコマンド。どの Surface のどのアクションかと、使える場所、候補のキーを持つ |

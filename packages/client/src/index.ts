@@ -21,6 +21,23 @@ export {
   useView,
 } from "./hooks.ts";
 export {
+  describeCheck,
+  kindOf,
+  markNotes,
+  NO_REVIEW,
+  partsAround,
+  shortenStart,
+  type CheckView,
+  type ChosenNotes,
+  type ListedNote,
+  type Note,
+  type NoteKind,
+  type NotesList,
+  type NotesPage,
+  type NotesQuery,
+  type Review,
+} from "./notes.ts";
+export {
   isEmptyView,
   isForOwners,
   isPositionSlot,

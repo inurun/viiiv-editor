@@ -1,11 +1,11 @@
 use std::hint::black_box;
 
 use viiiv_plugin::{
-    Argument, Audio, Button, Canvas, Capability, Command, CommandCall, Context, Direction,
-    Endpoint, Event, ExportCall, ExportPart, ExportRows, ExtWrite, Folder, Guest, HttpCall, Job,
-    Manifest, Method, NewRow, Piece, Request, Route, Row, RowInsert, RowKind, RowRange, Setting,
-    Shortcut, Slider, Subject, Surface, Task, Tier, Time, TimeWrite, UiKind, UiNode, View,
-    VoiceSlice, When,
+    Argument, Audio, Button, Canvas, Capability, CheckCall, CloudCall, Command, CommandCall,
+    Context, Direction, Endpoint, Event, ExportCall, ExportPart, ExportRows, ExtWrite, Folder,
+    Guest, HttpCall, Job, Manifest, Method, NewRow, Note, Piece, Request, Route, Row, RowInsert,
+    RowKind, RowNotes, RowRange, Setting, Shortcut, Skipped, Slider, Subject, Surface, Task, Tier,
+    Time, TimeWrite, UiKind, UiNode, View, VoiceSlice, When,
 };
 
 /// Tests replace these bytes in the built module, so one build covers every flaw.
@@ -73,6 +73,9 @@ impl Guest for Hostile {
                         path: "/".into(),
                     }],
                 })),
+            "cloud" => manifest
+                .capabilities
+                .push(Capability::CallCloud(vec!["/v1/typo/check".into()])),
             "shell" => manifest.capabilities.push(Capability::RunCommand(Command {
                 name: "shell".into(),
                 program: "sh".into(),
@@ -186,6 +189,10 @@ impl Guest for Hostile {
             }
             Event::JobFinished(job) => return job.output.map(|_| Vec::new()),
             Event::Export(step) => return Ok(export(step)),
+            Event::Check(_) | Event::Checked(_) if flaw() == "stray-write" => {
+                return Ok(vec![write(1, None)]);
+            }
+            Event::Check(_) | Event::Checked(_) => return Ok(Vec::new()),
         };
         let job = |command: &str, values: &[&str]| {
             Request::StartJob(Job {
@@ -284,6 +291,37 @@ impl Guest for Hostile {
                     rows: (0..10_001).map(|_| row()).collect(),
                 })]);
             }
+            "stray-skip" => Request::Skip(Skipped {
+                count: 1,
+                reason: "no reason".into(),
+            }),
+            "foreign-note" => note(u64::MAX, 0, "Typos"),
+            "far-note" => note(row, u32::MAX, "Typos"),
+            "hidden-note" => note(row, 0, "\u{202e}"),
+            "many-notes" => {
+                let Request::WriteNotes(mut notes) = note(row, 0, "Typos") else {
+                    return Ok(Vec::new());
+                };
+                notes.notes = vec![notes.notes[0].clone(); 4_001];
+                Request::WriteNotes(notes)
+            }
+            "row-check" => Request::StartJob(Job {
+                id: "job".into(),
+                row: None,
+                task: Task::Check(CheckCall {
+                    title: "Check".into(),
+                    options: "{}".into(),
+                    rows: vec![u64::MAX],
+                }),
+            }),
+            "other-cloud" => Request::StartJob(Job {
+                id: "job".into(),
+                row: None,
+                task: Task::SendCloud(CloudCall {
+                    path: "/v1/anything".into(),
+                    body: "{}".into(),
+                }),
+            }),
             "stray-part" => Request::ExportPart(part(Vec::new())),
             "missing-row" => write(u64::MAX, None),
             "bad-json" => write(row, Some("{".into())),
@@ -291,6 +329,19 @@ impl Guest for Hostile {
         };
         Ok(vec![write(row, Some("1".into())), bad])
     }
+}
+
+fn note(row: u64, end: u32, category: &str) -> Request {
+    Request::WriteNotes(RowNotes {
+        row,
+        category: category.into(),
+        notes: vec![Note {
+            start: 0,
+            end,
+            message: "why".into(),
+            replacement: None,
+        }],
+    })
 }
 
 fn part(pieces: Vec<Piece>) -> ExportPart {

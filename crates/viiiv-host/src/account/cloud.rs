@@ -12,6 +12,8 @@ use viiiv_plugin_host::{Address, agent};
 use crate::account::vault::Token;
 
 const LIMIT: Duration = Duration::from_secs(20);
+/// The API takes up to two minutes for a check.
+const API_LIMIT: Duration = Duration::from_secs(150);
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 const MAX_BODY_BYTES: u64 = 4 << 20;
 const MAX_CODE_CHARS: usize = 64;
@@ -107,7 +109,7 @@ enum Reason {
     Described { code: String },
 }
 
-/// Both servers of viiiv. The paths are fixed in the code, so nothing from outside chooses where a token goes.
+/// Both servers of viiiv. The paths are fixed in the code or declared by an official plugin, so nothing from outside chooses where a token goes.
 pub(crate) struct Cloud {
     auth: Address,
     api: Address,
@@ -165,14 +167,17 @@ impl Cloud {
     /// Asks the API as the person.
     pub(crate) fn api<T: DeserializeOwned>(
         &self,
-        path: &'static str,
+        path: &str,
         body: &Value,
         token: &Token,
     ) -> Result<T, Failure> {
         let base = self.api.as_str().trim_end_matches('/');
-        let request = agent(LIMIT)
+        let request = agent(API_LIMIT)
             .post(format!("{base}{path}"))
             .header("Authorization", format!("Bearer {}", token.expose()))
+            .config()
+            .timeout_connect(Some(CONNECT_LIMIT))
+            .build()
             .content_type("application/json");
         parse(&read(request.send(body.to_string())?)?)
     }

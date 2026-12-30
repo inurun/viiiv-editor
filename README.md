@@ -69,7 +69,7 @@ The app reads two assets of the latest release on GitHub. Without them, everythi
 
 | Asset | Contents |
 | --- | --- |
-| `plugins.json` | Catalog: `{ "format": 1, "plugins": [{ "id", "version", "tier", "name", "description", "category", "surfaces", "url", "sha256" }] }`. `category` is `speakers`, `visuals`, `export` or `other`. `surfaces` must be those of the manifest, and the store shows them before anything is downloaded. Both may be missing. `url` is the packed `.wasm`, absolute or relative to the catalog |
+| `plugins.json` | Catalog: `{ "format": 1, "plugins": [{ "id", "version", "tier", "name", "description", "category", "surfaces", "url", "sha256" }] }`. `category` is `speakers`, `visuals`, `writing`, `export` or `other`. `surfaces` must be those of the manifest, and the store shows them before anything is downloaded. Both may be missing. `url` is the packed `.wasm`, absolute or relative to the catalog |
 | `latest.json` | [Manifest of the Tauri updater](https://v2.tauri.app/plugin/updater/#static-json-file) |
 
 App updates stay off until `plugins.updater.pubkey` in [`tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) is set. The private key never goes into this repository. A release with updates also needs `bundle.createUpdaterArtifacts`, which stays off until the key exists.

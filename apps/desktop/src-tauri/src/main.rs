@@ -16,9 +16,9 @@ use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
-    Account, AccountView, App, Assets, Desk, ExportView, Heard, Keybindings, Match, Panel, Permit,
-    Person, ProjectId, ProjectView, Reported, ScriptId, ScriptKey, ScriptView, Servers,
-    SlotsChange, Store, VoicesView, Window,
+    Account, AccountView, App, Assets, Chosen, Desk, ExportView, Heard, Keybindings, Match,
+    NotesPage, NotesQuery, Panel, Permit, Person, ProjectId, ProjectView, Reported, ScriptId,
+    ScriptKey, ScriptView, Servers, SlotsChange, Store, VoicesView, Window,
 };
 use viiiv_plugin_host::{
     Capability, Event, Keys, Origin, PluginId, SlotValue, Surface, View, WasmHash,
@@ -416,6 +416,55 @@ fn redo(window: WebviewWindow, windows: Here, desk: Managed, script: ScriptId) -
     let seat = windows.seat(window.label(), &desk, script)?;
     let author = author(window.label());
     seat.edit(&author, |session| session.redo(&author))
+}
+
+#[tauri::command(async)]
+fn notes(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    query: NotesQuery,
+) -> Reported<NotesPage> {
+    windows.seat(window.label(), &desk, script)?.notes(&query)
+}
+
+#[tauri::command(async)]
+fn accept_notes(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    chosen: Chosen,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    seat.edit(&author, |session| session.accept(&author, &chosen))
+}
+
+#[tauri::command(async)]
+fn dismiss_notes(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    chosen: Chosen,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.edit(&author(window.label()), |session| session.dismiss(&chosen))
+}
+
+#[tauri::command(async)]
+fn stop_check(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    plugin: PluginId,
+) -> Reported<()> {
+    windows
+        .seat(window.label(), &desk, script)?
+        .stop_check(&plugin)
 }
 
 #[tauri::command(async)]
@@ -854,6 +903,10 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         set_time,
         undo,
         redo,
+        notes,
+        accept_notes,
+        dismiss_notes,
+        stop_check,
         flush,
         panels,
         plugin_action,
@@ -931,6 +984,7 @@ fn main() -> tauri::Result<()> {
                 api: &server("VIIIV_API_URL", Servers::OFFICIAL.api),
             };
             let account = Account::open(&dir, servers, Box::new(|url: &str| browser::open(url)))?;
+            desk.use_account(account.clone());
             let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
             app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
             app.manage(Joined::new(&dir));

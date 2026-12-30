@@ -56,7 +56,7 @@ beforeAll(async () => {
   await hasRows(4);
 });
 
-test("a plugin shows something at every one of the 13 surfaces", async () => {
+test("a plugin shows something at every one of the 14 surfaces", async () => {
   await press("Default Project");
   await press("Store");
   await shows("Everywhere example");
@@ -86,13 +86,16 @@ test("a plugin shows something at every one of the 13 surfaces", async () => {
   await act(async () => field("row 3").focus());
   await seesShort("line-form", ".speakers");
   await sees("inspector");
-  await press("Suggestions 1");
+  await press("Proposals 1");
   await sees("line-popover");
   await press("Fine-tune");
   await sees("drawer");
   await close();
   await sees("bottom-panel");
   await sees("timeline-track");
+  await press("Issues", undefined, "[role=tab]");
+  await sees("review-panel");
+  await press("Timeline", undefined, "[role=tab]");
   await press("Script settings");
   await sees("speaker-picker");
   await press("Everywhere example", dialog(), "[role=tab]");

@@ -150,7 +150,7 @@ impl Guest for AudioExport {
             }
             Event::JobFinished(result) => finish(result),
             Event::Export(rows) => Ok(vec![Request::ExportPart(export(rows)?)]),
-            Event::Rows(_) => Ok(Vec::new()),
+            Event::Rows(_) | Event::Check(_) | Event::Checked(_) => Ok(Vec::new()),
         }
     }
 }

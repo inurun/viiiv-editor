@@ -14,11 +14,13 @@ use viiiv_plugin_host::{
 
 use crate::assets::millis;
 use crate::desk::{Desk, Reported};
+use crate::notes::{CheckState, CheckView, NotesPage, NotesQuery};
 use crate::people::{Change, People, Place, Role};
 use crate::permit::Permit;
 use crate::projects::{ScriptKey, ScriptView};
 use crate::session::{MAX_ADDED_BYTES, RowView, Session, added_bytes, describe};
 
+mod check;
 mod voices;
 
 use voices::{Batch, Voiced};
@@ -28,6 +30,8 @@ const JOB_LIMIT: Duration = Duration::from_mins(5);
 const MAX_RUNNING_JOBS: usize = 16;
 /// The running ones too. A change of as many rows as possible fits.
 const MAX_JOBS: usize = MAX_EVENTS + MAX_RUNNING_JOBS;
+/// The job of every check.
+const CHECK: &str = "\0check";
 /// Jobs that follow each other without a person in between.
 const MAX_CHAINED_JOBS: usize = 8;
 const MAX_ATTEMPTS: usize = 3;
@@ -128,6 +132,7 @@ impl Opened {
             open.running.retain(|running| running.key.plugin != *id);
             open.failures.retain(|(plugin, _), _| plugin != id);
             open.exports.remove(id);
+            open.session.notes.checks.remove(id);
             open.session.touch(RowId::SCRIPT);
         }
     }
@@ -529,6 +534,14 @@ impl Seat {
         })
     }
 
+    /// Holds the script only for moments that do not grow with it.
+    pub fn notes(&self, query: &NotesQuery) -> Reported<NotesPage> {
+        let listing = self.with(|session| session.list(query))?;
+        let (mut page, places) = listing.page(query.start, query.count);
+        self.with(|session| session.fill(&mut page, places))?;
+        Ok(page)
+    }
+
     /// The export that was started last.
     pub fn last_export(&self) -> Reported<Option<ExportView>> {
         self.with_open(|open| open.exports.values().max_by_key(|it| it.number).cloned())
@@ -587,6 +600,7 @@ impl Seat {
                 all.edits.extend(reply.edits);
                 all.reads.extend(reply.reads);
                 all.jobs.extend(reply.jobs);
+                all.notes.extend(reply.notes);
                 all.data = reply.data.or(all.data);
             }
             let reply = all;
@@ -624,7 +638,8 @@ impl Seat {
         let key_of = |job: &Job| JobKey {
             plugin: id.clone(),
             row: job.row(),
-            id: job.id().to_owned(),
+            // One check of a plugin takes the place of the other.
+            id: job.check().map_or(job.id(), |_| CHECK).to_owned(),
         };
         let keys: HashSet<_> = reply.jobs.iter().map(key_of).collect();
         // Only the newest job of a row matters, so an older one does not have to start anymore.
@@ -645,12 +660,17 @@ impl Seat {
             let Cause { author, base, .. } = cause;
             open.session.commit(author, reply.edits, *base)?;
         }
+        open.session.write_notes(id, reply.notes)?;
         let mut added = Vec::with_capacity(reply.jobs.len());
         for job in reply.jobs {
             let seen = plugin.see(open.session.script(), job.row());
             let seen = seen.map_err(|error| error.to_string())?;
+            let ticket = self.0.desk.next_number();
+            if let Some(check) = job.check() {
+                open.show_check(ticket, id, check);
+            }
             added.push(Running {
-                ticket: self.0.desk.next_number(),
+                ticket,
                 key: key_of(&job),
                 waiting: Some(Waiting {
                     target: target.clone(),
@@ -693,6 +713,7 @@ impl Seat {
                 });
                 if !is_begun {
                     open.running.remove(at);
+                    open.end_check(ticket, id, CheckState::Stopped);
                     is_dropped = true;
                 }
             }
@@ -720,10 +741,14 @@ impl Seat {
                 seen,
                 cause,
             } = waiting;
+            if let Some(check) = job.check() {
+                seat.check(&target, ticket, &key, check, &cause);
+                return;
+            }
             let start = Instant::now();
             let output = match job.export() {
                 Some(export) => seat.export(&target, ticket, export, &cause),
-                None => job.run(JOB_LIMIT),
+                None => seat.run(&job),
             };
             let is_latest = seat.is_latest(&target, ticket, &key);
             let (is_ok, ms) = (output.is_ok(), start.elapsed().as_millis());
@@ -765,6 +790,13 @@ impl Seat {
             let _ = seat.start_waiting(&target);
             seat.changed(None);
         });
+    }
+
+    fn run(&self, job: &Job) -> Reported<String> {
+        match job.cloud() {
+            Some(call) => self.0.desk.call_cloud(call),
+            None => job.run(JOB_LIMIT),
+        }
     }
 
     /// Starts over if the script changes meanwhile. Returns the last state of the plugin.

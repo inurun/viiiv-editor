@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useSelected, useValue, useView, type Value, type Workspace } from "@viiiv/client";
+import { useRow, useSelected, useValue, useView, type Value, type Workspace } from "@viiiv/client";
 import { useState } from "react";
 
 import type { Match } from "../ipc";
@@ -42,7 +42,7 @@ export function Outline({
       trigger={
         <button aria-label="Outline" className="outline" type="button">
           {shown.map((id) => (
-            <i className={rows.get(id)?.kind} key={id} />
+            <Tick id={id} key={id} rows={rows} />
           ))}
           {rest > 0 && <span className="note">{rest}</span>}
         </button>
@@ -59,6 +59,11 @@ export function Outline({
       />
     </Popover>
   );
+}
+
+function Tick({ id, rows }: { id: number; rows: Workspace["rows"] }) {
+  const row = useRow(rows, id);
+  return <i className={row?.notes ? `${row.kind} noted` : row?.kind} />;
 }
 
 function Entries({

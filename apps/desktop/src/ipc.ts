@@ -3,13 +3,17 @@ import type {
   Account,
   AccountManager,
   Capability,
+  ChosenNotes,
   ExportView,
   History,
   Kind,
   Manager,
+  NotesPage,
+  NotesQuery,
   Offer,
   Panel,
   Person,
+  Review,
   Role,
   Row,
   ScriptKey,
@@ -33,6 +37,7 @@ export type Window = {
   gone: number[];
   // The one that was started last.
   export: ExportView | null;
+  review: Review;
 } & History;
 export type Match = { index: number; id: number; text: string };
 
@@ -178,6 +183,10 @@ export const scriptIpc = (script: string) => ({
     write<void>("set_time", { script, id, time, base }),
   undo: () => write<void>("undo", { script }),
   redo: () => write<void>("redo", { script }),
+  notes: (query: NotesQuery) => read<NotesPage>("notes", { script, query }),
+  acceptNotes: (chosen: ChosenNotes) => write<void>("accept_notes", { script, chosen }),
+  dismissNotes: (chosen: ChosenNotes) => write<void>("dismiss_notes", { script, chosen }),
+  stopCheck: (plugin: string) => write<void>("stop_check", { script, plugin }),
   flush: () => write<void>("flush", { script }),
   // One for each view, which is null if its row is gone.
   panels: (views: readonly SurfaceView[]) => read<(Panel | null)[]>("panels", { script, views }),

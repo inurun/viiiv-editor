@@ -14,6 +14,7 @@ pub enum Surface {
     Inspector,
     Drawer,
     BottomPanel,
+    ReviewPanel,
     TimelineTrack,
     ModeView,
     ExportTarget,
@@ -34,7 +35,7 @@ pub enum Scope {
 }
 
 impl Surface {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::SpeakerPicker,
         Self::LineForm,
         Self::LineRow,
@@ -42,6 +43,7 @@ impl Surface {
         Self::Inspector,
         Self::Drawer,
         Self::BottomPanel,
+        Self::ReviewPanel,
         Self::TimelineTrack,
         Self::ModeView,
         Self::ExportTarget,
@@ -56,6 +58,7 @@ impl Surface {
             Self::Inspector | Self::Drawer => Scope::Row,
             Self::SpeakerPicker
             | Self::BottomPanel
+            | Self::ReviewPanel
             | Self::TimelineTrack
             | Self::ModeView
             | Self::ExportTarget
@@ -120,5 +123,5 @@ macro_rules! same_surfaces {
 
 same_surfaces! {
     SpeakerPicker LineForm LineRow LinePopover Inspector Drawer BottomPanel
-    TimelineTrack ModeView ExportTarget SettingsPage PluginPage Modal
+    ReviewPanel TimelineTrack ModeView ExportTarget SettingsPage PluginPage Modal
 }

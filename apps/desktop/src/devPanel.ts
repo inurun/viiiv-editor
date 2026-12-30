@@ -1,6 +1,7 @@
 import type { ExportView, Panel, SurfaceView, Time } from "@viiiv/client";
 import type { SlotValue } from "@viiiv/ui-tree";
 
+import type { DevCheck } from "./devNotes";
 import { artifacts, type DevRow } from "./devPlugins";
 import { enabled, find, isApproved, runStore } from "./devStore";
 
@@ -28,7 +29,12 @@ export function panel(
     row: row.id === 0 ? null : shown,
     plugins: enabled(view.surface).map((plugin) => ({
       plugin,
-      tree: find(plugin).behavior.render(row, { surface: view.surface, rows, settings }),
+      tree: find(plugin).behavior.render(row, {
+        surface: view.surface,
+        rows,
+        settings,
+        selected: view.row,
+      }),
       error: failures.get(`${plugin} ${row.id}`) ?? null,
       isStopped: false,
       isBusy: busy.has(`${plugin} ${row.id}`),
@@ -93,6 +99,7 @@ type Store = {
   setData: (plugin: string, value: unknown) => void;
   // Whether every line can be heard.
   isWhole: () => boolean;
+  check: (plugin: string, check: DevCheck) => void;
 };
 
 // Changes the row through `store`, which may no longer have it when a job ends.
@@ -101,13 +108,18 @@ export function send(command: "plugin_action" | "plugin_slot", args: Args, store
   const { behavior } = find(plugin);
   const row = store.get();
   if (!row) throw "the row does not exist";
-  const scene = { surface: args.view.surface, rows: store.rows(), settings: store.settings() };
+  const { surface, row: selected } = args.view;
+  const scene = { surface, rows: store.rows(), settings: store.settings(), selected };
   const reply =
     command === "plugin_action"
       ? behavior.act(row, action, scene)
       : behavior.setSlot(row, slot, value, scene);
-  const { job, file } = reply;
-  if ((job || file || reply.settings) && behavior.capabilities.length > 0 && !isApproved(plugin)) {
+  const { job, file, check } = reply;
+  if (
+    (job || file || check || reply.settings) &&
+    behavior.capabilities.length > 0 &&
+    !isApproved(plugin)
+  ) {
     throw "capability not approved";
   }
   if ("ext" in reply) store.set(plugin, reply.ext);
@@ -118,6 +130,7 @@ export function send(command: "plugin_action" | "plugin_slot", args: Args, store
   }
   if (reply.settings) store.setSettings(reply.settings);
   if (reply.insert) store.insert(reply.insert);
+  if (check) store.check(plugin, check);
   if (reply.time) store.setTime(reply.time.row, reply.time.time);
   if (!job) return;
 
