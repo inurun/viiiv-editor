@@ -130,10 +130,10 @@ export function DraftForm({
 
   async function putPasted(entries: readonly Entry[], cast: Cast | null) {
     const { count, reason } = await put(entries, cast);
-    if (count === entries.length) return;
-    // A second try must not add the others again. It may have been closed meanwhile.
-    setPasted((now) => now && now.slice(count));
-    throw reason;
+    const isWhole = count === entries.length;
+    // A second try must not add the others again. Something else may have been pasted meanwhile.
+    setPasted((now) => (now !== pasted ? now : isWhole ? null : now!.slice(count)));
+    if (!isWhole) throw reason;
   }
 
   return (

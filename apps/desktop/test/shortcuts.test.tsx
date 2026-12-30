@@ -9,12 +9,15 @@ import { invoke } from "../src/devHost";
 const asked = vi.hoisted((): { command: string; args?: Record<string, unknown> }[] => []);
 // How often each of these is still let through.
 const refused = vi.hoisted(() => new Map<string, number>());
+// What these wait for.
+const held = vi.hoisted(() => new Map<string, Promise<void>>());
 vi.mock("../src/devHost", async (load) => {
   const host = await load<typeof import("../src/devHost")>();
   return {
     ...host,
-    invoke(command: string, args?: Record<string, unknown>) {
+    async invoke(command: string, args?: Record<string, unknown>) {
       asked.push({ command, args });
+      await held.get(command);
       const left = refused.get(command);
       if (left === 0) return Promise.reject("refused");
       if (left !== undefined) refused.set(command, left - 1);
@@ -128,12 +131,35 @@ test("nothing runs while text is composed, a dialog or a menu is open", async ()
   await keys("b");
 });
 
-test("lines that are pasted again after a failure are not there twice", async () => {
-  const before = lines();
+async function paste(text: string) {
   const event = new Event("paste", { bubbles: true, cancelable: true });
-  const text = "Speaker A: 一\n# 二\nSpeaker A: 三\n先生: 四";
   Object.assign(event, { clipboardData: { getData: () => text } });
   await act(async () => found("Next line")!.dispatchEvent(event));
+}
+
+test("what is pasted while other lines are still added stays whole", async () => {
+  const before = lines();
+  const waiting: (() => void)[] = [];
+  held.set("insert_rows", new Promise((resolve) => void waiting.push(resolve)));
+  await paste("一\n二");
+  await press("Add 2", dialog()!);
+  await press("Cancel", dialog()!);
+  await until(() => dialog() === null);
+  await paste("三\n四\n五");
+  held.clear();
+  waiting[0]!();
+  await until(() => lines().length === before.length + 2);
+  await wait();
+  expect(found("Add 3", dialog()!)).toBeDefined();
+  await press("Cancel", dialog()!);
+  await until(() => dialog() === null);
+  await keys("z");
+  expect(lines()).toEqual(before);
+});
+
+test("lines that are pasted again after a failure are not there twice", async () => {
+  const before = lines();
+  await paste("Speaker A: 一\n# 二\nSpeaker A: 三\n先生: 四");
   await act(() => vi.waitFor(() => expect(dialog()!.querySelector(".names")).not.toBeNull()));
   refused.set("insert_rows", 1);
   refused.set("plugin_slots", 0);

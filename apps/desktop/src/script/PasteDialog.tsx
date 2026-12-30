@@ -25,7 +25,7 @@ const MAX_SHOWN = 50;
 type Props = {
   workspace: Workspace;
   close: () => void;
-  // Throws why lines were not added. Those that were are no longer in `pasted` then.
+  // Takes those that were added out of `pasted`, and throws why others were not.
   put: (entries: readonly Entry[], cast: Cast | null) => Promise<void>;
 };
 
@@ -69,7 +69,6 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
       // The new speakers are there even if lines are refused, and the guess for fewer lines may be another.
       setChosen(final);
       await put(entriesOf(pasted, final), cast);
-      close();
     });
 
   return (
