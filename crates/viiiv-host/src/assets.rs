@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::Serialize;
+use viiiv_plugin_host::is_portable_name;
 
 use crate::desk::Reported;
 
@@ -64,9 +65,16 @@ pub struct Assets {
 }
 
 /// Neither hidden files nor what the Host and the plugins make count.
+/// Windows finds a folder also with a dot or a space after its name, which is no name of its own.
 fn is_open(name: &str, is_top: bool) -> bool {
     let is_internal = || INTERNAL.iter().any(|own| own.eq_ignore_ascii_case(name));
-    !name.starts_with('.') && !(is_top && is_internal())
+    is_portable_name(name) && !name.starts_with('.') && !(is_top && is_internal())
+}
+
+/// Whether the folder has an entry of exactly this name. Windows finds it also under a short one, such as `SCRIPT~1`.
+fn has_entry(folder: &Path, name: &str) -> bool {
+    let mut entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.any(|entry| entry.file_name() == name)
 }
 
 /// Follows no link, since it can lead out of the project. A folder that cannot be read is left out.
@@ -132,6 +140,9 @@ fn locate(root: &Path, path: &str) -> Option<PathBuf> {
     });
     let names: Vec<_> = names.collect::<Option<_>>()?;
     let (last, folders) = names.split_last()?;
+    if !has_entry(root, names.first()?) {
+        return None;
+    }
     let mut full = root.to_owned();
     for (at, name) in folders.iter().enumerate() {
         full.push(name);
@@ -189,6 +200,11 @@ mod tests {
             "assets/.hidden.png",
             "notes.txt",
             "wav",
+            "aux/a.wav",
+            #[cfg(unix)]
+            "exports./all.wav",
+            #[cfg(unix)]
+            "assets/a.wav ",
         ];
         for path in shown.iter().chain(&hidden) {
             put(root, path);
@@ -199,6 +215,9 @@ mod tests {
         assert!(asset.edited_ms.is_some());
         for path in shown {
             assert_eq!(find(root, path).unwrap(), root.join(path));
+        }
+        for path in ["exports /all.wav", "SCRIPT~1/default/a.wav", "CLIP.mp4"] {
+            assert_eq!(find(root, path), Err(NO_ASSET.to_owned()), "{path}");
         }
         for path in hidden {
             assert_eq!(find(root, path), Err(NO_ASSET.to_owned()), "{path}");
