@@ -17,9 +17,10 @@ use viiiv_plugin_host::{Capability, Folders, Grant, Installed, Limits, Plugin, R
 
 pub const FIRST: RowId = RowId(1);
 
-const PACKAGES: [&str; 9] = [
+const PACKAGES: [&str; 10] = [
     "audio-export",
     "cloud-check",
+    "cloud-prosody",
     "hostile-plugin",
     "my-plugin",
     "plain-speaker",

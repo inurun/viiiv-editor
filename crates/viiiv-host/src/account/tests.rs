@@ -137,7 +137,7 @@ impl Server {
                 api_refusal(401, "unauthorized")
             }
             CALL if self.needs_subscription => api_refusal(403, "subscription_required"),
-            path if path.ends_with("/check") => {
+            path if path.ends_with("/check") || path.ends_with("/extract") => {
                 if request.token.as_ref() != Some(&self.accepted) {
                     return Some(api_refusal(401, "unauthorized"));
                 }

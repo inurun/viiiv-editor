@@ -56,7 +56,7 @@ test("opening the store asks for the catalog and shows every category", async ()
   expect(section("Installed Plugins").textContent).toContain("Plain Speaker");
   const listed = (category: string) =>
     [...section(category).querySelectorAll("article")].map((it) => it.ariaLabel);
-  expect(listed("Speakers")).toEqual(["viiiv.voicevox"]);
+  expect(listed("Speakers")).toEqual(["viiiv.voicevox", "viiiv.cloud-prosody"]);
   expect(listed("Other")).toContain("com.example.third");
   await press("Speakers");
   expect(section("Other")).toBeNull();

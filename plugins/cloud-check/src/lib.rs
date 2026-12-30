@@ -206,6 +206,7 @@ fn start(Action { view, action }: Action) -> Result<Vec<Request>, String> {
         title: kind.title().into(),
         options,
         rows,
+        max_rows: None,
     }))])
 }
 

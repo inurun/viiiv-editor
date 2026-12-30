@@ -3,6 +3,7 @@ import type { AppStatus, Capability, Category, Offer, Plugin, Store, Surface } f
 import {
   audioExport,
   cloudCheck,
+  cloudProsody,
   everywhere,
   speaker,
   subtitle,
@@ -73,6 +74,14 @@ const cloud = release(
   "Typo & Reading Check",
   cloudCheck,
   "writing",
+);
+const prosody = release(
+  "viiiv.cloud-prosody",
+  "official",
+  "0.1.0",
+  "Cloud Prosody",
+  cloudProsody,
+  "speakers",
 );
 // The newer release appears once the older one is installed.
 const verified = [
@@ -147,6 +156,7 @@ function offered(): Release[] {
   return [
     official,
     cloud,
+    prosody,
     ...(catalog.state === "read" ? [first, everywhereElse, thirdParty] : []),
   ];
 }

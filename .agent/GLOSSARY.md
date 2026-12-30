@@ -32,7 +32,8 @@
 | **Artifact**            | 入力から Plugin が生成する、再計算可能な成果物・キャッシュ（合成音声、チェック結果、提案など） |
 | **Input Hash**          | Artifact の新旧判定に使う入力のハッシュ                            |
 | **Accept**              | Artifact の提案や生成物を Persisted（台本や `assets/`）へ確定させる操作  |
-| **チェック** | Plugin が行をまとめて調べ、Issue と Suggestion を返す処理。Host が行を小分けにして渡す |
+| **チェック** | Plugin が行をまとめて調べ、Issue と Suggestion を返すか、調べた行の Ext に結果を書く処理。Host が行を小分けにして渡す |
+| **韻律（Prosody）** | 行をどう話すかを表す、モーラの長さと高さ・休止・アクセント句。もとの本文と一緒に行の Ext に残し、本文が変わると使われない |
 | **Issue** | 行の本文の一部か全体への指摘。人が直すか Dismiss する |
 | **Suggestion** | 行の本文の一部を置き換える提案。人が Accept するまで本文は変わらない |
 | **Dismiss** | Issue や Suggestion を、本文を変えずに消す操作 |

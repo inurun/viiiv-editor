@@ -192,6 +192,15 @@ impl Guest for Hostile {
             Event::Check(_) | Event::Checked(_) if flaw() == "stray-write" => {
                 return Ok(vec![write(1, None)]);
             }
+            Event::Checked(_) if flaw() == "script-write" => {
+                return Ok(vec![Request::WriteExt(ExtWrite {
+                    row: None,
+                    value: None,
+                })]);
+            }
+            Event::Checked(_) if flaw() == "foreign-write" => {
+                return Ok(vec![write(u64::MAX, None)]);
+            }
             Event::Check(_) | Event::Checked(_) => return Ok(Vec::new()),
         };
         let job = |command: &str, values: &[&str]| {
@@ -312,6 +321,17 @@ impl Guest for Hostile {
                     title: "Check".into(),
                     options: "{}".into(),
                     rows: vec![u64::MAX],
+                    max_rows: None,
+                }),
+            }),
+            "empty-check" => Request::StartJob(Job {
+                id: "job".into(),
+                row: None,
+                task: Task::Check(CheckCall {
+                    title: "Check".into(),
+                    options: "{}".into(),
+                    rows: Vec::new(),
+                    max_rows: Some(0),
                 }),
             }),
             "other-cloud" => Request::StartJob(Job {

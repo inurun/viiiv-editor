@@ -6,17 +6,26 @@ use super::*;
 use crate::account::tests::{Fixture, api_refusal};
 use crate::notes::{CheckState, CheckView, Chosen, NoteFilter, NoteKind, NotesPage, NotesQuery};
 
-const REVIEW: View = View {
+pub(super) const REVIEW: View = View {
     surface: Surface::ReviewPanel,
     row: None,
 };
 
 impl Client {
-    /// Uses the cloud, with one line for each of `texts`.
+    /// With one line for each of `texts`.
     fn checking(dir: &Path, cloud: &Fixture, texts: &[&str]) -> (Self, Vec<RowId>) {
+        Self::in_cloud(dir, cloud, "viiiv.cloud-check", texts)
+    }
+
+    pub(super) fn in_cloud(
+        dir: &Path,
+        cloud: &Fixture,
+        plugin: &str,
+        texts: &[&str],
+    ) -> (Self, Vec<RowId>) {
         let mut client = Self::start(dir);
         client.desk.use_account(cloud.account.clone());
-        client.plugin = "viiiv.cloud-check".to_owned().try_into().unwrap();
+        client.plugin = plugin.to_owned().try_into().unwrap();
         client.install();
         client.approve();
         let texts = texts.iter().map(|text| (*text).into()).collect();
@@ -26,17 +35,17 @@ impl Client {
         (client, rows.to_vec())
     }
 
-    fn check(&self, action: &str) -> CheckView {
+    pub(super) fn check(&self, action: &str) -> CheckView {
         self.press(REVIEW, action).unwrap();
         self.wait_for_check()
     }
 
-    fn last_check(&self) -> Option<CheckView> {
+    pub(super) fn last_check(&self) -> Option<CheckView> {
         let review = self.seat.with(|session| session.window(0, 0).review);
         review.unwrap().checks.pop()
     }
 
-    fn wait_for_check(&self) -> CheckView {
+    pub(super) fn wait_for_check(&self) -> CheckView {
         loop {
             let last = self.last_check();
             if let Some(check) = last.filter(|check| check.state != CheckState::Running) {
@@ -46,13 +55,13 @@ impl Client {
         }
     }
 
-    fn counts(&self) -> (usize, usize) {
+    pub(super) fn counts(&self) -> (usize, usize) {
         let review = self.seat.with(|session| session.window(0, 0).review);
         let review = review.unwrap();
         (review.issues, review.suggestions)
     }
 
-    fn list(&self, kind: NoteKind, start: usize, count: usize) -> NotesPage {
+    pub(super) fn list(&self, kind: NoteKind, start: usize, count: usize) -> NotesPage {
         let filter = NoteFilter {
             kind,
             category: None,
@@ -70,7 +79,7 @@ impl Client {
         self.seat.edit(&author(), accept)
     }
 
-    fn undo(&self) {
+    pub(super) fn undo(&self) {
         let undo = |session: &mut Session| session.undo(&author());
         self.seat.with(undo).unwrap().unwrap();
     }

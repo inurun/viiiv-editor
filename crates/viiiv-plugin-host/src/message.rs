@@ -67,7 +67,7 @@ pub enum Event {
     Export(ExportStep),
     /// Asks for one of `Reply::jobs` or none.
     Check(CheckStep),
-    /// Asks for `Reply::notes`.
+    /// Asks for `Reply::notes` and `Reply::edits`, which are only about the ext of its rows.
     Checked(CheckStep, std::result::Result<String, String>),
 }
 
@@ -402,6 +402,7 @@ impl Access {
         let count = requests.len();
         let mut new_rows = 0;
         let mut noted = 0;
+        let mut row_exts = 0;
         let mut reply = Reply {
             seen: Seen::of(event, context),
             ..Reply::default()
@@ -410,6 +411,7 @@ impl Access {
             match request {
                 api::Request::WriteExt(api::ExtWrite { row, value }) => {
                     let id = row.map(|row| reply.seen.check(row)).transpose()?;
+                    row_exts += usize::from(id.is_some());
                     let id = id.unwrap_or(RowId::SCRIPT);
                     let ns = self.manifest.namespace.clone();
                     reply.edits.push(write(id, ns, value)?);
@@ -494,8 +496,8 @@ impl Access {
             let reason = "a check takes one job that asks a server".to_owned();
             return Err(Error::InvalidRequest(reason));
         }
-        if is_checked && count != reply.notes.len() + reply.skipped.len() {
-            let reason = "a check takes only notes at its end".to_owned();
+        if is_checked && count != reply.notes.len() + reply.skipped.len() + row_exts {
+            let reason = "a check takes only notes and the ext of its rows at its end".to_owned();
             return Err(Error::InvalidRequest(reason));
         }
         if !is_check && !is_checked && !reply.skipped.is_empty() {
@@ -586,12 +588,13 @@ impl Access {
                 title,
                 options,
                 rows,
+                max_rows,
             }) => {
                 if row.is_some() {
                     return Err(Error::InvalidRequest("a check has no row".to_owned()));
                 }
                 let rows = rows.into_iter().map(|row| seen.check(row));
-                let check = Check::new(title, options, rows.collect::<Result<_>>()?)?;
+                let check = Check::new(title, options, rows.collect::<Result<_>>()?, max_rows)?;
                 (None, Task::Check(check))
             }
         };

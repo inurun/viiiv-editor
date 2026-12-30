@@ -395,7 +395,16 @@ function run(command: string, args: Args): unknown {
             ext: { ...script.settings.ext, [plugin]: value },
           };
         },
-        check: (plugin, check) => script.notes.check(plugin, check, () => script.rows),
+        check(plugin, check) {
+          const keep = (exts: ReadonlyMap<number, unknown>) => {
+            const steps = script.rows.flatMap((row, at) => {
+              const ext = { ...row.ext, [plugin]: exts.get(row.id) };
+              return exts.has(row.id) ? [replace(script, at, { ...row, ext })] : [];
+            });
+            if (steps.length > 0) edit(script, all(steps));
+          };
+          script.notes.check(plugin, check, () => script.rows, keep);
+        },
         isWhole: () => missingIn(script).length === 0,
         insert(texts) {
           const added = texts.map((text) => newRow(script.nextId++, "line", text));

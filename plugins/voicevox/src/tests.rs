@@ -299,3 +299,5 @@ fn the_voice_of_a_line_is_missing_until_it_is_read() {
     assert!(artifact.ends_with(".wav"));
     assert_eq!(action, SYNTHESIZE);
 }
+
+mod guided;

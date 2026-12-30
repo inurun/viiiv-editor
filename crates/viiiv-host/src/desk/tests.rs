@@ -19,6 +19,7 @@ use crate::session::Session;
 
 mod built_in;
 mod checks;
+mod prosody;
 
 const WAIT: Duration = Duration::from_secs(20);
 const WAV_HEAD_BYTES: usize = 44;
@@ -94,6 +95,16 @@ fn answer(mut stream: &TcpStream, requests: &Mutex<Vec<String>>, gate: &Mutex<()
             let moras = [mora("ア", 5.0), mora("ス", 0.0)];
             let query = json!({ "accent_phrases": [{ "moras": moras }], "speedScale": 1.0 });
             ("200 OK", query.to_string().into_bytes())
+        }
+        "/mora_data" if request.contains("speaker=3") => {
+            let mut phrases: Value = serde_json::from_slice(&body).unwrap();
+            for phrase in phrases.as_array_mut().unwrap() {
+                for mora in phrase["moras"].as_array_mut().unwrap() {
+                    mora["vowel_length"] = json!(0.1);
+                    mora["pitch"] = json!(5.5);
+                }
+            }
+            ("200 OK", phrases.to_string().into_bytes())
         }
         "/synthesis" => ("200 OK", wav(&body)),
         _ => ("422 Unprocessable Entity", b"no such style".to_vec()),

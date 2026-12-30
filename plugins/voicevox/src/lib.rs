@@ -1,3 +1,4 @@
+mod prosody;
 mod speakers;
 mod voice;
 
@@ -8,6 +9,7 @@ use viiiv_plugin::{
     SlotChange, SlotValue, Subject, Surface, Task, Tier, UiKind, UiNode, View, When, button, node,
 };
 
+use prosody::{NAMESPACE as PROSODY_NAMESPACE, Prosody};
 use speakers::{Speaker, styles, voices};
 use voice::{ID, MAX_PITCH, MIN_PITCH, NAMESPACE, Reading, SPEAKER_NAMESPACE, Voice, is_query};
 
@@ -19,10 +21,14 @@ const READ: &str = "read";
 const SYNTHESIZE: &str = "synthesize";
 /// The reading of a line that is synthesized as soon as it is there.
 const READ_TO_SYNTHESIZE: &str = "read-to-synthesize";
+/// The reading of the engine in the way of the prosody.
+const GUIDE: &str = "guide";
+const GUIDE_TO_SYNTHESIZE: &str = "guide-to-synthesize";
 const RESET: &str = "reset";
 const STYLE: &str = "style";
 const PITCH: &str = "pitch";
 const NOT_READ: &str = "Get the reading first";
+const NOT_GUIDED: &str = "The answer of VOICEVOX Engine does not fit the prosody. Extract the prosody again, or turn it off";
 /// Never made, so the line counts as one whose voice is missing.
 const UNREAD: &str = "unread";
 
@@ -37,6 +43,7 @@ impl Guest for Voicevox {
         let routes = vec![
             route(Method::Get, "/speakers"),
             route(Method::Post, "/audio_query"),
+            route(Method::Post, "/mora_data"),
             route(Method::Post, "/synthesis"),
         ];
         Manifest {
@@ -47,6 +54,7 @@ impl Guest for Voicevox {
             surfaces: vec![Surface::SpeakerPicker, Surface::LineRow, Surface::Inspector],
             capabilities: vec![
                 Capability::ReadExt(SPEAKER_NAMESPACE.into()),
+                Capability::ReadExt(PROSODY_NAMESPACE.into()),
                 Capability::ConnectHttp(Endpoint {
                     name: ENGINE.into(),
                     origin: DEFAULT_ORIGIN.into(),
@@ -106,6 +114,13 @@ impl Guest for Voicevox {
             let note = "The text or the voice has changed. Get the reading again";
             nodes.push(node("outdated", Some("root"), UiKind::Text(note.into())));
         }
+        if voice.prosody().is_some() {
+            let note = match voice.current(&row.text) {
+                Some(_) => "Speaks with the prosody from the viiiv Cloud",
+                None => "The prosody from the viiiv Cloud is not in the voice yet",
+            };
+            nodes.push(node("prosody", Some("root"), UiKind::Text(note.into())));
+        }
         match voice.current(&row.text) {
             Some(reading) => nodes.extend(show(reading)),
             None => nodes.push(button(READ, "root", "Get reading")),
@@ -124,6 +139,11 @@ impl Guest for Voicevox {
                     SYNTHESIZE => Ok(vec![match voice.current(&row.text) {
                         Some(reading) => synthesize(row, reading),
                         None if row.text.trim().is_empty() => return Err("Write a text".into()),
+                        None if let Some(prosody) = voice.prosody()
+                            && voice.unguided(&row.text).is_some() =>
+                        {
+                            guide(GUIDE_TO_SYNTHESIZE, row, voice.style(), prosody)
+                        }
                         None => read(READ_TO_SYNTHESIZE, row, voice.style()),
                     }]),
                     RESET => adjust(row, voice, |reading| {
@@ -280,9 +300,28 @@ fn finish(
             let query: Value = serde_json::from_str(&output).map_err(|_| unexpected())?;
             let voice = Voice::of(&row, settings).filter(|_| is_query(&query));
             let voice = voice.ok_or_else(unexpected)?.read(row.text.clone(), query);
+            let is_wanted = id == READ_TO_SYNTHESIZE;
             let mut requests = vec![write(&row, Some(&voice))?];
-            if id == READ_TO_SYNTHESIZE {
+            if let Some(prosody) = voice.prosody() {
+                let id = if is_wanted {
+                    GUIDE_TO_SYNTHESIZE
+                } else {
+                    GUIDE
+                };
+                requests.push(guide(id, &row, voice.style(), prosody));
+            } else if is_wanted {
                 let reading = voice.current(&row.text).ok_or_else(unexpected)?;
+                requests.push(synthesize(&row, reading));
+            }
+            Ok(requests)
+        }
+        (GUIDE | GUIDE_TO_SYNTHESIZE, Some(row)) => {
+            let phrases: Value = serde_json::from_str(&output).map_err(|_| unexpected())?;
+            let voice = Voice::of(&row, settings).ok_or_else(unexpected)?;
+            let voice = voice.guide(&row.text, phrases).ok_or(NOT_GUIDED)?;
+            let mut requests = vec![write(&row, Some(&voice))?];
+            if id == GUIDE_TO_SYNTHESIZE {
+                let reading = voice.current(&row.text).ok_or(NOT_GUIDED)?;
                 requests.push(synthesize(&row, reading));
             }
             Ok(requests)
@@ -311,6 +350,17 @@ fn read(id: &str, row: &Row, style: u32) -> Request {
             ("speaker".into(), style.to_string()),
         ],
         body: None,
+        save_as: None,
+    };
+    start(id, Some(row), call)
+}
+
+fn guide(id: &str, row: &Row, style: u32, prosody: &Prosody) -> Request {
+    let call = HttpCall {
+        endpoint: ENGINE.into(),
+        route: route(Method::Post, "/mora_data"),
+        query: vec![("speaker".into(), style.to_string())],
+        body: Some(prosody.reading()),
         save_as: None,
     };
     start(id, Some(row), call)

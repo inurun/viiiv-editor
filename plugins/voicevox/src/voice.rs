@@ -3,6 +3,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use viiiv_plugin::{Ext, Row, ext_of};
 
+use crate::prosody::Prosody;
+
 pub(crate) const ID: &str = "viiiv.voicevox";
 pub(crate) const NAMESPACE: &str = "voicevox";
 /// Where a line says who speaks it, and the script which voice each speaker has.
@@ -21,8 +23,15 @@ pub(crate) struct Voice {
     own: Option<u32>,
     #[serde(skip)]
     style: u32,
+    /// In the way of the engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reading: Option<Reading>,
+    /// In the way of a prosody. The other one stays, so nothing is lost while a prosody is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guided: Option<Reading>,
+    /// What the line has to be spoken with now.
+    #[serde(skip)]
+    prosody: Option<Prosody>,
 }
 
 /// What the engine made of `text`, with the pitches that a person changed.
@@ -30,6 +39,9 @@ pub(crate) struct Voice {
 pub(crate) struct Reading {
     text: String,
     style: u32,
+    /// The id of the prosody that is in `query`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prosody: Option<String>,
     query: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pitch: Option<Vec<f64>>,
@@ -45,59 +57,85 @@ impl Voice {
 
     /// Keeps the reading of the previous voice, which is out of date until the engine answers.
     pub(crate) fn assign(row: &Row, style: u32) -> Self {
-        let own = Some(style);
-        let reading = Self::kept(row).reading;
         Self {
-            own,
+            own: Some(style),
             style,
-            reading,
+            ..Self::kept(row)
         }
     }
 
     fn kept(row: &Row) -> Self {
         let ext = ext_of(&row.ext, NAMESPACE);
-        ext.and_then(|ext| serde_json::from_str(ext).ok())
-            .unwrap_or_default()
+        let kept = ext.and_then(|ext| serde_json::from_str(ext).ok());
+        Self {
+            prosody: Prosody::of(row),
+            ..kept.unwrap_or_default()
+        }
     }
 
     pub(crate) fn style(&self) -> u32 {
         self.style
     }
 
-    /// The reading, if it still belongs to the text and the style.
+    pub(crate) fn prosody(&self) -> Option<&Prosody> {
+        self.prosody.as_ref()
+    }
+
+    /// The reading that is heard, if it still belongs to the text, the style and the prosody.
     pub(crate) fn current(&self, text: &str) -> Option<&Reading> {
-        let is_current = |reading: &&Reading| reading.text == text && reading.style == self.style;
-        self.reading.as_ref().filter(is_current)
+        let Some(prosody) = &self.prosody else {
+            return self.unguided(text);
+        };
+        let is_current = |reading: &&Reading| {
+            self.fits(reading, text) && reading.prosody.as_deref() == Some(prosody.id())
+        };
+        self.guided.as_ref().filter(is_current)
     }
 
     pub(crate) fn current_mut(&mut self, text: &str) -> Option<&mut Reading> {
         self.current(text)?;
-        self.reading.as_mut()
+        match self.prosody {
+            Some(_) => self.guided.as_mut(),
+            None => self.reading.as_mut(),
+        }
+    }
+
+    /// The reading of the engine alone, if it still belongs to the text and the style.
+    pub(crate) fn unguided(&self, text: &str) -> Option<&Reading> {
+        let reading = self.reading.as_ref();
+        reading.filter(|reading| self.fits(reading, text))
+    }
+
+    fn fits(&self, reading: &Reading, text: &str) -> bool {
+        reading.text == text && reading.style == self.style
     }
 
     pub(crate) fn is_outdated(&self, text: &str) -> bool {
-        let is_outdated = |reading: &Reading| reading.text != text || reading.style != self.style;
-        self.reading.as_ref().is_some_and(is_outdated)
+        self.reading.is_some() && self.unguided(text).is_none()
     }
 
-    /// Pitches that a person changed stay if the engine reads the same moras in the same voice.
     pub(crate) fn read(self, text: String, query: Value) -> Self {
-        let mut reading = Reading {
-            text,
-            style: self.style,
-            query,
-            pitch: None,
-        };
-        if let Some(old) = self.reading
-            && old.style == reading.style
-            && old.labels() == reading.labels()
-        {
-            reading.pitch = old.pitch;
-        }
+        let reading = Reading::new(text, self.style, None, query, self.reading);
         Self {
+            guided: self.guided.filter(|guided| guided.text == reading.text),
             reading: Some(reading),
             ..self
         }
+    }
+
+    /// `phrases` is what the engine made of the reading of the prosody. Nothing if they do not fit together.
+    pub(crate) fn guide(self, text: &str, phrases: Value) -> Option<Self> {
+        let prosody = self.prosody.as_ref()?;
+        let phrases = prosody.apply(phrases)?;
+        let mut query = self.unguided(text)?.query.clone();
+        let fields = query.as_object_mut()?;
+        fields.insert("accent_phrases".into(), phrases);
+        let id = Some(prosody.id().to_owned());
+        let guided = Reading::new(text.to_owned(), self.style, id, query, self.guided);
+        Some(Self {
+            guided: Some(guided),
+            ..self
+        })
     }
 }
 
@@ -113,6 +151,31 @@ fn style_of_speaker(row: &Row, settings: &[Ext]) -> Option<u32> {
 }
 
 impl Reading {
+    /// Pitches that a person changed in `old` stay if the same voice speaks the same moras in the same way.
+    fn new(
+        text: String,
+        style: u32,
+        prosody: Option<String>,
+        query: Value,
+        old: Option<Self>,
+    ) -> Self {
+        let mut reading = Self {
+            text,
+            style,
+            prosody,
+            query,
+            pitch: None,
+        };
+        if let Some(old) = old
+            && old.style == style
+            && old.prosody == reading.prosody
+            && old.labels() == reading.labels()
+        {
+            reading.pitch = old.pitch;
+        }
+        reading
+    }
+
     pub(crate) fn style(&self) -> u32 {
         self.style
     }
@@ -122,7 +185,7 @@ impl Reading {
         moras(&self.query).map(text).collect()
     }
 
-    /// As the engine read them, for display.
+    /// Before a person changed them, for display.
     pub(crate) fn original(&self) -> Vec<f64> {
         engine_pitches(&self.query).map(shown).collect()
     }

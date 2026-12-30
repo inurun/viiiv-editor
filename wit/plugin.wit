@@ -1,4 +1,4 @@
-package viiiv:plugin@0.4.0;
+package viiiv:plugin@0.5.0;
 
 /// Plugins import nothing: they receive the script as data and return requests that the Host checks and performs.
 /// The Host may replace the instance between any two calls, so state belongs in ext, or in `data` if it can be made again.
@@ -338,7 +338,7 @@ interface api {
     %export(export-rows),
     /// Hands over the next rows of a `check` task. The answer is at most one job that asks a server, without a row, and `skip`.
     check(check-rows),
-    /// The answer of that server. The answer to it is only `write-notes` and `skip`. An error ends the check and is shown.
+    /// The answer of that server. The answer to it is only `write-notes`, `skip` and `write-ext` for these rows. An error ends the check and is shown.
     checked(checked-rows),
   }
 
@@ -432,7 +432,7 @@ interface api {
     skip(skipped),
   }
 
-  /// Lines that were not checked, which the person hears of.
+  /// Lines that a check left out, which the person hears of.
   record skipped {
     count: u32,
     /// Up to 100 characters, such as `no reading`. The Host adds up the lines with the same reason, of which a check has at most 8.
@@ -533,7 +533,7 @@ interface api {
     send-http(http-call),
     /// Makes a file for the person from the whole script. Has no `row`.
     %export(export-call),
-    /// Has no `row`.
+    /// Has no `row` in a check.
     send-cloud(cloud-call),
     /// Goes through the lines with `check` and `checked`, one part after the other. Has no `row`, and ends without `job-finished`.
     /// A later one of the same plugin takes its place, and a person can stop it. What it has found so far stays.
@@ -553,6 +553,8 @@ interface api {
     options: json,
     /// Rows that came with the event, or every line of the script if there are none.
     rows: list<row-id>,
+    /// No more lines than this come at once, for a server that takes only so many. The Host may give fewer.
+    max-rows: option<u32>,
   }
 
   record export-call {

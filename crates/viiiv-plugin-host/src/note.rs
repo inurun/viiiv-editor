@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use viiiv_core::{ExtValue, RowId};
@@ -119,19 +120,32 @@ pub struct Check {
     pub(crate) options: String,
     /// Nothing for every line.
     pub rows: Vec<RowId>,
+    /// Of one step, if the plugin has a limit.
+    pub max_rows: Option<NonZeroUsize>,
 }
 
 impl Check {
-    pub(crate) fn new(title: String, options: String, rows: Vec<RowId>) -> Result<Self> {
+    pub(crate) fn new(
+        title: String,
+        options: String,
+        rows: Vec<RowId>,
+        max_rows: Option<u32>,
+    ) -> Result<Self> {
         if title.trim().is_empty() || !is_shown(&title, MAX_TITLE_CHARS) {
             return Err(Error::InvalidRequest(format!("title {title:?}")));
         }
+        let max_rows = max_rows.map(|max| {
+            let max = NonZeroUsize::new(max as usize);
+            max.ok_or_else(|| Error::InvalidRequest("a check of no lines".to_owned()))
+        });
+        let max_rows = max_rows.transpose()?;
         let options = ExtValue::parse(options);
         let options = options.map_err(|error| Error::InvalidRequest(error.to_string()))?;
         Ok(Self {
             title,
             options: options.as_json().to_owned(),
             rows,
+            max_rows,
         })
     }
 

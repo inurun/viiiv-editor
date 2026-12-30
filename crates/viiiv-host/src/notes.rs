@@ -15,7 +15,7 @@ const MAX_NOTES: usize = 10_000;
 const MAX_NOTE_BYTES: usize = 16 << 20;
 /// Texts of one row that somebody may come back to with undo and redo.
 const MAX_VERSIONS: usize = 8;
-/// Why lines were not checked.
+/// Why a check left lines out.
 const MAX_REASONS: usize = 8;
 const MAX_PAGE: usize = 200;
 
@@ -155,7 +155,7 @@ pub struct CheckView {
     pub error: Option<String>,
 }
 
-/// Lines that were not checked for the same reason.
+/// Lines that a check left out for the same reason.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SkippedView {
     pub reason: String,

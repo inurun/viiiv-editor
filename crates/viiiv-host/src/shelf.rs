@@ -188,6 +188,13 @@ impl Shelf {
                 "Typo & Reading Check",
                 "Find typos and misreadings with the viiiv Cloud",
             ),
+            (
+                embedded!("cloud-prosody"),
+                Tier::Official,
+                Category::Speakers,
+                "Cloud Prosody",
+                "Expressive intonation and timing from the viiiv Cloud, for voices from VOICEVOX",
+            ),
         ];
         let bundled = bundled.map(|(wasm, tier, category, name, description)| {
             let installed = runtime.inspect(wasm, tier)?;

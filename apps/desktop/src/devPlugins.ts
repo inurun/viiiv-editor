@@ -24,7 +24,14 @@ const STYLES = [
 export type DevRow = Row & { ext: Partial<Record<string, unknown>> };
 
 // Without `own` it is the voice of the speaker.
-type Voice = { style: string; own?: boolean; text?: string; pitch?: number[] };
+type Voice = {
+  style: string;
+  own?: boolean;
+  text?: string;
+  pitch?: number[];
+  // The style of the prosody that it speaks with.
+  prosody?: string;
+};
 
 type Ext = DevRow["ext"];
 
@@ -179,9 +186,30 @@ export const speaker: DevPlugin = {
   },
 };
 
-function original({ style, text = "" }: Voice) {
+const PROSODY = "viiiv.cloud-prosody";
+type Prosody = { text: string; style: string; words: string };
+type Prosodic = { style?: string; isOff?: boolean; prosody?: Prosody };
+const prosodicOf = (ext: Ext) => (ext[PROSODY] ?? {}) as Prosodic;
+
+// Nothing if it is turned off or about another text.
+function prosodyOf({ text: line, ext }: DevRow) {
+  const { isOff, prosody } = prosodicOf(ext);
+  return isOff || prosody?.text !== line ? undefined : prosody.style;
+}
+
+const isRead = (voice: Voice, row: DevRow) =>
+  voice.text === row.text && voice.prosody === prosodyOf(row);
+const readAs = (voice: Voice, row: DevRow): Voice => ({
+  ...voice,
+  pitch: undefined,
+  text: row.text,
+  prosody: prosodyOf(row),
+});
+
+function original({ style, text = "", prosody }: Voice) {
   const base = STYLES.find(({ value }) => value === style)?.base ?? 5;
-  return Array.from(text).map((mora) => base + ((mora.codePointAt(0) ?? 0) % 7) / 10);
+  const range = prosody === undefined ? 10 : 6;
+  return Array.from(text).map((mora) => base + ((mora.codePointAt(0) ?? 0) % 7) / range);
 }
 
 const artifactOf = (voice: Voice) => `${encodeURIComponent(JSON.stringify(voice))}.wav`;
@@ -233,6 +261,7 @@ export const voicevox: DevPlugin = {
   ],
   capabilities: [
     { "read-ext": "speaker" },
+    { "read-ext": "cloud-prosody" },
     {
       "connect-http": {
         name: "engine",
@@ -240,12 +269,14 @@ export const voicevox: DevPlugin = {
         routes: [
           { method: "GET", path: "/speakers" },
           { method: "POST", path: "/audio_query" },
+          { method: "POST", path: "/mora_data" },
           { method: "POST", path: "/synthesis" },
         ],
       },
     },
   ],
-  render({ kind, text: line, ext }, { surface, settings }) {
+  render(row, { surface, settings }) {
+    const { kind, text: line, ext } = row;
     const root = stack("root", null, "column");
     const list = hasSpeakers ? "Refresh voices" : "Load voices";
     if (surface === "speaker-picker") {
@@ -260,7 +291,7 @@ export const voicevox: DevPlugin = {
     const voice = voiceOf(ext, settings);
     if (surface === "line-row") {
       if (!voice || line === "") return [root];
-      return [root, audio(voice.text === line ? artifactOf(voice) : "unread", "root")];
+      return [root, audio(isRead(voice, row) ? artifactOf(voice) : "unread", "root")];
     }
     const nodes = [root, stack("voice", "root", "row")];
     if (hasSpeakers) {
@@ -276,7 +307,13 @@ export const voicevox: DevPlugin = {
     }
     nodes.push(button("speakers", "voice", list));
     if (!voice || line === "") return nodes;
-    if (voice.text !== line) return [...nodes, button("read", "root", "Get reading")];
+    if (prosodyOf(row) !== undefined) {
+      const note = isRead(voice, row)
+        ? "Speaks with the prosody from the viiiv Cloud"
+        : "The prosody from the viiiv Cloud is not in the voice yet";
+      nodes.push(caption("prosody", "root", note));
+    }
+    if (!isRead(voice, row)) return [...nodes, button("read", "root", "Get reading")];
     const artifact = artifactOf(voice);
     nodes.push(
       {
@@ -308,14 +345,13 @@ export const voicevox: DevPlugin = {
     }
     if (!voice) throw "Choose a voice";
     if (action === "read") {
-      return { job: () => ({ ext: { ...voice, pitch: undefined, text: row.text } }) };
+      return { job: () => ({ ext: readAs(voice, row) }) };
     }
     if (action === "reset") return { ext: { ...voice, pitch: undefined } };
     return {
       job() {
         if (row.text.includes("!!")) throw "Can’t connect to VOICEVOX Engine";
-        const read =
-          voice.text === row.text ? voice : { ...voice, pitch: undefined, text: row.text };
+        const read = isRead(voice, row) ? voice : readAs(voice, row);
         artifacts.set(artifactOf(read), synthesize(read.pitch ?? original(read)));
         return read === voice ? {} : { ext: read };
       },
@@ -329,7 +365,7 @@ export const voicevox: DevPlugin = {
     if (value === null) return { ext: undefined };
     const style = value as string;
     const own = { style, own: true };
-    return { ext: own, job: () => ({ ext: { ...own, text: row.text } }) };
+    return { ext: own, job: () => ({ ext: readAs(own, row) }) };
   },
 };
 
@@ -373,6 +409,169 @@ export const cloudCheck: DevPlugin = {
     return { check: { category, title, rows: wanted.map(({ id }) => id) } };
   },
   setSlot: () => ({}),
+};
+
+const PROSODY_STYLES = ["Plain", "Happy", "Angry", "Sad", "Surprised", "Whispering", "Sleepy"].map(
+  (label) => ({ value: label.toLowerCase(), label }),
+);
+
+type Word = { surface: string; reading: string; accent: string };
+type Setup = { style?: string; words?: Record<string, Word> };
+const setupOf = (settings: Ext) => (settings[PROSODY] ?? {}) as Setup;
+
+function chooseStyle(style: string | undefined): UiNode[] {
+  const isOwn = style !== undefined && !PROSODY_STYLES.some(({ value }) => value === style);
+  const own = isOwn ? [{ value: "own", label: "Own words" }] : [];
+  return [
+    stack("styles", "root", "row"),
+    caption("style-label", "styles", "Style"),
+    {
+      id: "style",
+      parent: "styles",
+      kind: "select",
+      slot: "style",
+      value: isOwn ? "own" : (style ?? null),
+      options: [...PROSODY_STYLES, ...own],
+    },
+    field(
+      "own-style",
+      "root",
+      "Style in own words",
+      isOwn ? style : "",
+      "Calm and slow, in Japanese",
+    ),
+  ];
+}
+
+function extract(row: DevRow, settings: Ext): Prosodic {
+  const { words = {}, style = "plain" } = setupOf(settings);
+  const used = Object.values(words).filter(
+    ({ surface, reading }) => surface && reading && row.text.includes(surface),
+  );
+  const line = prosodicOf(row.ext);
+  const prosody = {
+    text: row.text,
+    style: line.style ?? style,
+    words: JSON.stringify(used),
+  };
+  return { ...line, isOff: undefined, prosody };
+}
+
+function stateOf(row: DevRow, settings: Ext) {
+  const { prosody, isOff } = prosodicOf(row.ext);
+  if (!prosody) return "No prosody yet";
+  if (isOff) return "The prosody is turned off";
+  if (prosody.text !== row.text) {
+    return "The text has changed, so the prosody is not used. Extract it again";
+  }
+  const { style, words } = extract(row, settings).prosody!;
+  return prosody.style === style && prosody.words === words
+    ? "The prosody is up to date"
+    : "The style or the dictionary has changed. Extract the prosody again to hear it";
+}
+
+export const cloudProsody: DevPlugin = {
+  capabilities: [{ "call-cloud": ["/v1/prosody/extract"] }],
+  surfaces: ["inspector", "review-panel", "settings-page"],
+  shortcuts: [
+    shortcut("Extract prosody", null, "script", "review-panel", "extract-all", "extract"),
+    shortcut("Extract prosody of this line", null, "line", "inspector", "extract", "extract-line"),
+  ],
+  render(row, { surface, settings }) {
+    const root = stack("root", null, "column");
+    if (surface === "review-panel") return [root, button("extract-all", "root", "Extract prosody")];
+    if (surface === "settings-page") {
+      const { style, words = {} } = setupOf(settings);
+      const note =
+        "Dictionary. The accent is the mora after which the pitch falls, or 0 if it stays";
+      return [
+        root,
+        ...chooseStyle(style),
+        caption("dictionary", "root", note),
+        ...Object.entries(words).flatMap(([id, { surface: word, reading, accent }]) => [
+          stack(`word:${id}`, "root", "row"),
+          field(`surface:${id}`, `word:${id}`, "Word", word, "As in the text"),
+          field(`reading:${id}`, `word:${id}`, "Reading", reading, "In kana"),
+          field(`accent:${id}`, `word:${id}`, "Accent", accent, "Automatic"),
+          button(`remove-word:${id}`, `word:${id}`, "Remove"),
+        ]),
+        button("add-word", "root", "Add word"),
+      ];
+    }
+    if (row.kind === "section") return [root];
+    const { style, prosody, isOff = false } = prosodicOf(row.ext);
+    const nodes = [root, ...chooseStyle(style), caption("state", "root", stateOf(row, settings))];
+    if (prosody) {
+      nodes.push({
+        id: "use",
+        parent: "root",
+        kind: "switch",
+        slot: "use",
+        label: "Use for the voice",
+        value: !isOff,
+      });
+    }
+    if (row.text === "" && !prosody) return nodes;
+    nodes.push(stack("controls", "root", "row"));
+    if (row.text !== "") {
+      nodes.push(button("extract", "controls", prosody ? "Extract again" : "Extract prosody"));
+    }
+    if (prosody) nodes.push(button("clear", "controls", "Clear prosody"));
+    return nodes;
+  },
+  act(row, action, { rows, settings }) {
+    if (action === "clear") {
+      const { style } = prosodicOf(row.ext);
+      return { ext: style === undefined ? undefined : { style } };
+    }
+    if (action === "extract") {
+      return {
+        job() {
+          if (row.text.includes("???")) {
+            throw "The viiiv Cloud can’t read this line. Change the text or add its words to the dictionary";
+          }
+          return { ext: extract(row, settings) };
+        },
+      };
+    }
+    if (action === "extract-all") {
+      const lines = rows.filter(({ kind, text }) => kind === "line" && text !== "");
+      const wanted = lines.filter((line) => {
+        const state = stateOf(line, settings);
+        return !state.endsWith("up to date") && !state.endsWith("turned off");
+      });
+      const count = lines.length - wanted.length;
+      return {
+        check: {
+          category: "Prosody",
+          title: "Extracting prosody",
+          rows: wanted.map(({ id }) => id),
+          maxRows: 32,
+          skipped: count > 0 ? [{ reason: "prosody is up to date or turned off", count }] : [],
+          extOf: (line) => extract(line, settings),
+        },
+      };
+    }
+    const { words = {}, ...setup } = setupOf(settings);
+    if (action === "add-word") {
+      const id = Math.max(0, ...Object.keys(words).map(Number)) + 1;
+      return {
+        ext: { ...setup, words: { ...words, [id]: { surface: "", reading: "", accent: "" } } },
+      };
+    }
+    const { [action.replace("remove-word:", "")]: _, ...rest } = words;
+    return { ext: { ...setup, words: rest } };
+  },
+  setSlot(row, slot, value, { settings, surface }) {
+    const isSetup = surface === "settings-page";
+    const old = isSetup ? setupOf(settings) : prosodicOf(row.ext);
+    if (slot === "use") return { ext: { ...old, isOff: value === false } };
+    if (slot === "style") return { ext: { ...old, style: (value as string | null) ?? undefined } };
+    if (slot === "own-style") return { ext: { ...old, style: (value as string) || undefined } };
+    const [part, id] = slot.split(":") as [keyof Word, string];
+    const { words = {}, ...setup } = setupOf(settings);
+    return { ext: { ...setup, words: { ...words, [id]: { ...words[id]!, [part]: value } } } };
+  },
 };
 
 export const timeline: DevPlugin = {

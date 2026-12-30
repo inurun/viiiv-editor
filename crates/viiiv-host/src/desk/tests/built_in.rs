@@ -8,7 +8,7 @@ fn view(surface: Surface) -> View {
 
 impl Client {
     /// Another client of the same script, for another plugin.
-    fn using(&self, plugin: &str) -> Self {
+    pub(super) fn using(&self, plugin: &str) -> Self {
         let mut client = Self::at(&self.desk, self.seat.key());
         client.plugin = plugin.to_owned().try_into().unwrap();
         client
@@ -47,7 +47,7 @@ impl Client {
         self.seat.with(read).unwrap()
     }
 
-    fn texts(&self, view: View) -> String {
+    pub(super) fn texts(&self, view: View) -> String {
         let panel = self.panel(view);
         let nodes = panel["tree"].as_array().unwrap().iter();
         let texts = nodes.filter_map(|node| node["text"].as_str());
@@ -60,17 +60,17 @@ impl Client {
         slider["value"].as_f64().unwrap()
     }
 
-    fn voices(&self) -> Value {
+    pub(super) fn voices(&self) -> Value {
         serde_json::to_value(self.seat.voices().unwrap()).unwrap()
     }
 
-    fn update_voices(&self) {
+    pub(super) fn update_voices(&self) {
         self.seat
             .update_voices(&author(), Permit::always())
             .unwrap();
     }
 
-    fn wait_for_voices(&self) -> Value {
+    pub(super) fn wait_for_voices(&self) -> Value {
         loop {
             let voices = self.voices();
             if voices["making"].is_null() {

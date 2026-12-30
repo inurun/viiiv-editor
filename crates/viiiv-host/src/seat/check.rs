@@ -1,5 +1,7 @@
+use std::num::NonZeroUsize;
+
 use tracing::info;
-use viiiv_core::{Kind, RowId};
+use viiiv_core::{Kind, RowId, Ver};
 use viiiv_plugin_host::{Check, Error, Event, PluginId, Seen, Skipped};
 
 use super::{
@@ -108,7 +110,8 @@ impl Seat {
                 check.rows.clone().into()
             }
         })?;
-        let mut max_rows = MAX_PART_ROWS;
+        let wanted = check.max_rows.map_or(MAX_PART_ROWS, NonZeroUsize::get);
+        let mut max_rows = wanted.min(MAX_PART_ROWS);
         let mut at = 0;
         while at < rows.len() {
             if !self.is_latest(target, ticket, key) {
@@ -218,7 +221,14 @@ impl Seat {
                     return Ok(false);
                 }
                 let id = &plugin.manifest().id;
-                let write = || open.session.write_notes(id, reply.notes);
+                let write = || {
+                    if !reply.edits.is_empty() {
+                        // The rows are as the plugin saw them.
+                        let session = &mut open.session;
+                        session.commit(&cause.author, reply.edits, Ver::MAX)?;
+                    }
+                    open.session.write_notes(id, reply.notes)
+                };
                 cause.permit.run(write)?.map(|()| true)
             })?;
             let kept: Reported<bool> = kept;

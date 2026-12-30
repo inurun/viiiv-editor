@@ -64,7 +64,7 @@ test("a check tells how far it is, why it failed and what it left out", () => {
   };
   assert.deepEqual(describeCheck(check), {
     status: "Checking typos… 200 of 1,000 lines",
-    skipped: ["1 line not checked: longer than 500 characters"],
+    skipped: ["1 line left out: longer than 500 characters"],
   });
   const failed = describeCheck({ ...check, state: "failed", error: "Sign in" });
   assert.equal(failed.status, "Checking typos: Sign in");

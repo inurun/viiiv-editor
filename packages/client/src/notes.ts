@@ -112,6 +112,6 @@ export function describeCheck({ title, state, done, total, skipped, error }: Che
   };
   return {
     status: states[state],
-    skipped: skipped.map(({ reason, count }) => `${lines(count)} not checked: ${reason}`),
+    skipped: skipped.map(({ reason, count }) => `${lines(count)} left out: ${reason}`),
   };
 }
