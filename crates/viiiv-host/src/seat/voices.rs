@@ -42,6 +42,16 @@ impl Voiced {
     }
 }
 
+/// What the jobs that have not ended are about. It is made once for many lines, since there may be many jobs too.
+struct Busy<'a>(HashSet<(&'a PluginId, Option<RowId>)>);
+
+impl Busy<'_> {
+    /// A job without a row is about every line.
+    fn has(&self, plugin: &PluginId, row: RowId) -> bool {
+        self.0.contains(&(plugin, Some(row))) || self.0.contains(&(plugin, None))
+    }
+}
+
 /// Voices that a person asked for together, also while others of them were still made.
 pub(super) struct Batch {
     pub(super) id: u64,
@@ -100,6 +110,30 @@ pub struct HeardVoice {
     pub artifact: String,
 }
 
+/// When a line is heard.
+struct Place<'a> {
+    row: RowId,
+    index: usize,
+    start_ms: u64,
+    end_ms: u64,
+    voiced: Option<&'a Voiced>,
+}
+
+impl From<Place<'_>> for HeardLine {
+    fn from(place: Place<'_>) -> Self {
+        Self {
+            row: place.row,
+            index: place.index,
+            start_ms: place.start_ms,
+            end_ms: place.end_ms,
+            voice: place.voiced.map(|voiced| HeardVoice {
+                plugin: voiced.plugin.clone(),
+                artifact: voiced.artifact.clone(),
+            }),
+        }
+    }
+}
+
 /// One line after the other: none starts before the last one ends, or before its own start.
 #[derive(Default)]
 struct Schedule {
@@ -130,8 +164,9 @@ impl Seat {
         self.ask_for_voices()?;
         self.with_open(|open| {
             let (mut missing, mut count, mut first) = (0, 0, None);
+            let busy = open.busy();
             for (index, row, voiced) in open.voiced() {
-                if voiced.sound.is_some() || open.is_busy(&voiced.plugin, Some(row)) {
+                if voiced.sound.is_some() || busy.has(&voiced.plugin, row) {
                     continue;
                 }
                 missing += 1;
@@ -150,7 +185,7 @@ impl Seat {
                     index,
                     reason: reason.clone(),
                 }),
-                length_ms: open.heard().last().map_or(0, |line| line.end_ms),
+                length_ms: open.places().last().map_or(0, |line| line.end_ms),
             }
         })
     }
@@ -162,7 +197,7 @@ impl Seat {
             let from = row.map(|row| open.session.index_of(row).ok_or("the line is gone"));
             let from = from.transpose()?;
             let (mut found, mut length_ms) = (None, 0);
-            for line in open.heard() {
+            for line in open.places() {
                 length_ms = line.end_ms;
                 let is_next = from.map_or(line.end_ms > ms, |from| line.index >= from);
                 if found.is_none() && is_next {
@@ -171,7 +206,7 @@ impl Seat {
             }
             Ok(Heard {
                 length_ms,
-                line: found,
+                line: found.map(HeardLine::from),
             })
         })?
     }
@@ -183,8 +218,9 @@ impl Seat {
         let (id, permit, wanted) = self.with_open(|open| {
             let free = MAX_EVENTS.saturating_sub(open.running.len());
             let mut wanted: Vec<(PluginId, Vec<(RowId, String)>)> = Vec::new();
+            let busy = open.busy();
             let is_wanted = |(_, row, voiced): &(usize, RowId, &Voiced)| {
-                voiced.sound.is_none() && !open.is_busy(&voiced.plugin, Some(*row))
+                voiced.sound.is_none() && !busy.has(&voiced.plugin, *row)
             };
             for (_, row, voiced) in open.voiced().filter(is_wanted).take(free) {
                 let line = (row, voiced.action.clone());
@@ -326,22 +362,25 @@ impl Open {
         lines.filter_map(|(index, row)| Some((index, row.id, self.voices.get(&row.id)?.as_ref()?)))
     }
 
-    fn heard(&self) -> impl Iterator<Item = HeardLine> {
+    fn busy(&self) -> Busy<'_> {
+        let keys = self.running.iter().map(|running| &running.key);
+        Busy(keys.map(|key| (&key.plugin, key.row)).collect())
+    }
+
+    /// Those that are heard, in order.
+    fn places(&self) -> impl Iterator<Item = Place<'_>> {
         let mut schedule = Schedule::default();
         self.session.lines().filter_map(move |(index, row)| {
             let voiced = self.voices.get(&row.id).and_then(Option::as_ref);
-            let sound = voiced.and_then(|voiced| Some((voiced, voiced.sound?)));
-            let place = schedule.place(row.time, sound.map(|(_, sound)| sound));
-            let (start_ms, end_ms) = place?;
-            Some(HeardLine {
+            let voiced = voiced.filter(|voiced| voiced.sound.is_some());
+            let sound = voiced.and_then(|voiced| voiced.sound);
+            let (start_ms, end_ms) = schedule.place(row.time, sound)?;
+            Some(Place {
                 row: row.id,
                 index,
                 start_ms,
                 end_ms,
-                voice: sound.map(|(voiced, _)| HeardVoice {
-                    plugin: voiced.plugin.clone(),
-                    artifact: voiced.artifact.clone(),
-                }),
+                voiced,
             })
         })
     }
@@ -452,5 +491,19 @@ mod tests {
         ] {
             assert_eq!(schedule.place(time, sound), expected);
         }
+    }
+
+    #[test]
+    fn a_job_is_about_its_line_or_about_all_lines_of_its_plugin() {
+        let [own, other, wide] = ["test.own", "test.other", "test.wide"]
+            .map(|id| PluginId::try_from(id.to_owned()).unwrap());
+        let jobs = (1..=1_000).map(|row| (&own, Some(RowId(row))));
+        let busy = Busy(jobs.chain([(&wide, None)]).collect());
+        let count = |plugin| {
+            (1..=50_000)
+                .filter(|row| busy.has(plugin, RowId(*row)))
+                .count()
+        };
+        assert_eq!([&own, &other, &wide].map(count), [1_000, 0, 50_000]);
     }
 }
