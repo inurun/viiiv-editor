@@ -72,11 +72,11 @@ pub(crate) enum FromDevice {
         path: String,
         offset: u64,
     },
-    /// Both are answered with `ToDevice::Created`. Neither takes a path.
+    /// Both are answered with `ToDevice::Created`, also if the name cannot be used.
     CreateScript {
         id: u32,
         project: ProjectId,
-        script: ScriptId,
+        script: String,
     },
     CreateProject {
         id: u32,
@@ -153,9 +153,10 @@ pub(crate) enum AskLibrary {
         project: ProjectId,
         query: String,
     },
+    /// A person writes the name, so one that cannot be used is answered and does not end the connection.
     RenameScript {
         at: ScriptKey,
-        to: ScriptId,
+        to: String,
     },
     DeleteScript {
         at: ScriptKey,

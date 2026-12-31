@@ -11,7 +11,7 @@ use serde_json::Value;
 use viiiv_core::{Body, ClientId, Commit, Edit, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
     Account, Change, Desk, ExportView, Match, NotesQuery, Permit, Place, ProjectId, Reported,
-    Review, RowView, ScriptId, ScriptKey, Seat, Session, conflict, describe, last_of, no_artifact,
+    Review, RowView, ScriptKey, Seat, Session, conflict, describe, last_of, no_artifact,
     no_project, no_script,
 };
 use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, Text, View};
@@ -186,7 +186,7 @@ enum Input {
 }
 
 enum Create {
-    Script(ProjectId, ScriptId),
+    Script(ProjectId, String),
     Project(String),
 }
 
@@ -777,7 +777,7 @@ impl Rows {
                 if !standing.is(|grant| grant.may_create_script(&project)) {
                     return Err(texts::not_allowed());
                 }
-                desk.create_script(project, script)
+                desk.create_script(project, script.try_into()?)
             }
             Create::Project(name) => {
                 if !standing.is(Grant::may_create_project) {
@@ -1361,7 +1361,7 @@ impl Librarian {
             AskLibrary::Scripts { project, query } => self.scripts(&project, &query),
             AskLibrary::RenameScript { at, to } => {
                 self.check(&at.project)?;
-                answer(remote()?.rename_script(&at, to)?)
+                answer(remote()?.rename_script(&at, to.try_into()?)?)
             }
             AskLibrary::DeleteScript { at } => {
                 self.check(&at.project)?;

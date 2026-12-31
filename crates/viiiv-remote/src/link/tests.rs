@@ -3,7 +3,7 @@ use std::slice;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use viiiv_core::{ClientId, Kind, RowId, Ver};
-use viiiv_host::{Desk, ProjectId, Role, ScriptKey, Seat, Servers, no_script};
+use viiiv_host::{Desk, ProjectId, Role, ScriptId, ScriptKey, Seat, Servers, no_script};
 use viiiv_plugin_host::{Note, Origin, PluginId, RowNotes, Text};
 
 use super::*;
@@ -1135,7 +1135,14 @@ fn a_path_instead_of_an_id_ends_the_connection() {
     ];
     for bad in bad {
         for message in [
-            json!({ "type": "createScript", "id": 1, "project": "default", "script": bad }),
+            json!({ "type": "ask", "id": 1, "about": {
+                "type": "renameScript", "to": "new",
+                "at": { "projectId": "default", "scriptId": bad },
+            } }),
+            json!({ "type": "ask", "id": 1, "about": {
+                "type": "renameScript", "to": "new",
+                "at": { "projectId": bad, "scriptId": "default" },
+            } }),
             json!({ "type": "createScript", "id": 1, "project": bad, "script": "new" }),
             json!({
                 "type": "show", "at": { "projectId": "default", "scriptId": bad },
@@ -1159,6 +1166,23 @@ fn a_path_instead_of_an_id_ends_the_connection() {
     }
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     assert_eq!(host.desk.projects().unwrap()[0].scripts.len(), 1);
+}
+
+#[test]
+fn a_name_that_cannot_be_used_is_refused_and_the_connection_stays() {
+    let mut host = Host::start(1);
+    let phone = host.pair(&Grant::everything());
+    let at = ScriptKey::default();
+    let long = "a".repeat(1_000);
+    for bad in ["", "a/b", "a:b", "..", "a\u{0}", &long] {
+        let reason = json!(ScriptId::try_from(bad.to_owned()).unwrap_err());
+        let rename = json!({ "type": "renameScript", "at": at, "to": bad });
+        assert_eq!(host.answer(&phone, &rename)["error"], reason, "{bad:?}");
+        let created = host.create_script(&phone, &json!("default"), bad);
+        assert_eq!(created["error"], reason, "{bad:?}");
+    }
+    let rename = json!({ "type": "renameScript", "at": at, "to": "new" });
+    assert_eq!(host.answer(&phone, &rename)["answer"]["scriptId"], "new");
 }
 
 #[test]
