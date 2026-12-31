@@ -5,6 +5,7 @@ viiiv_plugin_host::texts! {
         "nothing to undo or redo",
         "取り消すことも、やり直すこともありません",
     ];
+    pub(crate) fn nothing_found() = ["nothing found", "見つかりません"];
     pub(crate) fn not_allowed() = [
         "this device is not allowed to do that",
         "この端末にはこの操作が許可されていません",

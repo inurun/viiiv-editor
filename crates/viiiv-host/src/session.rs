@@ -210,22 +210,32 @@ impl Session {
         replacement: &str,
         base: Ver,
     ) -> Reported<usize> {
+        let edits = self.replacing(query, replacement)?;
+        let count = edits.len();
+        if count > 0 {
+            self.commit(author, edits, base)?;
+        }
+        Ok(count)
+    }
+
+    pub fn replacing(&self, query: &str, replacement: &str) -> Reported<Vec<Edit>> {
         if query.is_empty() {
             return Err(texts::nothing_to_search());
         }
         let rows = self.script.rows().iter();
         let found = rows.filter(|row| row.text.contains(query));
         let edits: Vec<_> = found
-            .map(|row| FieldEdit::SetText {
-                id: row.id,
-                text: row.text.replace(query, replacement).into(),
+            .map(|row| {
+                Edit::Field(FieldEdit::SetText {
+                    id: row.id,
+                    text: row.text.replace(query, replacement).into(),
+                })
             })
             .collect();
-        let count = edits.len();
-        if count > 0 {
-            self.set_fields(author, edits, base)?;
+        if added_bytes(&edits) > MAX_ADDED_BYTES {
+            return Err(texts::too_much_to_add());
         }
-        Ok(count)
+        Ok(edits)
     }
 
     /// Puts suggestions into the script. Undo takes all of them back at once.

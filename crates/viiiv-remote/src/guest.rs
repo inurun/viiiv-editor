@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockRea
 use serde::Serialize;
 use viiiv_core::{Body, ClientId, Commit, Edit, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
-    Account, Change, Desk, NotesQuery, Permit, Place, ProjectId, Reported, Review, RowView,
+    Account, Change, Desk, Match, NotesQuery, Permit, Place, ProjectId, Reported, Review, RowView,
     ScriptId, ScriptKey, Seat, conflict, describe, last_of, no_artifact, no_script,
 };
 use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, Text, View};
@@ -142,6 +142,7 @@ enum Input {
         notes: Option<NotesQuery>,
     },
     Request(Request),
+    Find(u32, ScriptKey, String),
     Create(u32, Create),
     Task(Task),
     Wake,
@@ -304,6 +305,7 @@ impl Guest {
             } => Input::Create(id, Create::Script(project, script)),
             FromDevice::CreateProject { id, name } => Input::Create(id, Create::Project(name)),
             FromDevice::Request(request) => Input::Request(request),
+            FromDevice::Find { id, at, query } => Input::Find(id, at, query),
             FromDevice::Artifact {
                 id,
                 at,
@@ -474,6 +476,13 @@ impl Rows {
                     self.show(&at, row, views);
                 }
                 Input::Request(request) => self.handle(request),
+                Input::Find(id, at, query) => {
+                    let (matches, error) = match self.find(&at, &query) {
+                        Ok(matches) => (matches, None),
+                        Err(error) => (Vec::new(), Some(error)),
+                    };
+                    self.stage.send(&ToDevice::Found { id, matches, error });
+                }
                 Input::Create(id, what) => self.create(id, what),
                 Input::Task(task) => {
                     let _ = self.tasks.send(task);
@@ -757,6 +766,24 @@ impl Rows {
         };
     }
 
+    /// The device may have gone on to another script while its message about `at` was on its way.
+    fn seat(&self, at: &ScriptKey) -> Reported<Seat> {
+        let shown = self.place.as_ref().map(Place::seat);
+        match shown.filter(|seat| seat.key() == at) {
+            Some(seat) => Ok(seat.clone()),
+            None => self.stage.seat(at),
+        }
+    }
+
+    fn find(&self, at: &ScriptKey, query: &str) -> Reported<Vec<Match>> {
+        let matches = self.seat(at)?.with(|session| session.search(query))?;
+        // The grant may have changed while this waited for the script.
+        if !self.stage.may_show(at) {
+            return Err(texts::not_shared());
+        }
+        Ok(matches)
+    }
+
     fn handle(&mut self, request: Request) {
         let Request {
             at,
@@ -814,13 +841,7 @@ impl Rows {
             base,
             body,
         };
-        // The device may have gone on to another script while this was on its way.
-        let shown = self.place.as_ref().map(Place::seat);
-        let seat = match shown.filter(|seat| *seat.key() == at) {
-            Some(seat) => Ok(seat.clone()),
-            None => self.stage.seat(&at),
-        };
-        let handled = seat.and_then(|seat| {
+        let handled = self.seat(&at).and_then(|seat| {
             let speakers = match &rows {
                 Some(RowsWork::InsertLike { .. }) => seat.speaker_namespaces()?,
                 _ => Vec::new(),

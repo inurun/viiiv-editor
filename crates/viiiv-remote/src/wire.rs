@@ -3,10 +3,12 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, Namespace, NewRow, RowId, Time, Ver};
 use viiiv_host::{
-    AccountView, Chosen, NotesPage, NotesQuery, Panel, Person, ProjectId, Review, Role, RowView,
-    ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange, Store,
+    AccountView, Chosen, Match, NotesPage, NotesQuery, Panel, Person, ProjectId, Review, Role,
+    RowView, ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange, Store,
 };
 use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, Text, View, WasmHash};
+
+use crate::texts;
 
 /// The first message, which also proves that the device is not a copy of an earlier one.
 #[derive(Deserialize)]
@@ -40,6 +42,12 @@ pub(crate) enum FromDevice {
         notes: Option<NotesQuery>,
     },
     Request(Request),
+    /// It is answered with `ToDevice::Found`. The device never sends it again by itself.
+    Find {
+        id: u32,
+        at: ScriptKey,
+        query: String,
+    },
     Artifact {
         id: u32,
         at: ScriptKey,
@@ -175,6 +183,11 @@ pub(crate) enum Action {
         rows: Vec<RowId>,
         after: Option<RowId>,
     },
+    /// Changes every row that has `query`.
+    Replace {
+        query: String,
+        replacement: String,
+    },
     /// Puts suggestions into the script.
     Accept {
         chosen: Chosen,
@@ -255,6 +268,10 @@ pub(crate) enum RowsWork {
     Duplicate(Vec<RowId>),
     Merge(Vec<RowId>),
     Move(Vec<RowId>, Option<RowId>),
+    Replace {
+        query: String,
+        replacement: String,
+    },
     Accept(Chosen),
 }
 
@@ -276,6 +293,13 @@ impl RowsWork {
             Self::Duplicate(rows) => session.duplication(&rows),
             Self::Merge(rows) => session.merging(&rows),
             Self::Move(rows, after) => session.moving(&rows, after),
+            Self::Replace { query, replacement } => {
+                let edits = session.replacing(&query, &replacement)?;
+                if edits.is_empty() {
+                    return Err(texts::nothing_found());
+                }
+                Ok(edits)
+            }
             Self::Accept(chosen) => session.accepting(&chosen),
         }
     }
@@ -324,6 +348,9 @@ impl From<Action> for Work {
             Action::Duplicate { rows } => return Self::Rows(RowsWork::Duplicate(rows)),
             Action::Merge { rows } => return Self::Rows(RowsWork::Merge(rows)),
             Action::Move { rows, after } => return Self::Rows(RowsWork::Move(rows, after)),
+            Action::Replace { query, replacement } => {
+                return Self::Rows(RowsWork::Replace { query, replacement });
+            }
             Action::Accept { chosen } => return Self::Rows(RowsWork::Accept(chosen)),
             Action::Dismiss { chosen } => return Self::Notes(NotesWork::Dismiss(chosen)),
             Action::StopCheck { plugin } => return Self::Notes(NotesWork::StopCheck(plugin)),
@@ -431,6 +458,11 @@ pub(crate) enum ToDevice<'a> {
         /// The last of the rows that it inserted.
         #[serde(skip_serializing_if = "Option::is_none")]
         inserted: Option<RowId>,
+    },
+    Found {
+        id: u32,
+        matches: Vec<Match>,
+        error: Option<Text>,
     },
     ArtifactFailed {
         id: u32,

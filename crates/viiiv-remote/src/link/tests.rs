@@ -913,6 +913,14 @@ impl Host {
             self.tell(phone, &request(&at(key), seq, &action));
             assert_eq!(self.hear_a(phone, "reply")["error"], moved["error"]);
         }
+        let replace = json!({ "type": "replace", "query": "line", "replacement": "" });
+        self.tell(phone, &request(&at(key), 7, &replace));
+        assert_eq!(self.hear_a(phone, "reply")["error"], moved["error"]);
+        let find = json!({ "type": "find", "id": 1, "at": key, "query": "line" });
+        self.tell(phone, &find);
+        let found = self.hear_a(phone, "found");
+        assert_eq!(found["error"], moved["error"]);
+        assert_eq!(found["matches"], json!([]));
         let reasons = [
             &closed["reason"],
             &edited["error"],
@@ -1749,4 +1757,30 @@ fn a_guest_accepts_suggestions_once_and_only_where_the_script_is_shared() {
     host.tell(&phone, &request(&rows, 4, &dismiss));
     assert_eq!(host.hear_a(&phone, "notes")["page"]["total"], 0);
     assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+}
+
+#[test]
+fn a_device_finds_and_replaces_text_in_rows_that_it_has_not_loaded() {
+    let mut host = Host::start(300);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let rows = host.show(&phone, Some(1));
+    let find = |query: &str| json!({ "type": "find", "id": 5, "at": rows["at"], "query": query });
+    host.tell(&phone, &find("line 299"));
+    let found = host.hear_a(&phone, "found");
+    let expected = json!([{ "index": 299, "id": 300, "text": "secret line 299" }]);
+    assert_eq!(found["matches"], expected);
+    assert_eq!((&found["id"], &found["error"]), (&json!(5), &Value::Null));
+
+    let replace = |query: &str| json!({ "type": "replace", "query": query, "replacement": "open" });
+    let request_1 = request(&rows, 1, &replace("secret"));
+    for _ in 0..2 {
+        host.tell(&phone, &request_1);
+        assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    }
+    assert_eq!(host.text(300), "open line 299");
+    host.tell(&phone, &request(&rows, 2, &replace("secret")));
+    assert_eq!(host.hear_a(&phone, "reply")["error"]["en"], "nothing found");
+    host.tell(&phone, &request(&rows, 3, &json!({ "type": "undo" })));
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    assert_eq!((host.text(1), host.text(300)), (text_of(0), text_of(299)));
 }
