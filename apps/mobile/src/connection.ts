@@ -4,6 +4,7 @@ import { getRandomBytes } from "expo-crypto";
 import { AppState, Platform } from "react-native";
 
 import { forgetPairing, loadLast, loadPairing, saveLast, savePairing } from "./pairing";
+import { speaker } from "./player";
 import { tracer } from "./trace";
 
 function deviceName() {
@@ -19,6 +20,7 @@ const connect = (pairing: Pairing) =>
     onPaired: savePairing,
     last: loadLast(),
     onOpened: saveLast,
+    speaker,
     ...(tracer && {
       wrapSlots: tracer.slots,
       measure: (action, run) => tracer!.measure(`host.${action}`, run),

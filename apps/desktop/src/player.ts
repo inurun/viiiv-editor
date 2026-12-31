@@ -1,17 +1,10 @@
-import { createPlayer } from "@viiiv/client";
+import { createPlayer, type Sound, type Speaker } from "@viiiv/client";
+import { currentWords } from "@viiiv/i18n";
+
+import { tell } from "./ui/Toaster";
 
 // Where the name of the type is not the end of the name of the file.
 const TYPES: Record<string, string> = { m4a: "mp4", mp3: "mpeg", oga: "ogg" };
-
-export type Sound = {
-  // Tells whether it was heard to its end. Another sound or `stop` ends it before.
-  isDone: Promise<boolean>;
-  // Fails if it cannot be played, or ends before it has begun.
-  isStarted: Promise<void>;
-  // How much of it was heard, from its start.
-  ms: () => number;
-  stop: () => void;
-};
 
 const nothing = () => {};
 
@@ -44,3 +37,11 @@ export function startSound(bytes: Uint8Array, artifact: string, fromMs = 0): Sou
 export const play = createPlayer((sound: Uint8Array, artifact) => {
   return startSound(sound, artifact).isStarted;
 });
+
+export const speaker: Speaker = {
+  startSound,
+  onNothing() {
+    const { nothingToPlay, nothingToPlayNote } = currentWords().shell;
+    tell(nothingToPlay, nothingToPlayNote);
+  },
+};

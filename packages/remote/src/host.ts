@@ -1,9 +1,12 @@
 import {
   createValue,
   type Account,
+  type Assets,
   type PluginShortcuts,
   type Role,
   type ScriptKey,
+  type ScriptView,
+  type Speaker,
   type Store,
   type Workspace,
 } from "@viiiv/client";
@@ -12,13 +15,14 @@ import type { Slots } from "@viiiv/ui-tree";
 
 import { createArtifacts } from "./artifacts.ts";
 import { toBase64Url } from "./bytes.ts";
-import type { Received } from "./channel.ts";
+import { encode, MAX_REQUEST_BYTES, type Received } from "./channel.ts";
 import { createLink, type LinkState } from "./link.ts";
 import { createManager } from "./manager.ts";
 import type { Pairing, Random } from "./pairing.ts";
 import {
   createScript,
   createShows,
+  type Ask,
   type CurrentMessage,
   type Found,
   type NotesMessage,
@@ -28,6 +32,7 @@ import {
   type RowsMessage,
   type Script,
   type Shows,
+  type VoicesMessage,
 } from "./script.ts";
 import { createWaiting } from "./waiting.ts";
 
@@ -35,6 +40,10 @@ export type SharedProject = {
   id: string;
   name: Text;
   canCreateScripts: boolean;
+  // Whether this person may rename and delete there, and see the files of the Project.
+  canOrganize: boolean;
+  // Its folder is not where it was.
+  isMissing: boolean;
   scripts: string[];
 };
 
@@ -46,12 +55,14 @@ type Message =
   | PanelMessage
   | NotesMessage
   | CurrentMessage
+  | VoicesMessage
   | PeopleMessage
   | ReplyMessage
   | ({ type: "access" } & Access)
   | { type: "closed"; at: ScriptKey; shows: number; reason: Text }
   | { type: "created"; id: number; at: ScriptKey | null; error: Text | null }
   | ({ type: "found"; id: number; error: Text | null } & Found)
+  | { type: "answer"; id: number; answer: unknown; error: Text | null }
   | { type: "artifactFailed"; id: number; error: Text }
   | { type: "store"; store: Store }
   | { type: "account"; account: Account }
@@ -60,6 +71,7 @@ type Message =
 
 export type RemoteHost = ReturnType<typeof connectHost>;
 
+const TOO_LARGE = everywhere((t) => t.remote.tooLarge);
 const LOST = everywhere((t) => t.remote.connectionLostUnknown);
 const isSameScript = (a: ScriptKey, b: ScriptKey) =>
   a.projectId === b.projectId && a.scriptId === b.scriptId;
@@ -73,6 +85,7 @@ export function connectHost({
   last = null,
   onOpened = () => {},
   hasKeys = false,
+  speaker,
   open,
   wrapSlots,
   measure,
@@ -86,6 +99,8 @@ export function connectHost({
   onOpened?: (at: ScriptKey) => void;
   // Asks for the shortcuts of plugins, which a phone has no use for.
   hasKeys?: boolean;
+  // How this device plays a Script.
+  speaker: Speaker;
   open?: (url: string) => WebSocket;
   wrapSlots?: (slots: Slots) => Slots;
   measure?: <T>(action: string, run: () => Promise<T>) => Promise<T>;
@@ -110,6 +125,12 @@ export function connectHost({
   const management = createManager(send, isOnline);
   const creations = createWaiting<ScriptKey>(isOnline);
   const searches = createWaiting<Found>(isOnline);
+  const questions = createWaiting<unknown>(isOnline);
+  const ask = (async (about) => {
+    // It would end the connection.
+    if (encode({ about }).length > MAX_REQUEST_BYTES) throw TOO_LARGE;
+    return questions.ask((id) => send({ type: "ask", id, about }));
+  }) as Ask;
 
   function leave() {
     script?.leave();
@@ -129,6 +150,8 @@ export function connectHost({
       send,
       artifact: artifacts.load,
       search: (where, query) => searches.ask((id) => send({ type: "find", id, at: where, query })),
+      ask,
+      speaker,
       ...(wrapSlots && { wrapSlots }),
       ...(measure && { measure }),
       shows: () => shows,
@@ -199,6 +222,9 @@ export function connectHost({
       case "current":
         current?.receiveCurrent(message);
         return;
+      case "voices":
+        current?.receiveVoices(message);
+        return;
       case "people":
         current?.receivePeople(message);
         return;
@@ -218,6 +244,9 @@ export function connectHost({
         return;
       case "found":
         searches.settle(message.id, message, message.error);
+        return;
+      case "answer":
+        questions.settle(message.id, message.answer, message.error);
         return;
       case "artifactFailed":
         artifacts.fail(message.id, message.error);
@@ -259,6 +288,7 @@ export function connectHost({
           management.failAll(LOST);
           creations.failAll(LOST);
           searches.failAll(everywhere((t) => t.remote.connectionLost));
+          questions.failAll(LOST);
         }
         if (next === "refused") {
           access.set(null);
@@ -293,6 +323,20 @@ export function connectHost({
     createScript: (project: string, label: string) =>
       create({ type: "createScript", project, script: label }),
     createProject: (label: string) => create({ type: "createProject", name: label }),
+    // What the Scripts that are shared are about, where `query` is looked for too.
+    describeScripts: (project: string, query: string) =>
+      ask<ScriptView[]>({ type: "scripts", project, query }),
+    // The one that is open stays open under its new name.
+    async renameScript(at: ScriptKey, to: string) {
+      const wasOpen = last !== null && isSameScript(last, at);
+      const renamed = await ask<ScriptKey>({ type: "renameScript", at, to });
+      if (wasOpen) openScript(renamed);
+    },
+    deleteScript: (at: ScriptKey) => ask<null>({ type: "deleteScript", at }),
+    renameProject: (project: string, label: string) =>
+      ask<null>({ type: "renameProject", project, name: label }),
+    assets: (project: string) => ask<Assets>({ type: "assets", project }),
+    asset: artifacts.loadAsset,
     // Both are null for a guest, and until the Host has told about them.
     store,
     account,
@@ -307,6 +351,7 @@ export function connectHost({
       management.failAll(ended);
       creations.failAll(ended);
       searches.failAll(ended);
+      questions.failAll(ended);
       artifacts.failAll(ended);
       for (const other of [...left, ...(script ? [script] : [])]) other.close(ended);
     },

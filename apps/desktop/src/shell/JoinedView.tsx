@@ -6,6 +6,7 @@ import { use, useState } from "react";
 
 import { HostContext } from "../host";
 import { ipc, type JoinedHost } from "../ipc";
+import { speaker } from "../player";
 import { tracer } from "../trace";
 import { Button, IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -24,6 +25,7 @@ function connect(host: JoinedHost) {
     name: host.me,
     last: host.last,
     hasKeys: true,
+    speaker,
     random: (length) => crypto.getRandomValues(new Uint8Array(length)),
     onPaired: () => void (secret && ipc.joinedPaired(secret).catch(ignore)),
     onOpened: (last) => void ipc.joinedOpened(last).catch(ignore),
@@ -72,7 +74,6 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
         model={{
           project,
           workspace: workspace && workspace.at.projectId === project?.id ? workspace : null,
-          session: null,
           isOnline,
           elsewhere: access ? `${name} · ${t.roles[access.role]}` : name,
           shared: null,
@@ -85,6 +86,19 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
             async create(script: string) {
               await host.createScript(project.id, script);
               setChosen(null);
+            },
+          }),
+          describeScripts: (query) => host.describeScripts(project?.id ?? "", query),
+          ...(project?.canOrganize && {
+            manageScripts: {
+              rename: (scriptId, to) => host.renameScript({ projectId: project.id, scriptId }, to),
+              async remove(scriptId) {
+                await host.deleteScript({ projectId: project.id, scriptId });
+              },
+            },
+            assets: {
+              assets: () => host.assets(project.id),
+              asset: (path) => host.asset(project.id, path),
             },
           }),
           banner: (state !== "online" || notice) && (

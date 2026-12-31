@@ -1,18 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  outlineAround,
   useRow,
   useSelected,
   useValue,
   useView,
   type Jump,
-  type Match,
   type Value,
   type Workspace,
 } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
-import type { Session } from "../session";
 import { ErrorText } from "../ui/Notice";
 import { Popover } from "../ui/Popover";
 import { MatchButton } from "./FindPanel";
@@ -24,12 +23,10 @@ const NEARBY = { above: 4, count: 14 };
 // Shows where the screen is in the Script. The rows around and all sections open from it.
 export function Outline({
   workspace,
-  session,
   top,
   jump,
 }: {
   workspace: Workspace;
-  session: Session | null;
   top: Value<number>;
   jump: Jump;
 }) {
@@ -63,7 +60,6 @@ export function Outline({
           setIsOpen(false);
           jump(match);
         }}
-        session={session}
         workspace={workspace}
       />
     </Popover>
@@ -76,54 +72,40 @@ function Tick({ id, rows }: { id: number; rows: Workspace["rows"] }) {
 }
 
 function Entries({
-  workspace: { at, rows, selection },
-  session,
+  workspace: { at, rows, selection, outline },
   first,
   jump,
 }: {
   workspace: Workspace;
-  session: Session | null;
   first: number;
   jump: Jump;
 }) {
   const t = useWords();
-  const { ids, start, total } = useView(rows);
+  useView(rows);
   const selected = useSelected(selection);
   const { data: sections = [], error } = useQuery({
     queryKey: ["outline", at.projectId, at.scriptId],
-    queryFn: () => session?.outline() ?? [],
+    queryFn: outline,
     // Asked each time that it opens.
     gcTime: 0,
   });
-  const nearby = ids.slice(first, first + NEARBY.count).map((id, offset) => ({
-    index: start + first + offset,
-    id,
-    text: rows.get(id)?.text ?? "",
-  }));
-  const from = start + first;
-  const to = from + nearby.length;
-  const isSection = (id: number) =>
-    rows.get(id)?.kind === "section" || sections.some((section) => section.id === id);
-  const list = (matches: readonly Match[]) =>
-    matches.map((match) => (
-      <li
-        aria-current={match.id === selected ? "true" : undefined}
-        className={isSection(match.id) ? "section" : undefined}
-        key={match.id}
-      >
-        <MatchButton jump={jump} match={match} />
-      </li>
-    ));
+  const { above, below, entries } = outlineAround(rows, sections, { first, count: NEARBY.count });
   return (
     <>
       <ErrorText error={error} />
-      {from > 0 && <p className="note">{t.editor.above(from)}</p>}
+      {above > 0 && <p className="note">{t.editor.above(above)}</p>}
       <ul className="matches">
-        {list(sections.filter(({ index }) => index < from))}
-        {list(nearby)}
-        {list(sections.filter(({ index }) => index >= to))}
+        {entries.map(({ isSection, ...match }) => (
+          <li
+            aria-current={match.id === selected ? "true" : undefined}
+            className={isSection ? "section" : undefined}
+            key={match.id}
+          >
+            <MatchButton jump={jump} match={match} />
+          </li>
+        ))}
       </ul>
-      {total > to && <p className="note">{t.editor.below(total - to)}</p>}
+      {below > 0 && <p className="note">{t.editor.below(below)}</p>}
     </>
   );
 }

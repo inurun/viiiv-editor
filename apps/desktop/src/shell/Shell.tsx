@@ -1,4 +1,10 @@
-import { useValue, type ExportView, type ScriptKey, type SurfaceView } from "@viiiv/client";
+import {
+  useValue,
+  watchExport,
+  type ExportView,
+  type ScriptKey,
+  type SurfaceView,
+} from "@viiiv/client";
 import { currentWords, englishOf, useWords, type Text, type Words } from "@viiiv/i18n";
 import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 
@@ -29,7 +35,7 @@ const NARROW = 900;
 // Everything in the window. Each region below renders only for its own state.
 export function Shell({ model }: { model: Model }) {
   const t = useWords();
-  const { workspace, session, isOnline, banner, project } = model;
+  const { workspace, isOnline, banner, project } = model;
   const [screen, setScreen] = useState<Screen>("script");
   // Where the settings and the store go back to.
   const [from, setFrom] = useState<Screen | null>(null);
@@ -130,7 +136,7 @@ export function Shell({ model }: { model: Model }) {
     "core.toggleSidebar": () => inScript && setHasSidebar(!hasSidebar),
     "core.toggleInspector": () => isWriting && setHasInspector(!hasInspector),
     "core.toggleBottomPanel": () => isWriting && setBottom(bottom ? null : "timeline"),
-    "editor.find": () => isWriting && session !== null && setIsFinding(true),
+    "editor.find": () => isWriting && setIsFinding(true),
   };
   useCommands((command) => {
     if (screen === "settings") return undefined;
@@ -154,17 +160,9 @@ export function Shell({ model }: { model: Model }) {
     else tell(t.shell.exportStopped, t.shell.exportStoppedNote(last.file));
   });
   useEffect(() => {
-    if (!session) return undefined;
-    const { exporting } = session;
-    // One that ended before is no news.
-    let ended = exporting.get()?.state === "running" ? null : exporting.get()?.number;
-    return exporting.subscribe(() => {
-      const last = exporting.get();
-      if (!last || last.state === "running" || last.number === ended) return;
-      ended = last.number;
-      tellExport(last);
-    });
-  }, [session]);
+    if (!workspace) return undefined;
+    return watchExport(workspace.exporting, (last) => tellExport(last));
+  }, [workspace]);
 
   if (screen === "projects") {
     return (
@@ -266,7 +264,6 @@ export function Shell({ model }: { model: Model }) {
                   isFinding={isFinding}
                   isOnline={isOnline}
                   getPlugins={getPlugins}
-                  session={session}
                   setBottom={setBottom}
                   setIsFinding={setIsFinding}
                   workspace={workspace}
@@ -275,8 +272,8 @@ export function Shell({ model }: { model: Model }) {
               {screen === "export" && (
                 <ExportScreen
                   getPlugins={getPlugins}
+                  isHere={model.elsewhere === null}
                   isOnline={isOnline}
-                  session={session}
                   workspace={workspace}
                 />
               )}
@@ -292,10 +289,10 @@ export function Shell({ model }: { model: Model }) {
                 </div>
               )}
               <ScriptSettings
+                flush={model.flush}
                 getPlugins={getPlugins}
                 isOnline={isOnline}
                 isOpen={isSettingUp}
-                session={session}
                 setIsOpen={setIsSettingUp}
                 workspace={workspace}
               />

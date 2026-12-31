@@ -6,12 +6,11 @@ import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGl
 import { PuzzlePieceIcon } from "@phosphor-icons/react/dist/csr/PuzzlePiece";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
-import { createValue, usePeople, useValue, type ExportView, type Workspace } from "@viiiv/client";
+import { usePeople, useValue, type Workspace } from "@viiiv/client";
 import { useWords, type Words } from "@viiiv/i18n";
 
 import { useKeysOf } from "../commands/dispatcher";
 import { useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
-import type { Session } from "../session";
 import { ShareButton } from "../screens/RemoteSettings";
 import { PresenceTag } from "../script/RowList";
 import { Button, IconButton } from "../ui/Button";
@@ -53,8 +52,6 @@ function originOf(t: Words, from: Screen | null) {
   return from === null ? t.projects : (names[from] ?? t.script);
 }
 
-const NO_EXPORT = createValue<ExportView | null | undefined>(null);
-
 const weightOf = (isOn: boolean) => (isOn ? "fill" : "regular");
 
 export const AppHeader = (props: Props) =>
@@ -93,7 +90,7 @@ function PlaceHeader({ place, from, go, query, setQuery }: Props & { place: Plac
 function ScriptHeader(props: Props) {
   const t = useWords();
   const { model, screen, go, hasSidebar, setHasSidebar, hasInspector, setHasInspector } = props;
-  const { workspace, project, session, isOnline, elsewhere, shared } = model;
+  const { workspace, project, isOnline, elsewhere, shared } = model;
   const isWriting = screen === "script";
   const find = useKeysOf("editor.find");
   const sidebar = useKeysOf("core.toggleSidebar");
@@ -119,17 +116,15 @@ function ScriptHeader(props: Props) {
         {isWriting && workspace && (
           <>
             <History isOnline={isOnline} workspace={workspace} />
-            {session && (
-              <IconButton keys={find} label={t.find.title} onClick={props.openFind}>
-                <MagnifyingGlassIcon />
-              </IconButton>
-            )}
+            <IconButton keys={find} label={t.find.title} onClick={props.openFind}>
+              <MagnifyingGlassIcon />
+            </IconButton>
             <Saving workspace={workspace} />
           </>
         )}
       </div>
       {workspace && (
-        <Modes go={go} isElsewhere={elsewhere !== null} screen={screen} session={session} />
+        <Modes go={go} isElsewhere={elsewhere !== null} screen={screen} workspace={workspace} />
       )}
       <div className="end">
         {workspace && <People workspace={workspace} />}
@@ -164,10 +159,10 @@ function Modes({
   screen,
   go,
   isElsewhere,
-  session,
-}: Pick<Props, "screen" | "go"> & { isElsewhere: boolean; session: Session | null }) {
+  workspace,
+}: Pick<Props, "screen" | "go"> & { isElsewhere: boolean; workspace: Workspace }) {
   const t = useWords();
-  const last = useValue(session?.exporting ?? NO_EXPORT);
+  const last = useValue(workspace.exporting);
   const plugins = usePluginsAt("mode-view");
   // A guest does not know which plugins are there.
   const unknown = isElsewhere ? [{ id: "", name: t.mode }] : [];

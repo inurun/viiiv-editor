@@ -3,15 +3,21 @@ import {
   createHeld,
   createPanels,
   createPeople,
+  createPlayback,
   createRows,
   createSelection,
   createValue,
   isSameView,
   NO_HISTORY,
   NO_REVIEW,
+  POSITION,
+  positionIn,
   sendTime,
   slotTarget,
+  TIMELINE,
   type ChosenNotes,
+  type ExportView,
+  type Heard,
   type Kind,
   type Match,
   type NotesList,
@@ -22,9 +28,11 @@ import {
   type Review,
   type Row,
   type ScriptKey,
+  type Speaker,
   type Surface,
   type SurfaceView,
   type Time,
+  type Voices,
   type Workspace,
 } from "@viiiv/client";
 import { everywhere, textOf, type Text } from "@viiiv/i18n";
@@ -33,7 +41,6 @@ import type { Slots, SlotValue } from "@viiiv/ui-tree";
 import { encode, MAX_REQUEST_BYTES } from "./channel.ts";
 
 const TOO_LARGE = everywhere((t) => t.remote.tooLarge);
-const NOT_LOADED = everywhere((t) => t.remote.notLoaded);
 const FIRST_RANGE = { start: 0, count: 100 };
 
 // Shows of one connection. The Host tells how many it has answered.
@@ -70,9 +77,11 @@ export type RowsMessage = {
   gone: number[];
   canUndo: boolean;
   canRedo: boolean;
-  // Missing if the Host is older than this device.
+  // These are missing if the Host is older than this device.
   review?: Review;
+  export?: ExportView | null;
 };
+export type VoicesMessage = { type: "voices"; at: ScriptKey; voices: Voices };
 export type NotesMessage = {
   type: "notes";
   at: ScriptKey;
@@ -131,6 +140,21 @@ type Request = {
 // `ver` is missing if the Host is older than this device.
 export type Found = { ver?: number; matches: readonly Match[] };
 
+// What a device asks once.
+export type Question =
+  | { type: "outline"; at: ScriptKey }
+  | { type: "texts"; at: ScriptKey; rows: readonly number[] }
+  | { type: "heard"; at: ScriptKey; row: number | null; ms: number }
+  | { type: "updateVoices"; at: ScriptKey; client: string }
+  | { type: "stopVoices"; at: ScriptKey }
+  | { type: "scripts"; project: string; query: string }
+  | { type: "renameScript"; at: ScriptKey; to: string }
+  | { type: "deleteScript"; at: ScriptKey }
+  | { type: "renameProject"; project: string; name: string }
+  | { type: "assets"; project: string };
+
+export type Ask = <T>(about: Question) => Promise<T>;
+
 export type Script = ReturnType<typeof createScript>;
 
 // The device side of spec/sync.qnt for one opening of a Script.
@@ -140,6 +164,8 @@ export function createScript({
   send,
   artifact,
   search,
+  ask,
+  speaker,
   shows,
   wrapSlots = (slots) => slots,
   measure = (_, run) => run(),
@@ -150,6 +176,8 @@ export function createScript({
   send: (message: unknown) => void;
   artifact: (at: ScriptKey, plugin: string, path: string) => Promise<Uint8Array>;
   search: (at: ScriptKey, query: string) => Promise<Found>;
+  ask: Ask;
+  speaker: Speaker;
   shows: () => Shows;
   wrapSlots?: (slots: Slots) => Slots;
   measure?: <T>(action: string, run: () => Promise<T>) => Promise<T>;
@@ -168,6 +196,8 @@ export function createScript({
   const history = createValue(NO_HISTORY);
   const review = createValue(NO_REVIEW);
   const notes = createValue<NotesList | null>(null);
+  const exporting = createValue<ExportView | null | undefined>(undefined);
+  const voices = createValue<Voices | null>(null);
   const pending: Request[] = [];
   let ver = 0;
   // Rows that a person has found are newer than `ver`, which only follows the loaded ones.
@@ -180,6 +210,8 @@ export function createScript({
   let views: readonly SurfaceView[] = [];
   let listed: NotesQuery | null = null;
   let askedNotes: NotesQuery | null = null;
+  let listeners = 0;
+  let isHearing = false;
   // The first Show of this opening on this connection. Answers to earlier ones are not for it.
   let first = 0;
   // The Host shows a device only one Script, so nothing is asked for one that was left.
@@ -195,13 +227,28 @@ export function createScript({
   function show() {
     asked = range;
     askedNotes = listed;
+    isHearing = listeners > 0;
     views = panels.wanted();
     const row = selection.get();
     const number = shows().add(row);
     const query = listed && { notes: listed };
-    send({ type: "show", at, client, ...range, row, held: held.take(), views, ...query });
+    send({
+      type: "show",
+      at,
+      client,
+      ...range,
+      row,
+      held: held.take(),
+      views,
+      ...query,
+      hears: isHearing,
+    });
     return number;
   }
+
+  const refresh = () => {
+    if (isShown && !shows().isWaiting()) show();
+  };
 
   const isAnsweredBy = (count: number) => count >= first;
 
@@ -264,6 +311,27 @@ export function createScript({
   }, write);
   const slots = wrapSlots(ownSlots);
 
+  const report = (reason: unknown) => {
+    error.set("");
+    error.set(textOf(reason));
+  };
+
+  const playback = createPlayback({
+    ...speaker,
+    heard: (row, ms) => ask<Heard>({ type: "heard", at, row, ms }),
+    load: (voice) => artifact(at, voice.plugin, voice.artifact),
+    async save(ms) {
+      const position = positionIn(panels.get(TIMELINE));
+      if (!position) return;
+      const { plugin } = position;
+      await request(
+        { type: "setSlot", plugin, view: TIMELINE, slot: POSITION, value: ms },
+        seen(TIMELINE),
+      );
+    },
+    report,
+  });
+
   const workspace: Workspace = {
     at,
     rows,
@@ -284,7 +352,11 @@ export function createScript({
       selection.select(row);
       show();
     },
-    act: (view, plugin, action) => void attempt({ type: "act", plugin, view, action }, seen(view)),
+    async act(view, plugin, action) {
+      const isAtPosition = view.surface === TIMELINE.surface && playback.isPlaying.get();
+      if (isAtPosition) await playback.keep();
+      await attempt({ type: "act", plugin, view, action }, seen(view));
+    },
     async insert(after, kind, texts, like) {
       const action = { type: "insert", after, kind, texts, ...(like && { like }) } as const;
       const done = await attempt(action, ver);
@@ -313,20 +385,24 @@ export function createScript({
       const wanted = new Set(chosen);
       const found = rows.view().ids.filter((id) => wanted.has(id));
       if (found.length === wanted.size) return found.map((id) => rows.get(id)!.text);
-      error.set("");
-      error.set(NOT_LOADED);
-      return null;
+      try {
+        return await ask<string[]>({ type: "texts", at, rows: chosen });
+      } catch (reason) {
+        report(reason);
+        return null;
+      }
     },
+    outline: () => ask<Match[]>({ type: "outline", at }),
     review,
     notes,
     showNotes(query) {
       listed = query;
-      if (isShown && !shows().isWaiting()) show();
+      refresh();
       return () => {
         if (listed !== query) return;
         listed = null;
         notes.set(null);
-        if (isShown && !shows().isWaiting()) show();
+        refresh();
       };
     },
     accept: async (chosen) => (await attempt({ type: "accept", chosen }, ver)) !== null,
@@ -336,6 +412,25 @@ export function createScript({
     history,
     undo: () => void attempt({ type: "undo" }, ver),
     redo: () => void attempt({ type: "redo" }, ver),
+    exporting,
+    playback,
+    voices,
+    watchVoices() {
+      listeners++;
+      // The playback goes on from where the Timeline is, also while nothing shows it.
+      const release = panels.subscribe(TIMELINE, () => {});
+      refresh();
+      return () => {
+        listeners--;
+        release();
+      };
+    },
+    async updateVoices() {
+      // What is being typed belongs to them.
+      if (!(await ownSlots.commitAll())) return;
+      await ask({ type: "updateVoices", at, client }).catch(report);
+    },
+    stopVoices: () => void ask({ type: "stopVoices", at }).catch(report),
     artifact: (plugin, path) => artifact(at, plugin, path),
   };
 
@@ -366,6 +461,7 @@ export function createScript({
       ver = message.ver;
       history.set({ canUndo: message.canUndo, canRedo: message.canRedo });
       review.set(message.review ?? NO_REVIEW);
+      exporting.set(message.export ?? null);
       held.leave(message.gone);
       rows.load({
         start: message.start,
@@ -373,13 +469,20 @@ export function createScript({
         rows: found,
         pinned: [...pinned].flatMap((row) => (row === null ? [] : (find(row) ?? []))),
       });
-      const isBehind = asked !== range || askedNotes !== listed || hasOtherViews() || held.hasNew();
+      const isBehind =
+        asked !== range ||
+        askedNotes !== listed ||
+        isHearing !== listeners > 0 ||
+        hasOtherViews() ||
+        held.hasNew();
       if (!shows().isWaiting() && isBehind) show();
       return true;
     },
     receivePanel(message: PanelMessage) {
       const { view, panel } = message;
       panels.receive(view, panel);
+      const position = view.surface === TIMELINE.surface ? positionIn(panel) : null;
+      if (position) playback.adopt(position.ms);
       const isGone = panel === null && view.row !== null && view.row === selection.get();
       if (!isGone) return;
       selection.select(null);
@@ -388,6 +491,7 @@ export function createScript({
     receiveNotes({ query, page }: NotesMessage) {
       if (listed !== null) notes.set({ ...page, query });
     },
+    receiveVoices: (message: VoicesMessage) => voices.set(message.voices),
     receiveCurrent: (message: CurrentMessage) => panels.confirm(message.ver),
     receivePeople: (message: PeopleMessage) => people.load(message.people),
     receiveReply(message: ReplyMessage) {

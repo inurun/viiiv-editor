@@ -19,7 +19,16 @@ const press = (label: string) => act(async () => button(label)!.click());
 const access = (role: Access["role"], canCreateScripts: boolean): Access => ({
   role,
   canCreateProjects: role === "owner",
-  projects: [{ id: "a", name: "作品", canCreateScripts, scripts: ["第1話", "第2話"] }],
+  projects: [
+    {
+      id: "a",
+      name: "作品",
+      canCreateScripts,
+      canOrganize: role === "owner",
+      isMissing: false,
+      scripts: ["第1話", "第2話"],
+    },
+  ],
 });
 
 const host = {

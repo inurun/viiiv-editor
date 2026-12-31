@@ -12,6 +12,7 @@ import {
   useIsInConflict,
   useIsMoving,
   useIsPicked,
+  useIsHeard,
   useIsSelected,
   usePanel,
   usePicks,
@@ -46,7 +47,6 @@ import {
 
 import { useKeysOf } from "../commands/dispatcher";
 import { isComposing } from "../keys";
-import { useIsHeard } from "../plugin/played";
 import { PluginBody, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
 import { Rejection, ShortNames } from "../plugin/TreeView";
 import { Button } from "../ui/Button";

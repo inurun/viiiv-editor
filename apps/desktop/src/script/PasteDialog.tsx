@@ -1,15 +1,15 @@
 import {
-  addSpeakers,
-  castIn,
-  PICKER,
-  speakerId,
-  usePanel,
+  knownSpeaker,
+  NEW_SPEAKER,
+  NOT_SPEAKER,
+  usePaste,
   type Cast,
   type Entry,
+  type Pasted,
+  type PasteChoice,
   type Workspace,
 } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
-import { useState } from "react";
 
 import { useAction } from "../action";
 import { Button } from "../ui/Button";
@@ -17,7 +17,6 @@ import { Dialog } from "../ui/Dialog";
 import { Initial } from "../ui/Initial";
 import { ErrorText } from "../ui/Notice";
 import { Select } from "../ui/Select";
-import { entriesOf, guess, idOf, KEEP, known, NEW, type Choice, type Pasted } from "./paste";
 
 const MAX_SHOWN = 50;
 
@@ -45,49 +44,28 @@ export const PasteDialog = ({ pasted, ...props }: Props & { pasted: readonly Pas
 
 function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pasted[] }) {
   const t = useWords();
-  const cast = castIn(usePanel(workspace.panels, PICKER.surface, PICKER.row));
-  const [chosen, setChosen] = useState<ReadonlyMap<string, Choice>>(new Map());
   const { mutate, error, isPending } = useAction();
-
-  const guessed = cast ? guess(pasted, cast.speakers) : new Map<string, Choice>();
-  const choices = new Map([...guessed].map(([name, it]) => [name, chosen.get(name) ?? it]));
-  const entries = entriesOf(pasted, choices);
-  const labels = new Map(cast?.speakers.map(({ value, label }) => [value, label]));
-  const speakerOf = ({ name }: Pasted) => {
-    const choice = name === undefined ? KEEP : (choices.get(name) ?? KEEP);
-    if (choice === KEEP) return undefined;
-    return choice === NEW ? name : labels.get(idOf(choice)!);
-  };
-
-  const add = () =>
-    mutate(async () => {
-      const added = [...choices].flatMap(([name, choice]) =>
-        choice === NEW ? [{ id: speakerId(crypto.randomUUID()), name }] : [],
-      );
-      const final = new Map(choices);
-      for (const { name, id } of added) final.set(name, known(id));
-      if (cast && added.length > 0) {
-        await addSpeakers(workspace, cast.plugin, added);
-      }
-      // The new speakers are there even if lines are refused, and the guess for fewer lines may be another.
-      setChosen(final);
-      await put(entriesOf(pasted, final), cast);
-    });
+  const { speakers, choices, choose, entries, add } = usePaste({
+    pasted,
+    workspace,
+    uuid: () => crypto.randomUUID(),
+    put,
+  });
 
   return (
     <>
-      {choices.size > 0 && cast && (
+      {choices.length > 0 && (
         <ul aria-label={t.speakers} className="names">
-          {[...choices].map(([name, choice]) => (
+          {choices.map(([name, choice]) => (
             <li key={name}>
               <span className="grow">{name}</span>
               <Select
                 label={t.paste.speakerFor(name)}
-                onChange={(value) => setChosen(new Map(chosen).set(name, value as Choice))}
+                onChange={(value) => choose(name, value as PasteChoice)}
                 options={[
-                  ...cast.speakers.map(({ value, label }) => ({ value: known(value), label })),
-                  { value: NEW, label: t.paste.newSpeaker },
-                  { value: KEEP, label: t.paste.notSpeaker },
+                  ...speakers.map(({ value, label }) => ({ value: knownSpeaker(value), label })),
+                  { value: NEW_SPEAKER, label: t.paste.newSpeaker },
+                  { value: NOT_SPEAKER, label: t.paste.notSpeaker },
                 ]}
                 value={choice}
               />
@@ -96,17 +74,14 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
         </ul>
       )}
       <ol className="preview">
-        {entries.slice(0, MAX_SHOWN).map(({ kind, text }, at) => {
-          const speaker = speakerOf(pasted[at]!);
-          return (
-            // Nothing in the list has a state of its own.
-            // oxlint-disable-next-line react/no-array-index-key
-            <li className={kind} key={at}>
-              {speaker !== undefined && <Initial name={speaker} />}
-              <span>{text}</span>
-            </li>
-          );
-        })}
+        {entries.slice(0, MAX_SHOWN).map(({ kind, text, speaker }, at) => (
+          // Nothing in the list has a state of its own.
+          // oxlint-disable-next-line react/no-array-index-key
+          <li className={kind} key={at}>
+            {speaker !== undefined && <Initial name={speaker} />}
+            <span>{text}</span>
+          </li>
+        ))}
       </ol>
       {entries.length > MAX_SHOWN && (
         <p className="note">{t.paste.more(entries.length - MAX_SHOWN)}</p>
@@ -114,7 +89,7 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
       <ErrorText error={error} />
       <div className="actions">
         <Button onClick={close}>{t.cancel}</Button>
-        <Button disabled={isPending} look="strong" onClick={add}>
+        <Button disabled={isPending} look="strong" onClick={() => mutate(add)}>
           {t.addCount(entries.length)}
         </Button>
       </div>

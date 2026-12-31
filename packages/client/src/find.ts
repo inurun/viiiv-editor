@@ -13,7 +13,7 @@ export const countMatches = (count: (value: number) => string, { length }: reado
 
 // What a person looks for, which everything that shows it shares.
 export function useFind(
-  workspace: Pick<Workspace, "search" | "replace" | "slots"> | null,
+  workspace: Pick<Workspace, "search" | "replace" | "slots">,
   jump: Jump,
   {
     run,
@@ -32,7 +32,7 @@ export function useFind(
   const matches = found?.matches ?? null;
 
   async function search(wanted: string) {
-    const next = (await workspace?.search(wanted)) ?? [];
+    const next = await workspace.search(wanted);
     setFound({ query: wanted, matches: next });
     setAt((old) => Math.min(old, Math.max(next.length - 1, 0)));
     return next;
@@ -74,13 +74,13 @@ export function useFind(
     replaceAll() {
       if (query === "") return;
       run(async () => {
-        await workspace?.replace(query, replacement);
+        await workspace.replace(query, replacement);
         // It may have been refused because of rows that have changed since they were found.
         await search(query);
       });
     },
     replace({ id }: Match) {
-      if (!workspace || !found || query === "" || query !== found.query) return;
+      if (!found || query === "" || query !== found.query) return;
       const wanted = found.query;
       run(async () => {
         // Somebody may have changed the row since it was found.

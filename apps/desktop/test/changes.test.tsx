@@ -94,14 +94,14 @@ test("the Scripts are read once for a query that is typed quickly", async () => 
   expect(container.textContent).toContain("Nothing found");
 });
 
-test("a Host that tells only the names of the Scripts is no error", async () => {
+test("the names of the Scripts stay while the Host cannot tell more", async () => {
   const { container, show } = mount();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   await show(
     <QueryClientProvider client={client}>
       <ScriptsScreen
         create={undefined}
-        describe={undefined}
+        describe={() => Promise.reject(new Error("not connected"))}
         open={() => {}}
         project="default"
         query="on"
@@ -110,9 +110,10 @@ test("a Host that tells only the names of the Scripts is no error", async () => 
       />
     </QueryClientProvider>,
   );
-  await act(() => vi.waitFor(() => expect(client.isFetching()).toBe(0)));
-  expect(client.getQueryCache().getAll()[0]!.state.status).toBe("success");
-  expect(container.querySelector("[role=alert]")).toBeNull();
+  await vi.waitFor(async () => {
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(container.querySelector("[role=alert]")!.textContent).toContain("not connected");
+  });
   expect(container.querySelector("tbody")!.textContent).toContain("one");
   expect(container.querySelector("tbody")!.textContent).not.toContain("two");
 });

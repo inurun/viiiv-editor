@@ -2,9 +2,11 @@ import { Channel, invoke as invokeHost } from "@tauri-apps/api/core";
 import type {
   Account,
   AccountManager,
+  Assets,
   Capability,
   ChosenNotes,
   ExportView,
+  Heard,
   History,
   Kind,
   Match,
@@ -18,16 +20,17 @@ import type {
   Role,
   Row,
   ScriptKey,
+  ScriptView,
   Store,
   Surface,
   SurfaceView,
   Time,
+  Voices,
 } from "@viiiv/client";
 import { type Text } from "@viiiv/i18n";
 import type { Pairing } from "@viiiv/remote";
 import type { SlotValue } from "@viiiv/ui-tree";
 
-import type { Heard } from "./script/playback";
 import { tracer } from "./trace";
 
 export type Window = {
@@ -56,36 +59,8 @@ export type Project = {
   isMissing: boolean;
 };
 
-// What the list of Scripts tells about one. `found` is the first line that has what was looked for.
-export type ScriptView = {
-  id: string;
-  preview: string;
-  lines: number;
-  lengthMs: number;
-  editedMs: number | null;
-  // The names of those that were set up for it.
-  speakers: Text[];
-  found: string | null;
-};
-
 // The keys that a person has chosen for commands. Null for one that shall have none.
 export type Chosen = Readonly<Record<string, string | null>>;
-
-export type Voices = {
-  // Those that could be made now.
-  missing: number;
-  making: { done: number; total: number } | null;
-  // Where the first of them is and what went wrong there.
-  failed: { count: number; row: number; index: number; reason: Text } | null;
-  // Of the whole Script when it is played.
-  lengthMs: number;
-};
-
-export type Media = "audio" | "image" | "video";
-// `path` is seen from the folder of the Project, with `/` between the folders.
-export type Asset = { path: string; media: Media; bytes: number; editedMs: number | null };
-// `isCut` says that the Project has more files than were looked at.
-export type Assets = { files: Asset[]; isCut: boolean };
 
 // A Host of another PC. `me` is what the others there call this PC.
 export type JoinedHost = {

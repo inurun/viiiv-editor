@@ -1,7 +1,7 @@
 import { beforeEach, expect, test, vi } from "vitest";
 
-import { play } from "../src/player";
-import { createPlayback, withPosition, type HeardLine } from "../src/script/playback";
+import { play, startSound } from "../src/player";
+import { createPlayback, withPosition, type HeardLine } from "@viiiv/client";
 import { createSlots } from "@viiiv/ui-tree";
 
 // The sounds that are heard now, by their size.
@@ -52,6 +52,7 @@ function start(lines: HeardLine[]) {
   };
   const playback = createPlayback({
     ...calls,
+    startSound,
     heard: async (row, ms) => {
       const isNext = (line: HeardLine) => (row === null ? line.endMs > ms : line.row >= row);
       return { lengthMs: lines.at(-1)?.endMs ?? 0, line: lines.find(isNext) ?? null };

@@ -1,7 +1,29 @@
-import { createSelection, createValue, isPositionSlot } from "@viiiv/client";
+import type { Text } from "@viiiv/i18n";
 import type { Slot, Slots } from "@viiiv/ui-tree";
+import { createContext, useMemo } from "react";
 
-import { startSound, type Sound } from "../player";
+import { useIsSelected, useValue } from "./hooks.ts";
+import { isPositionSlot, type ExportView, type Panel, type SurfaceView } from "./panel.ts";
+import { createSelection, type Selection } from "./selection.ts";
+import { createValue, type Value } from "./value.ts";
+import type { Workspace } from "./workspace.ts";
+
+export type Sound = {
+  // Tells whether it was heard to its end. Another sound or `stop` ends it before.
+  isDone: Promise<boolean>;
+  // Fails if it cannot be played, or ends before it has begun.
+  isStarted: Promise<void>;
+  // How much of it was heard, from its start.
+  ms: () => number;
+  stop: () => void;
+};
+
+// How an app plays. One sound at a time is heard in it.
+export type Speaker = {
+  startSound: (bytes: Uint8Array, artifact: string, fromMs?: number) => Sound;
+  // Nothing of the Script can be heard.
+  onNothing: () => void;
+};
 
 export type HeardVoice = { plugin: string; artifact: string };
 export type HeardLine = {
@@ -14,23 +36,44 @@ export type HeardLine = {
 };
 export type Heard = { lengthMs: number; line: HeardLine | null };
 
+export type Voices = {
+  // Those that could be made now.
+  missing: number;
+  making: { done: number; total: number } | null;
+  // Where the first of them is and what went wrong there.
+  failed: { count: number; row: number; index: number; reason: Text } | null;
+  // Of the whole Script when it is played.
+  lengthMs: number;
+};
+
+export const TIMELINE = { surface: "bottom-panel", row: null } as const satisfies SurfaceView;
+export const POSITION = "position";
+
+// Where the Timeline is, and the plugin that keeps it.
+export function positionIn(panel: Panel<Text> | null) {
+  for (const { plugin, tree } of panel?.plugins ?? []) {
+    for (const node of tree ?? []) {
+      if (node.kind === "slider" && node.slot === POSITION) return { plugin, ms: node.value };
+    }
+  }
+  return null;
+}
+
 const TICK_MS = 100;
 
-type Ends = {
+type Ends = Speaker & {
   // What is heard at `ms` or next, or from `row` on.
   heard: (row: number | null, ms: number) => Promise<Heard>;
   load: (voice: HeardVoice) => Promise<Uint8Array>;
   // Lets the Timeline know where the playback is.
   save: (ms: number) => Promise<void>;
   report: (reason: unknown) => void;
-  // Nothing of the Script can be heard.
-  onNothing: () => void;
 };
 
 type From = { row: number | null; ms: number };
 
 // Plays the lines of a Script one after the other. Only the latest request goes on.
-export function createPlayback({ heard, load, save, report, onNothing }: Ends) {
+export function createPlayback({ heard, load, save, report, startSound, onNothing }: Ends) {
   const position = createValue(0);
   const isPlaying = createValue(false);
   // The row that is heard. Only the two rows that a step is about hear of it.
@@ -249,4 +292,56 @@ export function withPosition(slots: Slots, playback: Playback): Slots {
     },
     commit: (key) => (isPositionSlot(key) ? playback.seek() : slots.commit(key)),
   };
+}
+
+// What the Timeline shows of the playback. Null where there is none.
+export const Played = createContext<{ playback: Playback; lengthMs: number } | null>(null);
+
+// Whether this row is the one that is heard now. No other row hears of it.
+export const useIsHeard = (current: Selection, row: number) => useIsSelected(current, row);
+
+// The Script with the slots of a Timeline that moves with the playback.
+export function useTimeline(workspace: Workspace) {
+  const { playback, voices } = workspace;
+  const lengthMs = useValue(voices)?.lengthMs ?? 0;
+  const played = useMemo(() => ({ playback, lengthMs }), [playback, lengthMs]);
+  const moved = useMemo(
+    () => ({ ...workspace, slots: withPosition(workspace.slots, playback) }),
+    [workspace, playback],
+  );
+  return { played, moved };
+}
+
+// Keeps the line that is heard on the screen, unless the person has gone elsewhere or is busy.
+export function followPlayback(
+  { line }: Playback,
+  screen: {
+    isVisible: (index: number) => boolean;
+    isBusy: () => boolean;
+    reveal: (index: number) => void;
+  },
+) {
+  let last: number | null = null;
+  return line.subscribe(() => {
+    const index = line.get()?.index ?? null;
+    const isWithThem = last === null || screen.isVisible(last);
+    last = index;
+    if (index === null || !isWithThem || screen.isVisible(index) || screen.isBusy()) return;
+    screen.reveal(index);
+  });
+}
+
+// Tells once how each export ends that has not ended yet.
+export function watchExport(
+  exporting: Value<ExportView | null | undefined>,
+  ends: (last: ExportView) => void,
+) {
+  const first = exporting.get();
+  let ended = first?.state === "running" ? null : first?.number;
+  return exporting.subscribe(() => {
+    const last = exporting.get();
+    if (!last || last.state === "running" || last.number === ended) return;
+    ended = last.number;
+    ends(last);
+  });
 }

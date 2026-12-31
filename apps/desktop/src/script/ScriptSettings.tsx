@@ -5,7 +5,6 @@ import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
 import { PluginPanels, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
-import type { Session } from "../session";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Tabs } from "../ui/Tabs";
@@ -15,7 +14,7 @@ import { useSpeakers } from "./RowList";
 // What belongs to the whole Script. The same for a new one and for one that is there.
 export function ScriptSettings({
   workspace,
-  session,
+  flush,
   isOnline,
   isOpen,
   setIsOpen,
@@ -24,7 +23,8 @@ export function ScriptSettings({
   isNew = false,
 }: {
   workspace: Workspace;
-  session: Session | null;
+  // Missing where the file is on another PC.
+  flush?: () => void;
   isOnline: boolean;
   isOpen: boolean;
   setIsOpen: (isOpen: boolean) => void;
@@ -95,9 +95,9 @@ export function ScriptSettings({
             : []),
         ]}
       />
-      {(isNew || session) && (
+      {(isNew || flush) && (
         <div className="actions">
-          {session && <Button onClick={session.flush}>{t.scriptPage.writeNow}</Button>}
+          {flush && <Button onClick={flush}>{t.scriptPage.writeNow}</Button>}
           {isNew && (
             <Button look="strong" onClick={() => setIsOpen(false)}>
               {t.create}

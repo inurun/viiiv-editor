@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import type { ScriptKey } from "@viiiv/client";
+import type { ScriptKey, Speaker } from "@viiiv/client";
 import { connectHost, readPairingCode, type Pairing } from "@viiiv/remote";
 
 import { until } from "./host.ts";
@@ -67,6 +67,17 @@ export function createWire(delayMs = 0) {
 
 export type Wire = ReturnType<typeof createWire>;
 
+// Hears each sound at once.
+const speaker: Speaker = {
+  startSound: (bytes) => ({
+    isDone: Promise.resolve(true),
+    isStarted: Promise.resolve(),
+    ms: () => bytes.length,
+    stop: () => {},
+  }),
+  onNothing: () => {},
+};
+
 // The part of the phone app below its screen.
 export function startPhone(given: string | Pairing, wire = createWire(), name = "e2e phone") {
   let pairing = typeof given === "string" ? readPairingCode(given, random) : given;
@@ -74,6 +85,7 @@ export function startPhone(given: string | Pairing, wire = createWire(), name = 
     pairing,
     name,
     random,
+    speaker,
     open: wire.open,
     onPaired(paired) {
       pairing = paired;

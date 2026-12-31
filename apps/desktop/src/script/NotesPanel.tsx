@@ -1,16 +1,16 @@
 import {
   describeCheck,
   shortenStart,
+  useNotesList,
   useValue,
   type NoteKind,
   type NotesList,
-  type NotesQuery,
   type Workspace,
   type Jump,
 } from "@viiiv/client";
 import { englishOf, useWords } from "@viiiv/i18n";
-import { rangeAround, visibleRange } from "@viiiv/ui-tree";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { visibleRange } from "@viiiv/ui-tree";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { PluginPanels, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels";
 import { Button } from "../ui/Button";
@@ -20,8 +20,6 @@ import { NoteButtons, NoteText } from "./Notes";
 
 // The style sheet has the same height.
 const NOTE_HEIGHT = 36;
-const LOADED = { buffer: 30, margin: 10 };
-const FIRST = { start: 0, count: 100 };
 // What stands before the part that a note is about must not push it out of sight.
 const MAX_BEFORE = 16;
 
@@ -38,52 +36,29 @@ type Props = {
 // Everything of one kind in the order of the Script. Only the part that is visible is loaded.
 export function NotesPanel({ kind, workspace, isOnline, jump, getPlugins }: Props) {
   const t = useWords();
-  const { notes, showNotes, accept, dismiss } = workspace;
+  const { accept, dismiss } = workspace;
   const list = useRef<HTMLDivElement>(null);
-  const [category, setCategory] = useState<string | null>(null);
-  const asked = useRef<NotesQuery>({ kind, category, ...FIRST });
-  const release = useRef(() => {});
-  const loaded = useValue(notes);
-  const isIts = loaded?.query.kind === kind && loaded.query.category === category;
-  const page = isIts ? loaded : null;
+  const shown = useNotesList(workspace, kind);
+  const { page, category, isPast, everything } = shown;
   const canCheck = useIsDeclared("review-panel");
   const canGetPlugins = usePluginsAt("review-panel") !== null;
 
-  function ask(range: { start: number; count: number }) {
-    asked.current = { kind, category, ...range };
-    release.current = showNotes(asked.current);
-  }
-
   function choose(next: string | null) {
-    setCategory(next);
+    shown.setCategory(next);
     if (list.current) list.current.scrollTop = 0;
   }
-
-  useEffect(() => {
-    asked.current = { kind, category, ...FIRST };
-    release.current = showNotes(asked.current);
-    return () => release.current();
-  }, [showNotes, kind, category]);
 
   function follow() {
     if (!list.current || !page) return;
     const { scrollTop, clientHeight } = list.current;
-    const visible = visibleRange(scrollTop, clientHeight, NOTE_HEIGHT, page.total);
-    const next = rangeAround(visible, asked.current, page.total, LOADED);
-    if (next) ask(next);
+    shown.follow(visibleRange(scrollTop, clientHeight, NOTE_HEIGHT, page.total));
   }
 
-  // Nothing is left of a category once all of it was answered.
-  if (page && category !== null && !page.categories.some((name) => englishOf(name) === category))
-    setCategory(null);
-  // The list may have become shorter than where the person was.
-  const isPast = page !== null && page.total > 0 && page.notes.length === 0;
   const comeBack = useEffectEvent(follow);
   useEffect(() => {
     if (isPast) comeBack();
   }, [isPast]);
 
-  const everything = page && { type: "all" as const, kind, category, last: page.last };
   return (
     <div className="review">
       <div className="notes" onScroll={follow} ref={list}>
@@ -108,7 +83,7 @@ export function NotesPanel({ kind, workspace, isOnline, jump, getPlugins }: Prop
           <PluginPanels isOnline={isOnline} surface="review-panel" workspace={workspace} />
         )}
         <Checks isOnline={isOnline} workspace={workspace} />
-        {everything && page.total > 0 && (
+        {page && everything && page.total > 0 && (
           <span className="end">
             {(page.categories.length > 1 || category !== null) && (
               <Select

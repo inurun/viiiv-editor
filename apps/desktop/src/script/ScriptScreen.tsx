@@ -4,31 +4,31 @@ import {
   canMerge,
   createDraft,
   createPicks,
-  createSelection,
   createValue,
+  followPlayback,
   neighbour,
+  Played,
   textSlot,
   TOP,
   useFind,
   usePicks,
   useSelected,
+  useTimeline,
   useValue,
   type Jump,
   type Kind,
   type Picks,
+  type Playback,
   type Workspace,
 } from "@viiiv/client";
 import { currentWords, useWords } from "@viiiv/i18n";
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
 
 import { useAction } from "../action";
 import { isTextField, useCommands, type Run } from "../commands/dispatcher";
 import { isBare, keysOf } from "../keys";
 import { ManyPanels } from "../plugin/ManyPanels";
-import { Played } from "../plugin/played";
 import { PluginPanels, useIsDeclared } from "../plugin/PluginPanels";
-import type { Voices } from "../ipc";
-import type { Session } from "../session";
 import { IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/Notice";
@@ -38,22 +38,15 @@ import { tell } from "../ui/Toaster";
 import { FindBar, FindPanel } from "./FindPanel";
 import { NotesPanel } from "./NotesPanel";
 import { Outline } from "./Outline";
-import { withPosition, type Playback } from "./playback";
 import { PlaybackBar } from "./PlaybackBar";
 import { ROW_HEIGHT, RowList, useSpeakers, type RowActions } from "./RowList";
 import { AddSpeakers } from "./AddSpeakers";
 import { SelectionBar } from "./SelectionBar";
 
-// Nothing is played in the Script of another PC.
-const NOTHING = createSelection();
-const NO_VOICES = createValue<Voices | null>(null);
-
 export type BottomTab = "timeline" | "issues" | "suggestions" | "find";
 
 type Props = {
   workspace: Workspace;
-  // Only a Script of this PC can be searched.
-  session: Session | null;
   isOnline: boolean;
   hasInspector: boolean;
   // Null while the panel is closed.
@@ -66,9 +59,9 @@ type Props = {
 
 export function ScriptScreen(props: Props) {
   const t = useWords();
-  const { workspace, session, isOnline, hasInspector, bottom, setBottom } = props;
+  const { workspace, isOnline, hasInspector, bottom, setBottom } = props;
   const { isFinding, setIsFinding, getPlugins } = props;
-  const { rows, hold } = workspace;
+  const { rows, hold, playback } = workspace;
   const list = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLInputElement>(null);
   const [picks] = useState(createPicks);
@@ -86,7 +79,7 @@ export function ScriptScreen(props: Props) {
     workspace.select(id);
   };
   const { mutate, error, isPending } = useAction();
-  const find = useFind(session, jump, { run: mutate, error, isPending });
+  const find = useFind(workspace, jump, { run: mutate, error, isPending });
   const marked = isFinding || bottom === "find" ? find.found : "";
   useEffect(() => wanted.set(marked), [wanted, marked]);
 
@@ -126,12 +119,11 @@ export function ScriptScreen(props: Props) {
     write();
   }
 
-  const playback = session?.playback ?? null;
-  useEffect(() => () => playback?.pause(), [playback]);
-  useFollow(playback, list);
+  useEffect(() => () => playback.pause(), [playback]);
+  useEffect(() => follow(playback, list), [playback]);
 
   const actions: RowActions = {
-    ...(playback && { playFrom: playback.playFrom }),
+    playFrom: playback.playFrom,
     writeAfter: writeAt,
     writeBefore(id, kind) {
       const { start, ids } = rows.view();
@@ -207,22 +199,19 @@ export function ScriptScreen(props: Props) {
   }
   const runs: Record<string, Run> = {
     "editor.play"() {
-      if (!playback || !isOnline) return false;
+      if (!isOnline) return false;
       if (playback.isPlaying.get()) playback.pause();
       else playback.play();
     },
     "editor.playFromHere"(event) {
       const id = ownRow(event);
-      if (!playback || !isOnline || id === null) return false;
+      if (!isOnline || id === null) return false;
       playback.playFrom(id);
     },
-    "editor.stop"() {
-      if (!playback) return false;
-      playback.stop();
-    },
+    "editor.stop": () => playback.stop(),
     "editor.updateVoices"() {
-      if (!session || !isOnline) return false;
-      void session.updateVoices();
+      if (!isOnline) return false;
+      void workspace.updateVoices();
     },
     "editor.insertLineBelow": (event) => onRow(event, (id) => actions.writeAfter(id, "line")),
     "editor.insertLineAbove": (event) => onRow(event, (id) => actions.writeBefore(id, "line")),
@@ -259,7 +248,7 @@ export function ScriptScreen(props: Props) {
   return (
     <div className="script">
       <div className="writing">
-        {isFinding && session && (
+        {isFinding && (
           <FindBar
             close={() => setIsFinding(false)}
             find={find}
@@ -273,7 +262,7 @@ export function ScriptScreen(props: Props) {
           actions={actions}
           draft={draft}
           form={form}
-          heard={playback?.current ?? NOTHING}
+          heard={playback.current}
           isOnline={isOnline}
           onAdded={write}
           onScroll={top.set}
@@ -283,7 +272,7 @@ export function ScriptScreen(props: Props) {
           wanted={wanted}
           workspace={workspace}
         />
-        <Outline jump={jump} session={session} top={top} workspace={workspace} />
+        <Outline jump={jump} top={top} workspace={workspace} />
         <SelectionBar
           actions={actions}
           isOnline={isOnline}
@@ -317,7 +306,7 @@ export function ScriptScreen(props: Props) {
         <Tabs
           end={
             <span className="end">
-              {session && <PlaybackBar isOnline={isOnline} jump={jump} session={session} />}
+              <PlaybackBar isOnline={isOnline} jump={jump} workspace={workspace} />
               <IconButton
                 label={bottom ? t.editor.closeBottomPanel : t.editor.openBottomPanel}
                 onClick={() => setBottom(bottom ? null : "timeline")}
@@ -332,7 +321,7 @@ export function ScriptScreen(props: Props) {
             {
               id: "timeline",
               label: t.surfaces["bottom-panel"],
-              content: <Timeline isOnline={isOnline} session={session} workspace={workspace} />,
+              content: <Timeline isOnline={isOnline} workspace={workspace} />,
             },
             {
               id: "issues",
@@ -346,9 +335,7 @@ export function ScriptScreen(props: Props) {
               count: suggestions,
               content: <NotesPanel {...reviewed} kind="suggestion" />,
             },
-            ...(session
-              ? [{ id: "find", label: t.find.find, content: <FindPanel find={find} jump={jump} /> }]
-              : []),
+            { id: "find", label: t.find.find, content: <FindPanel find={find} jump={jump} /> },
           ]}
           value={bottom}
         />
@@ -401,28 +388,9 @@ function Inspector({
   );
 }
 
-function Timeline({
-  workspace,
-  session,
-  isOnline,
-}: {
-  workspace: Workspace;
-  session: Session | null;
-  isOnline: boolean;
-}) {
+function Timeline({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
   const hasTracks = useIsDeclared("timeline-track");
-  const lengthMs = useValue(session?.voices ?? NO_VOICES)?.lengthMs ?? 0;
-  const played = useMemo(
-    () => session && { playback: session.playback, lengthMs },
-    [session, lengthMs],
-  );
-  const moved = useMemo(
-    () =>
-      session
-        ? { ...workspace, slots: withPosition(workspace.slots, session.playback) }
-        : workspace,
-    [workspace, session],
-  );
+  const { played, moved } = useTimeline(workspace);
   const shown = { workspace: moved, isOnline, row: null };
   return (
     <Played value={played}>
@@ -432,26 +400,19 @@ function Timeline({
   );
 }
 
-// Keeps the row that is heard on the screen, unless the person looks or writes elsewhere.
-function useFollow(playback: Playback | null, list: RefObject<HTMLDivElement | null>) {
-  useEffect(() => {
-    if (!playback) return undefined;
-    let last: number | null = null;
-    return playback.line.subscribe(() => {
-      const [line, box] = [playback.line.get(), list.current];
-      const isVisible = (index: number) => {
-        const top = index * ROW_HEIGHT;
-        return (
-          box !== null &&
-          top >= box.scrollTop &&
-          top + ROW_HEIGHT <= box.scrollTop + box.clientHeight
-        );
-      };
-      const isWithThem = last === null || isVisible(last);
-      last = line?.index ?? null;
-      if (!box || !line || isVisible(line.index) || !isWithThem) return;
-      if (isTextField(document.activeElement) && box.contains(document.activeElement)) return;
-      box.scrollTop = Math.max(0, (line.index - 1) * ROW_HEIGHT);
-    });
-  }, [playback, list]);
+function follow(playback: Playback, list: RefObject<HTMLDivElement | null>) {
+  return followPlayback(playback, {
+    isVisible(index) {
+      const [box, top] = [list.current, index * ROW_HEIGHT];
+      return (
+        box !== null && top >= box.scrollTop && top + ROW_HEIGHT <= box.scrollTop + box.clientHeight
+      );
+    },
+    isBusy: () =>
+      isTextField(document.activeElement) &&
+      list.current?.contains(document.activeElement) === true,
+    reveal(index) {
+      if (list.current) list.current.scrollTop = Math.max(0, (index - 1) * ROW_HEIGHT);
+    },
+  });
 }

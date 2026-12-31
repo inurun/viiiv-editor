@@ -1,5 +1,14 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { createPanels, createSelection, usePanel, type Workspace } from "@viiiv/client";
+import {
+  applyTemplate,
+  createPanels,
+  createSelection,
+  SETTINGS_PAGE,
+  TEMPLATES,
+  templatesIn,
+  usePanel,
+  type Workspace,
+} from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useEffect, useEffectEvent, useState } from "react";
 
@@ -10,31 +19,21 @@ import { Dialog } from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
 import { NameForm } from "./NameForm";
 
-const TEMPLATES = "viiiv.templates";
-const PAGE = { surface: "settings-page", row: null } as const;
-const APPLY = "apply:";
-
 // `template` is the name of one that the plugin has. Null for a Script with nothing in it.
 export type Start = { template: string | null };
 
 // Has no panels, and stays so.
 const NOBODY = createPanels(createSelection(), () => {});
 
-// The ways in which a new Script can start here. The plugin tells its templates only to an open Script.
+// The ways in which a new Script can start here.
 export function useStarts(workspace: Workspace | null) {
   const t = useWords();
-  const hasTemplates = usePluginsAt(PAGE.surface)?.some(({ id }) => id === TEMPLATES);
+  const hasTemplates = usePluginsAt(SETTINGS_PAGE.surface)?.some(({ id }) => id === TEMPLATES);
   const panels = hasTemplates && workspace ? workspace.panels : NOBODY;
-  const panel = usePanel(panels, PAGE.surface, PAGE.row);
-  const tree = panel?.plugins.find(({ plugin }) => plugin === TEMPLATES)?.tree ?? [];
-  const names = tree.flatMap((node) =>
-    node.kind === "button" && node.action.startsWith(APPLY)
-      ? [node.action.slice(APPLY.length)]
-      : [],
-  );
+  const panel = usePanel(panels, SETTINGS_PAGE.surface, SETTINGS_PAGE.row);
   return [
     { template: null, label: t.scriptPage.blank },
-    ...names.map((name) => ({ template: name, label: name })),
+    ...templatesIn(panel).map((name) => ({ template: name, label: name })),
   ];
 }
 
@@ -93,7 +92,7 @@ export function NewScript({
 
   const isThere = created !== null && workspace?.at.scriptId === created;
   const apply = useEffectEvent(() => {
-    if (start?.template != null) workspace?.act(PAGE, TEMPLATES, `${APPLY}${start.template}`);
+    if (workspace && start?.template != null) applyTemplate(workspace, start.template);
   });
   useEffect(() => {
     if (isThere) apply();
@@ -106,7 +105,6 @@ export function NewScript({
         isNew
         isOnline={isOnline}
         isOpen
-        session={null}
         setIsOpen={() => finish(write)}
         workspace={workspace}
       />

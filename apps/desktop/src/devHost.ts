@@ -2,13 +2,16 @@ import {
   isEmptyView,
   TOP,
   type ChosenNotes,
+  type HeardLine,
   type Kind,
   type NotesQuery,
   type Person,
   type Row,
+  type ScriptView,
   type Surface,
   type SurfaceView,
   type Time,
+  type Voices,
 } from "@viiiv/client";
 import type { Text } from "@viiiv/i18n";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
@@ -23,8 +26,7 @@ import { projectOf, renameScript, runProjects } from "./devProjects";
 import { runRemote } from "./devRemote";
 import { enabled } from "./devStore";
 import { both } from "./devText";
-import type { News, ScriptView, Voices } from "./ipc";
-import type { HeardLine } from "./script/playback";
+import type { News } from "./ipc";
 
 const MAX_WINDOW = 1_000;
 const MAX_MATCHES = 100;

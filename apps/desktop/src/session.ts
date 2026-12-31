@@ -3,13 +3,17 @@ import {
   createHeld,
   createPanels,
   createPeople,
+  createPlayback,
   createRows,
   createSelection,
   createValue,
   NO_HISTORY,
   NO_REVIEW,
+  POSITION,
+  positionIn,
   sendTime,
   slotTarget,
+  TIMELINE,
   type ExportView,
   type NotesList,
   type NotesQuery,
@@ -19,29 +23,17 @@ import {
   type Surface,
   type SurfaceView,
   type Time,
+  type Voices,
   type Workspace,
 } from "@viiiv/client";
-import { currentWords, textOf, type Text } from "@viiiv/i18n";
+import { textOf, type Text } from "@viiiv/i18n";
 
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import { coalesce } from "./coalesce";
-import { scriptIpc, type Voices } from "./ipc";
-import { createPlayback } from "./script/playback";
+import { scriptIpc } from "./ipc";
+import { speaker } from "./player";
 import { tracer } from "./trace";
-import { tell } from "./ui/Toaster";
-
-const TIMELINE: SurfaceView = { surface: "bottom-panel", row: null };
-const POSITION = "position";
-
-function positionIn(panel: Panel<Text> | null) {
-  for (const { plugin, tree } of panel?.plugins ?? []) {
-    for (const node of tree ?? []) {
-      if (node.kind === "slider" && node.slot === POSITION) return { plugin, ms: node.value };
-    }
-  }
-  return null;
-}
 
 // One Script of this PC on the screen.
 export function createSession(at: ScriptKey) {
@@ -57,7 +49,6 @@ export function createSession(at: ScriptKey) {
   const review = createValue(NO_REVIEW);
   const notes = createValue<NotesList | null>(null);
   let listed: NotesQuery | null = null;
-  // The export that was started last. Undefined until the Host has told.
   const exporting = createValue<ExportView | null | undefined>(undefined);
   const voices = createValue<Voices | null>(null);
   let listeners = 0;
@@ -130,6 +121,7 @@ export function createSession(at: ScriptKey) {
   };
 
   const playback = createPlayback({
+    ...speaker,
     heard: host.heard,
     async load({ plugin, artifact }) {
       try {
@@ -150,10 +142,6 @@ export function createSession(at: ScriptKey) {
       await loaderOf(TIMELINE.surface)();
     },
     report,
-    onNothing() {
-      const { nothingToPlay, nothingToPlayNote } = currentWords().shell;
-      tell(nothingToPlay, nothingToPlayNote);
-    },
   });
 
   const reload = async () => {
@@ -275,17 +263,10 @@ export function createSession(at: ScriptKey) {
     history,
     undo: () => void run(host.undo),
     redo: () => void run(host.redo),
-    artifact: async (plugin, path) => new Uint8Array(await host.artifact(plugin, path)),
-  };
-
-  return {
-    ...workspace,
     outline: host.outline,
-    flush: () => void run(host.flush),
-    playback,
     exporting,
+    playback,
     voices,
-    // Keeps up with the voices until the returned function is called.
     watchVoices() {
       listeners++;
       hearVoices();
@@ -296,6 +277,12 @@ export function createSession(at: ScriptKey) {
       if (await ownSlots.commitAll()) await run(host.updateVoices);
     },
     stopVoices: () => void run(host.stopVoices),
+    artifact: async (plugin, path) => new Uint8Array(await host.artifact(plugin, path)),
+  };
+
+  return {
+    ...workspace,
+    flush: () => void run(host.flush),
     async open() {
       await host.open((news) => {
         (news === "people" ? loadPeople() : reload()).catch(report);

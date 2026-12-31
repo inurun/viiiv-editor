@@ -1,6 +1,7 @@
+import type { Assets } from "@viiiv/client";
 import { type Text } from "@viiiv/i18n";
 
-import type { Assets, Project, Subject } from "./ipc";
+import type { Project, Subject } from "./ipc";
 import { both } from "./devText";
 
 const DEFAULT = "default";

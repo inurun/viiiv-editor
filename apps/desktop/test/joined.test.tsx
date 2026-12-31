@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createPanels,
   createPeople,
+  createPlayback,
   createRows,
   createSelection,
   createValue,
@@ -19,6 +20,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
+import { speaker } from "../src/player";
 import { JoinedView } from "../src/shell/JoinedView";
 
 const { connected } = vi.hoisted(() => ({ connected: { host: {} as object } }));
@@ -54,6 +56,26 @@ const workspace: Workspace = {
   hold: () => () => {},
   undo: () => {},
   redo: () => {},
+  duplicate: async () => true,
+  merge: async () => true,
+  move: async () => true,
+  setSlots: async () => true,
+  texts: async () => [],
+  search: async () => [{ index: 0, id: 1, text: "共有した台詞" }],
+  replace: async () => true,
+  outline: async () => [],
+  exporting: createValue(null),
+  playback: createPlayback({
+    ...speaker,
+    heard: async () => ({ lengthMs: 0, line: null }),
+    load: async () => new Uint8Array(),
+    save: async () => {},
+    report: () => {},
+  }),
+  voices: createValue({ missing: 2, making: null, failed: null, lengthMs: 61_000 }),
+  watchVoices: () => () => {},
+  updateVoices: async () => {},
+  stopVoices: () => {},
   artifact: async () => new Uint8Array(),
 };
 
@@ -65,6 +87,8 @@ const project = {
   name: "借りた Project",
   scripts: ["第1話"],
   canCreateScripts: false,
+  canOrganize: false,
+  isMissing: false,
 };
 connected.host = {
   state,
@@ -74,6 +98,7 @@ connected.host = {
   store: createValue<Store | null>(null),
   account: createValue<Account | null>(null),
   shortcuts,
+  describeScripts: async () => [],
   open: () => {},
   wake: () => {},
 };
@@ -117,6 +142,21 @@ test("a guest writes, but neither invites nor manages", async () => {
   expect(buttons()).not.toContain("Clear");
   await press("Back");
   await press("第1話");
+});
+
+test("the Script of another PC is searched, played and voiced as one of this PC", async () => {
+  const bar = () => container.querySelector(".playback")!.textContent;
+  expect(bar()).toContain("Update 2 voices");
+  expect(bar()).toContain("/ 1:01");
+  await act(async () => tab("Find").click());
+  const field = container.querySelector<HTMLInputElement>("form[role=search] input")!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    setValue.call(field, "共有");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => field.form!.requestSubmit());
+  expect(container.querySelector(".matches mark")!.textContent).toBe("共有");
 });
 
 test("nothing is written while the other PC is out of reach", async () => {

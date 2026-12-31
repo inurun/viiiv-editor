@@ -7,13 +7,17 @@ import {
   createRows,
   createSelection,
   createValue,
+  kindOf,
   NO_HISTORY,
-  NO_REVIEW,
   sendTime,
   slotTarget,
   TOP,
   type Kind,
+  type ChosenNotes,
   type NewSpeaker,
+  type Note,
+  type NotesList,
+  type NotesQuery,
   type Panel,
   type PluginPanel,
   type Row,
@@ -30,11 +34,15 @@ import {
   type UiNode,
 } from "@viiiv/ui-tree";
 
+import { createJobs } from "./mockJobs";
 import { tracer } from "./trace";
 
 const ROW_COUNT = 50_000;
 const ROUND_TRIP_MS = 200;
 const MAX_MATCHES = 100;
+// Rows far enough apart that some are on every screen.
+const NOTED_EVERY = 50;
+const SUGGESTED_AT = 25;
 const CONFLICT = "another device changed this first";
 
 type Line = AccentLine & { kind: Kind; time?: Time; speaker?: string | undefined };
@@ -44,6 +52,7 @@ type State = {
   ids: readonly number[];
   lines: ReadonlyMap<number, Line>;
   cast: readonly Speaker[];
+  dismissed: ReadonlySet<number>;
 };
 
 const arrive = () => new Promise((resolve) => setTimeout(resolve, ROUND_TRIP_MS));
@@ -57,6 +66,11 @@ const plugin = (id: string, tree: UiNode[]): PluginPanel => ({
   isStopped: false,
   isBusy: false,
 });
+
+const button = (label: string, action: string): UiNode[] => [
+  root,
+  { id: action, parent: "root", kind: "button", label, action },
+];
 
 const voiceTree = (): UiNode[] => [
   root,
@@ -81,6 +95,7 @@ export function createMock() {
       { id: "a", name: "A" },
       { id: "b", name: "B" },
     ],
+    dismissed: new Set(),
   };
   let nextId = ROW_COUNT + 1;
   let ver = 0;
@@ -98,13 +113,56 @@ export function createMock() {
   const waiting = createValue(0);
   const error = createValue<Text>("");
   const history = createValue(NO_HISTORY);
+  const notes = createValue<NotesList | null>(null);
+  let listed: NotesQuery | null = null;
+  const jobs = createJobs({ ids: () => state.ids, refresh: () => refresh() });
+  const { review } = jobs;
 
   const line = (id: number): Line =>
     state.lines.get(id) ?? { id, kind: "line", text: currentWords().mobile.mockLine(id) };
 
+  // What is said about a text is gone once somebody has changed the text.
+  function notesOf(id: number): Note[] {
+    const at = id % NOTED_EVERY;
+    if (id > ROW_COUNT || (at !== 0 && at !== SUGGESTED_AT) || state.dismissed.has(id)) return [];
+    const { text } = line(id);
+    if (text !== currentWords().mobile.mockLine(id)) return [];
+    const note = { id, plugin: "mock-check", category: everywhere((t) => t.categories.writing) };
+    if (at === 0) {
+      return [{ ...note, start: 0, end: 0, message: everywhere((t) => t.mobile.mockIssue) }];
+    }
+    const end = text.length;
+    const message = everywhere((t) => t.mobile.mockSuggestion);
+    return [{ ...note, start: end - 1, end, message, replacement: "!" }];
+  }
+
   function row(id: number): Row {
     const { kind, text, time } = line(id);
-    return { id, kind, text, ...(time && { time }) };
+    const found = notesOf(id);
+    return { id, kind, text, ...(time && { time }), ...(found.length > 0 && { notes: found }) };
+  }
+
+  function list() {
+    const all = state.ids.flatMap((id, index) =>
+      notesOf(id).map((note) => ({ index, row: id, text: line(id).text, note })),
+    );
+    const suggestions = all.filter(({ note }) => kindOf(note) === "suggestion");
+    const issues = all.length - suggestions.length;
+    const { issues: before, suggestions: was } = review.get();
+    if (issues !== before || suggestions.length !== was) {
+      review.set({ ...review.get(), issues, suggestions: suggestions.length });
+    }
+    if (!listed) return;
+    const { kind, start, count } = listed;
+    const found = all.filter(({ note }) => kindOf(note) === kind);
+    notes.set({
+      query: listed,
+      start,
+      total: found.length,
+      last: Math.max(0, ...found.map(({ note }) => note.id)),
+      categories: found.length > 0 ? [everywhere((t) => t.categories.writing)] : [],
+      notes: found.slice(start, start + count),
+    });
   }
 
   function refresh() {
@@ -118,6 +176,7 @@ export function createMock() {
     const shown = ids.slice(start, start + count).map(row);
     rows.load({ start, total: ids.length, rows: shown, pinned: pinned ? [row(pinned)] : [] });
     for (const view of panels.wanted()) panels.receive(view, panelOf(view));
+    list();
   }
 
   function speakerTree({ speaker }: Line): UiNode[] {
@@ -163,6 +222,15 @@ export function createMock() {
   ];
 
   function pluginsAt({ surface, row: id }: SurfaceView): PluginPanel[] {
+    if (surface === "bottom-panel") return [plugin("mock-timeline", jobs.timeline())];
+    if (surface === "review-panel") {
+      return [plugin("mock-check", button(currentWords().surfaces["review-panel"], "check"))];
+    }
+    if (surface === "export-target") {
+      const last = jobs.exporting.get();
+      const shown = plugin("mock-export", button(currentWords().export, "export"));
+      return [{ ...shown, ...(last && { export: last }) }];
+    }
     if (surface === "speaker-picker") {
       return [plugin("mock-cast", castTree()), plugin("mock-voices", voiceTree())];
     }
@@ -254,6 +322,24 @@ export function createMock() {
     edit({ cast: state.cast.map((it) => (it.id === renamed ? { ...it, name } : it)) });
   }
 
+  const answer = (chosen: ChosenNotes, isAccepted: boolean) =>
+    attempt(() => {
+      const answered =
+        chosen.type === "one"
+          ? [chosen.row]
+          : state.ids.filter((id) =>
+              notesOf(id).some((note) => kindOf(note) === chosen.kind && note.id <= chosen.last),
+            );
+      if (!isAccepted) return edit({ dismissed: new Set([...state.dismissed, ...answered]) });
+      const changed = answered.flatMap((id) =>
+        notesOf(id).map(({ start, end, replacement = "" }) => {
+          const { text } = line(id);
+          return { ...line(id), text: text.slice(0, start) + replacement + text.slice(end) };
+        }),
+      );
+      edit({ lines: withLines(changed) });
+    });
+
   const slots: Slots = createEdits(
     () => ver,
     async (key, value, base) => {
@@ -297,8 +383,10 @@ export function createMock() {
       selection.select(id);
       later();
     },
-    act: ({ row: id }) =>
+    act: ({ row: id }, _, action) =>
       void attempt(() => {
+        if (action === "export") jobs.startExport();
+        if (action === "check") jobs.startCheck();
         if (id === null) return;
         const { pitch: _pitch, speed: _speed, ...rest } = line(id);
         edit({ lines: new Map([...state.lines, [id, rest]]) });
@@ -358,12 +446,23 @@ export function createMock() {
         }));
         edit({ lines: withLines(changed) });
       }),
-    review: createValue(NO_REVIEW),
-    notes: createValue(null),
-    showNotes: () => () => {},
-    accept: async () => false,
-    dismiss: async () => false,
-    stopCheck: () => {},
+    outline: async () =>
+      state.ids.flatMap((id, index) =>
+        line(id).kind === "section" ? [{ index, id, text: line(id).text }] : [],
+      ),
+    notes,
+    showNotes(query) {
+      listed = query;
+      later();
+      return () => {
+        if (listed !== query) return;
+        listed = null;
+        notes.set(null);
+      };
+    },
+    accept: (chosen) => answer(chosen, true),
+    dismiss: (chosen) => answer(chosen, false),
+    ...jobs,
     hold: held.hold,
     history,
     undo: () => void attempt(() => replay(undo, redo)),

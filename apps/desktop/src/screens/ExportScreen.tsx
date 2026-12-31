@@ -3,7 +3,6 @@ import { usePanel, type Workspace } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
-import type { Session } from "../session";
 import { PluginPanels, usePluginNames, usePluginsAt } from "../plugin/PluginPanels";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/Notice";
@@ -15,12 +14,13 @@ const TARGET = { surface: "export-target", row: null } as const;
 // What the Script can become, and beside it how.
 export function ExportScreen({
   workspace,
-  session,
+  isHere,
   isOnline,
   getPlugins,
 }: {
   workspace: Workspace;
-  session: Session | null;
+  // Whether the Host is on this PC.
+  isHere: boolean;
   isOnline: boolean;
   getPlugins: () => void;
 }) {
@@ -80,7 +80,7 @@ export function ExportScreen({
             />
             {last && (
               <ExportStatus
-                isHere={session !== null}
+                isHere={isHere}
                 isOnline={isOnline}
                 retry={(action) => workspace.act(TARGET, shown, action)}
                 shown={last}

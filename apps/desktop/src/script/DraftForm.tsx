@@ -2,12 +2,14 @@ import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
   createWriter,
   modelOf,
+  parsePasted,
   useValue,
   useView,
   type Cast,
   type Draft,
   type Entry,
   type Kind,
+  type Pasted,
   type Workspace,
 } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
@@ -19,7 +21,6 @@ import { Button, IconButton } from "../ui/Button";
 import { tell } from "../ui/Toaster";
 import { Choice } from "../ui/ToggleGroup";
 import { DraftSpeakers } from "./DraftSpeakers";
-import { parsePasted, type Pasted } from "./paste";
 import { PasteDialog } from "./PasteDialog";
 import type { Speakers } from "./RowList";
 

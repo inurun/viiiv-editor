@@ -3,36 +3,34 @@ import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
 import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
 import { StopIcon } from "@phosphor-icons/react/dist/csr/Stop";
-import { formatClock, useValue, type Jump } from "@viiiv/client";
+import { formatClock, useValue, type Jump, type Voices, type Workspace } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useEffect } from "react";
 
 import { useKeysOf } from "../commands/dispatcher";
-import type { Voices } from "../ipc";
-import type { Session } from "../session";
 import { Button, CloseButton, IconButton } from "../ui/Button";
 
 // Plays the Script and makes what cannot be heard yet.
 export function PlaybackBar({
-  session,
+  workspace,
   isOnline,
   jump,
 }: {
-  session: Session;
+  workspace: Workspace;
   isOnline: boolean;
   jump: Jump;
 }) {
   const t = useWords();
-  const { playback, watchVoices } = session;
-  const voices = useValue(session.voices);
+  const { playback, watchVoices } = workspace;
+  const voices = useValue(workspace.voices);
   const isPlaying = useValue(playback.isPlaying);
   const [play, stop] = [useKeysOf("editor.play"), useKeysOf("editor.stop")];
   useEffect(watchVoices, [watchVoices]);
   return (
     <div aria-label={t.playback.title} className="playback" role="group">
-      {voices && <Making isOnline={isOnline} jump={jump} session={session} voices={voices} />}
+      {voices && <Making isOnline={isOnline} jump={jump} workspace={workspace} voices={voices} />}
       <span className="time note">
-        <Position session={session} /> / {formatClock(voices?.lengthMs ?? 0)}
+        <Position workspace={workspace} /> / {formatClock(voices?.lengthMs ?? 0)}
       </span>
       <IconButton
         disabled={!isOnline && !isPlaying}
@@ -50,17 +48,17 @@ export function PlaybackBar({
 }
 
 // It changes many times a second, so nothing else does with it.
-const Position = ({ session }: { session: Session }) =>
-  formatClock(useValue(session.playback.position));
+const Position = ({ workspace }: { workspace: Workspace }) =>
+  formatClock(useValue(workspace.playback.position));
 
 function Making({
   voices: { missing, making, failed },
-  session,
+  workspace,
   isOnline,
   jump,
 }: {
   voices: Voices;
-  session: Session;
+  workspace: Workspace;
   isOnline: boolean;
   jump: Jump;
 }) {
@@ -79,7 +77,7 @@ function Making({
           <CloseButton
             disabled={!isOnline}
             label={t.playback.stopMaking}
-            onClick={session.stopVoices}
+            onClick={workspace.stopVoices}
           />
         </span>
       )}
@@ -96,7 +94,7 @@ function Making({
       {missing > 0 && (
         <Button
           disabled={!isOnline}
-          onClick={() => void session.updateVoices()}
+          onClick={() => void workspace.updateVoices()}
           title={update && `${t.commands["editor.updateVoices"]} ${update}`}
         >
           <ArrowsClockwiseIcon />

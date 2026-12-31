@@ -5,6 +5,55 @@ export { useCasting, type CastPick } from "./casting.ts";
 export { createDraft, modelOf, type Draft, type NextSpeaker } from "./draft.ts";
 export { createEdits, isConflict, retrySlot, sendTime } from "./edits.ts";
 export { countMatches, useFind, type Find, type Jump } from "./find.ts";
+export {
+  applyTemplate,
+  arrangeScripts,
+  findAssets,
+  formatLength,
+  formatSize,
+  nameOnly,
+  partsFound,
+  SETTINGS_PAGE,
+  splitPath,
+  TEMPLATES,
+  templatesIn,
+  useSettled,
+  type Asset,
+  type Assets,
+  type Media,
+  type ScriptOrder,
+  type ScriptView,
+} from "./library.ts";
+export { outlineAround } from "./outline.ts";
+export {
+  knownSpeaker,
+  NEW_SPEAKER,
+  NOT_SPEAKER,
+  parsePasted,
+  usePaste,
+  type Pasted,
+  type PasteChoice,
+} from "./paste.ts";
+export {
+  createPlayback,
+  followPlayback,
+  Played,
+  POSITION,
+  positionIn,
+  TIMELINE,
+  useIsHeard,
+  useTimeline,
+  watchExport,
+  withPosition,
+  type Heard,
+  type HeardLine,
+  type HeardVoice,
+  type Playback,
+  type Sound,
+  type Speaker,
+  type Voices,
+} from "./playback.ts";
+export { useNotesList } from "./reviewing.ts";
 export { createHeld, type Held, type Holder } from "./held.ts";
 export {
   useIsInConflict,

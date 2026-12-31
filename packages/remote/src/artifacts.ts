@@ -5,6 +5,9 @@ const HEADER_BYTES = 8;
 // Enough to fill a slow connection without holding up edits.
 const PARALLEL_PARTS = 4;
 
+type What =
+  | { type: "artifact"; at: ScriptKey; plugin: string; path: string }
+  | { type: "asset"; project: string; path: string };
 type Part = { total: number; bytes: Uint8Array };
 type Waiting = { resolve: (part: Part) => void; reject: (reason: Text) => void };
 
@@ -13,11 +16,11 @@ export function createArtifacts(send: (message: unknown) => void) {
   const waiting = new Map<number, Waiting>();
   let lastId = 0;
 
-  const part = (at: ScriptKey, plugin: string, path: string, offset: number) =>
+  const part = (what: What, offset: number) =>
     new Promise<Part>((resolve, reject) => {
       const id = ++lastId;
       waiting.set(id, { resolve, reject });
-      send({ type: "artifact", id, at, plugin, path, offset });
+      send({ ...what, id, offset });
     });
 
   function take(id: number) {
@@ -26,29 +29,33 @@ export function createArtifacts(send: (message: unknown) => void) {
     return found;
   }
 
-  return {
-    async load(at: ScriptKey, plugin: string, path: string) {
-      const first = await part(at, plugin, path, 0);
-      const size = first.bytes.length;
-      const whole = new Uint8Array(first.total);
-      whole.set(first.bytes);
-      let next = size;
-      async function loadRest() {
-        while (next < whole.length) {
-          const offset = next;
-          next += size;
-          // Each lane asks again only after its last part has arrived.
-          // oxlint-disable-next-line no-await-in-loop
-          const { total, bytes } = await part(at, plugin, path, offset);
-          if (total !== whole.length || bytes.length !== Math.min(size, total - offset)) {
-            throw everywhere((t) => t.remote.changedMeanwhile);
-          }
-          whole.set(bytes, offset);
+  async function load(what: What) {
+    const first = await part(what, 0);
+    const size = first.bytes.length;
+    const whole = new Uint8Array(first.total);
+    whole.set(first.bytes);
+    let next = size;
+    async function loadRest() {
+      while (next < whole.length) {
+        const offset = next;
+        next += size;
+        // Each lane asks again only after its last part has arrived.
+        // oxlint-disable-next-line no-await-in-loop
+        const { total, bytes } = await part(what, offset);
+        if (total !== whole.length || bytes.length !== Math.min(size, total - offset)) {
+          throw everywhere((t) => t.remote.changedMeanwhile);
         }
+        whole.set(bytes, offset);
       }
-      if (size > 0) await Promise.all(Array.from({ length: PARALLEL_PARTS }, loadRest));
-      return whole;
-    },
+    }
+    if (size > 0) await Promise.all(Array.from({ length: PARALLEL_PARTS }, loadRest));
+    return whole;
+  }
+
+  return {
+    load: (at: ScriptKey, plugin: string, path: string) =>
+      load({ type: "artifact", at, plugin, path }),
+    loadAsset: (project: string, path: string) => load({ type: "asset", project, path }),
     receive(message: Uint8Array) {
       const view = new DataView(message.buffer, message.byteOffset, message.byteLength);
       const bytes = message.subarray(HEADER_BYTES);

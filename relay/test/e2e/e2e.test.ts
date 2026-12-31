@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 
 import { pluginSlot, type SurfaceView } from "@viiiv/client";
@@ -54,7 +57,7 @@ async function measure(run: () => void, isDone: () => boolean) {
 const seconds = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 const refused = (phone: Phone) => until(() => phone.host.state.get() === "refused");
 
-const fails = (action: Promise<void>, reason: RegExp) =>
+const fails = (action: Promise<unknown>, reason: RegExp) =>
   action.then(
     () => assert.fail("done"),
     (error) => assert.match(englishOf(textOf(error)), reason),
@@ -216,6 +219,88 @@ describe("one Host", { concurrency: false }, () => {
       const last = rows.get(rows.view().ids[3]!);
       assert.equal(last?.text, "取り込んだ行");
       assert.deepEqual(last?.time, { startMs: 3_000, endMs: 4_000 });
+    }));
+
+  test("a phone plays the lines one after the other and finds the sections", () =>
+    withHost(3, async (_, start) => {
+      const phone = await start();
+      const { slots, playback, insert, outline, texts, voices, watchVoices } = phone.workspace();
+      const release = watchVoices();
+      await until(() => voices.get() !== null);
+      for (const [id, startMs, endMs] of [
+        [1, "0:00", "0:00.1"],
+        [3, "0:00.2", "0:00.3"],
+      ] as const) {
+        slots.input(`startMs:${id}`, startMs);
+        slots.input(`endMs:${id}`, endMs);
+        await slots.commit(`startMs:${id}`);
+        await slots.commit(`endMs:${id}`);
+      }
+      await until(() => voices.get()?.lengthMs === 300);
+      const heard: (number | null)[] = [];
+      playback.current.subscribe(() => heard.push(playback.current.get()));
+      playback.play();
+      await until(() => !playback.isPlaying.get() && playback.position.get() === 300);
+      assert.deepEqual(heard, [1, 3, null]);
+      playback.playFrom(3);
+      await until(() => playback.current.get() === 3);
+      playback.stop();
+      assert.equal(playback.position.get(), 0);
+
+      await insert(1, "section", ["第二章"]);
+      const [section] = await outline();
+      assert.deepEqual([section?.index, section?.text], [1, "第二章"]);
+      assert.equal((await texts([1, section!.id]))?.length, 2);
+      release();
+    }));
+
+  test("an owner organizes a Project and sees its files, and a guest does not", () =>
+    withHost(1, async (host, start) => {
+      const dir = await mkdtemp(join(tmpdir(), "viiiv-project-"));
+      const projectId = await host.run<string>(`register ${dir}`);
+      const scriptId = "第2話";
+      await host.run(`script ${projectId} ${scriptId}`);
+      await host.run(`open ${projectId} ${scriptId}`);
+      await host.run("insert only here");
+      const shared: Grant = { role: "guest", scope: { type: "projects", ids: [projectId] } };
+      const [phone, guest] = [await start(), startPhone(await host.offer(shared))];
+      await until(() => guest.host.access.get() !== null);
+      try {
+        await mkdir(join(dir, "assets"));
+        const sound = Buffer.alloc(120_000, "RIFF rain ");
+        await writeFile(join(dir, "assets/Rain.wav"), sound);
+
+        const listed = await phone.host.assets(projectId);
+        assert.deepEqual(
+          listed.files.map((file) => file.path),
+          ["assets/Rain.wav"],
+        );
+        const loaded = await phone.host.asset(projectId, "assets/Rain.wav");
+        assert.ok(Buffer.from(loaded).equals(sound));
+        await fails(phone.host.asset(projectId, "../remote.json"), /./);
+
+        const views = await guest.host.describeScripts(projectId, "only");
+        assert.equal(views.find(({ id }) => id === scriptId)?.found, "only here");
+        const key = { projectId, scriptId };
+        await fails(guest.host.assets(projectId), /not allowed/);
+        await fails(guest.host.renameScript(key, "mine"), /not allowed/);
+        await fails(guest.host.renameProject(projectId, "mine"), /not allowed/);
+        await fails(guest.host.deleteScript(key), /not allowed/);
+        await fails(guest.host.describeScripts("default", ""), /does not exist/);
+
+        await phone.go(key);
+        await phone.host.renameScript(key, "第3話");
+        await until(() => phone.host.workspace.get()?.at.scriptId === "第3話");
+        await phone.host.renameProject(projectId, "新しい名前");
+        const project = () => phone.host.access.get()?.projects.find(({ id }) => id === projectId);
+        await until(() => project()?.name === "新しい名前");
+        await phone.host.deleteScript({ projectId, scriptId: "第3話" });
+        await until(() => phone.host.workspace.get() === null);
+        assert.deepEqual(project()?.scripts, ["default"]);
+      } finally {
+        guest.host.stop();
+        await rm(dir, { recursive: true });
+      }
     }));
 
   test("a phone installs, approves, updates and removes a plugin", async () => {

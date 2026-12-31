@@ -2,12 +2,19 @@ import { useQuery } from "@tanstack/react-query";
 import { DotsThreeIcon } from "@phosphor-icons/react/dist/csr/DotsThree";
 import { FileTextIcon } from "@phosphor-icons/react/dist/csr/FileText";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import type { Workspace } from "@viiiv/client";
+import {
+  arrangeScripts,
+  formatLength,
+  nameOnly,
+  partsFound,
+  useSettled,
+  type ScriptOrder,
+  type Workspace,
+} from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { useAction } from "../action";
-import type { ScriptView } from "../ipc";
 import type { Model } from "../shell/model";
 import { NameForm } from "../shell/NameForm";
 import { useStarts, type Start } from "../shell/NewScript";
@@ -17,42 +24,7 @@ import { Initial } from "../ui/Initial";
 import { Menu } from "../ui/Menu";
 import { EmptyState, ErrorText } from "../ui/Notice";
 
-type Order = "name" | "edited";
-
-const ORDERS: Record<Order, (a: ScriptView, b: ScriptView) => number> = {
-  name: (a, b) => a.id.localeCompare(b.id),
-  edited: (a, b) => (b.editedMs ?? 0) - (a.editedMs ?? 0),
-};
-
-function formatLength(ms: number) {
-  const seconds = Math.round(ms / 1_000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
-const nameOnly = (id: string): ScriptView => ({
-  id,
-  preview: "",
-  lines: 0,
-  lengthMs: 0,
-  editedMs: null,
-  speakers: [],
-  found: null,
-});
-
 const MAX_SPEAKERS = 4;
-
-// The Host reads every Script for each query.
-const TYPING_MS = 250;
-
-function useSettled(query: string) {
-  const [settled, setSettled] = useState(query);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(query), TYPING_MS);
-    return () => clearTimeout(timer);
-  }, [query]);
-  // Nothing to search for needs no wait.
-  return query === "" ? "" : settled;
-}
 
 export function ScriptsScreen({
   project,
@@ -68,34 +40,29 @@ export function ScriptsScreen({
   scripts: readonly string[];
   query: string;
   workspace: Workspace | null;
-  // Missing if the Host tells only the names.
-  describe: ((query: string) => Promise<ScriptView[]>) | undefined;
+  describe: Model["describeScripts"];
   manage: Model["manageScripts"];
   open: (script: string) => void;
   create: ((start: Start) => void) | undefined;
 }) {
   const t = useWords();
   const starts = useStarts(workspace);
-  const [order, setOrder] = useState<Order>("edited");
+  const [order, setOrder] = useState<ScriptOrder>("edited");
   const [renaming, setRenaming] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const removal = useAction();
   const asked = useSettled(query);
   const { data, error } = useQuery({
     queryKey: ["scripts", project, scripts, asked],
-    queryFn: async () => (describe ? { views: await describe(asked), query: asked } : null),
+    queryFn: async () => ({ views: await describe(asked), query: asked }),
     // The Scripts change while this is not on the screen.
     gcTime: 0,
     placeholderData: (previous) => previous,
   });
   // What is shown always belongs to one query, also while a person types the next one.
   const { views, query: answered } = data ?? { views: scripts.map(nameOnly), query };
-  const wanted = answered.trim().toLowerCase();
-  const found = views.filter(
-    ({ id, found: text }) => text !== null || id.toLowerCase().includes(wanted),
-  );
-  found.sort(ORDERS[order]);
-  const sortable = (by: Order, label: string) => (
+  const found = arrangeScripts(views, answered, order);
+  const sortable = (by: ScriptOrder, label: string) => (
     <th aria-sort={order === by ? (by === "name" ? "ascending" : "descending") : "none"}>
       <Button look="quiet" onClick={() => setOrder(by)}>
         {label}
@@ -126,9 +93,9 @@ export function ScriptsScreen({
           <thead>
             <tr>
               {sortable("name", t.name)}
-              {describe && <th>{t.speakers}</th>}
-              {describe && <th>{t.scriptPage.length}</th>}
-              {describe && sortable("edited", t.scriptPage.edited)}
+              <th>{t.speakers}</th>
+              <th>{t.scriptPage.length}</th>
+              {sortable("edited", t.scriptPage.edited)}
               {manage && <th aria-label={t.scriptPage.actions} />}
             </tr>
           </thead>
@@ -139,34 +106,30 @@ export function ScriptsScreen({
                   <Button aria-label={id} className="grow" look="quiet" onClick={() => open(id)}>
                     <strong>{id}</strong>
                     <span className="note">
-                      {text === null ? preview : <Found query={wanted} text={text} />}
+                      {text === null ? preview : <Found query={answered} text={text} />}
                     </span>
                   </Button>
                 </td>
-                {describe && (
-                  <td>
-                    <span className="cast">
-                      {speakers.length === 0 && <span className="note">–</span>}
-                      {speakers.slice(0, MAX_SPEAKERS).map((name, at) => (
-                        // Two may have the same name.
-                        // oxlint-disable-next-line react/no-array-index-key
-                        <Initial key={at} name={t.say(name)} />
-                      ))}
-                      {speakers.length > MAX_SPEAKERS && (
-                        <span
-                          className="note"
-                          title={t.list(speakers.slice(MAX_SPEAKERS).map(t.say))}
-                        >
-                          +{speakers.length - MAX_SPEAKERS}
-                        </span>
-                      )}
-                    </span>
-                  </td>
-                )}
-                {describe && (
-                  <td className="time note">{lengthMs > 0 ? formatLength(lengthMs) : "–"}</td>
-                )}
-                {describe && <td className="note">{editedMs === null ? "–" : t.day(editedMs)}</td>}
+                <td>
+                  <span className="cast">
+                    {speakers.length === 0 && <span className="note">–</span>}
+                    {speakers.slice(0, MAX_SPEAKERS).map((name, at) => (
+                      // Two may have the same name.
+                      // oxlint-disable-next-line react/no-array-index-key
+                      <Initial key={at} name={t.say(name)} />
+                    ))}
+                    {speakers.length > MAX_SPEAKERS && (
+                      <span
+                        className="note"
+                        title={t.list(speakers.slice(MAX_SPEAKERS).map(t.say))}
+                      >
+                        +{speakers.length - MAX_SPEAKERS}
+                      </span>
+                    )}
+                  </span>
+                </td>
+                <td className="time note">{formatLength(lengthMs)}</td>
+                <td className="note">{editedMs === null ? "–" : t.day(editedMs)}</td>
                 {manage && (
                   <td className="more">
                     <Menu
@@ -221,16 +184,12 @@ export function ScriptsScreen({
 }
 
 function Found({ text, query }: { text: string; query: string }) {
-  const at = text.toLowerCase().indexOf(query);
-  if (at < 0 || query === "") return text;
-  // Far into a long line, the match would not be seen.
-  const from = at > 24 ? at - 16 : 0;
+  const { before, part, after } = partsFound(text, query);
   return (
     <>
-      {from > 0 && "…"}
-      {text.slice(from, at)}
-      <mark>{text.slice(at, at + query.length)}</mark>
-      {text.slice(at + query.length)}
+      {before}
+      {part && <mark>{part}</mark>}
+      {after}
     </>
   );
 }

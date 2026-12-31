@@ -3,11 +3,11 @@ import { FilmStripIcon } from "@phosphor-icons/react/dist/csr/FilmStrip";
 import { FolderOpenIcon } from "@phosphor-icons/react/dist/csr/FolderOpen";
 import { ImageIcon } from "@phosphor-icons/react/dist/csr/Image";
 import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
+import { findAssets, formatSize, splitPath, type Asset, type Media } from "@viiiv/client";
 import { everywhere, useWords } from "@viiiv/i18n";
 import { useEffect, useEffectEvent, useState } from "react";
 
 import { useAction } from "../action";
-import type { Asset, Media } from "../ipc";
 import { play } from "../player";
 import type { Model } from "../shell/model";
 import { Button, IconButton } from "../ui/Button";
@@ -16,20 +16,6 @@ import { EmptyState, ErrorText } from "../ui/Notice";
 import { Choice } from "../ui/ToggleGroup";
 
 const ICONS = { audio: PlayIcon, image: ImageIcon, video: FilmStripIcon };
-
-const UNITS = ["KB", "MB", "GB"];
-
-function formatSize(bytes: number) {
-  let size = bytes / 1_000;
-  let unit = 0;
-  for (; size >= 999.5 && unit < UNITS.length - 1; unit++) size /= 1_000;
-  return `${size < 9.95 ? size.toFixed(1) : Math.round(size)} ${UNITS[unit]}`;
-}
-
-function splitPath(path: string) {
-  const at = path.lastIndexOf("/") + 1;
-  return { folder: path.slice(0, at), name: path.slice(at) };
-}
 
 type Files = NonNullable<Model["assets"]>;
 
@@ -69,20 +55,19 @@ function AssetList({ project, query, assets }: { project: string; query: string;
     { value: "image", label: t.files.images },
     { value: "video", label: t.files.video },
   ];
-  const wanted = query.trim().toLowerCase();
-  const found = data?.files.filter(
-    (it) => (media === "all" || it.media === media) && it.path.toLowerCase().includes(wanted),
-  );
+  const found = data && findAssets(data.files, media, query);
   const read = async (path: string) => new Uint8Array(await assets.asset(path));
 
   return (
     <>
       <div className="title">
         <Choice label={t.files.kind} onChange={setMedia} options={filters} value={media} />
-        <Button className="end" onClick={() => action.mutate(assets.openProjectFolder)}>
-          <FolderOpenIcon />
-          {t.files.openFolder}
-        </Button>
+        {assets.openProjectFolder && (
+          <Button className="end" onClick={() => action.mutate(assets.openProjectFolder!)}>
+            <FolderOpenIcon />
+            {t.files.openFolder}
+          </Button>
+        )}
       </div>
       <ErrorText error={error ?? action.error} />
       {data?.files.length === 0 && (

@@ -3,9 +3,10 @@ import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import type { Held } from "./held.ts";
 import type { ChosenNotes, NotesList, NotesQuery, Review } from "./notes.ts";
-import type { Kind, Row, Surface, SurfaceView } from "./panel.ts";
+import type { ExportView, Kind, Row, Surface, SurfaceView } from "./panel.ts";
 import type { Panels } from "./panels.ts";
 import type { People } from "./people.ts";
+import type { Playback, Voices } from "./playback.ts";
 import type { Rows } from "./rows.ts";
 import type { Selection } from "./selection.ts";
 import type { Value } from "./value.ts";
@@ -62,6 +63,8 @@ export type Workspace = {
   texts: (rows: readonly number[]) => Promise<readonly string[] | null>;
   // The first rows whose text has `query`, wherever they are. Rejects with the reason if they cannot be told.
   search: (query: string) => Promise<readonly Match[]>;
+  // The sections, which divide the Script. Rejects with the reason if they cannot be told.
+  outline: () => Promise<readonly Match[]>;
   // Changes every row that has `query`, and one undo takes all of it back.
   replace: (query: string, replacement: string) => Promise<boolean>;
   // Tells whether the Host removed them.
@@ -82,5 +85,16 @@ export type Workspace = {
   history: Value<History>;
   undo: () => void;
   redo: () => void;
+  // The export that was started last. Undefined until the Host has told.
+  exporting: Value<ExportView | null | undefined>;
+  // Plays the lines one after the other.
+  playback: Playback;
+  // What there is to hear and to make. Null until the Host has told.
+  voices: Value<Voices | null>;
+  // Keeps up with the voices until the returned function is called.
+  watchVoices: () => () => void;
+  // Makes all that are missing or out of date.
+  updateVoices: () => Promise<void>;
+  stopVoices: () => void;
   artifact: (plugin: string, path: string) => Promise<Uint8Array>;
 };

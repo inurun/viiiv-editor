@@ -4,9 +4,11 @@ import {
   initialOf,
   isPositionSlot,
   MixedSlots,
+  Played,
   retrySlot,
   rowOfNode,
   useAudio,
+  useIsHeard,
   useSlot,
   type Selection,
 } from "@viiiv/client";
@@ -29,7 +31,6 @@ import { TextField } from "../ui/Field";
 import { Select, type Option } from "../ui/Select";
 import { Switch } from "../ui/Switch";
 import { Toggles } from "../ui/ToggleGroup";
-import { Played, useIsHeard } from "./played";
 
 type Props<Kind extends UiNode["kind"]> = {
   node: Extract<UiNode, { kind: Kind }>;

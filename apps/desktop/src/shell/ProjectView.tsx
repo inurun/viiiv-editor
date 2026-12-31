@@ -19,7 +19,7 @@ export function ProjectView({ id }: { id: string }) {
       model={{
         project,
         workspace: session,
-        session,
+        ...(session && { flush: session.flush }),
         isOnline: true,
         elsewhere: null,
         open,

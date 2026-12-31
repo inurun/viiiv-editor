@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { englishOf } from "@viiiv/i18n";
 import { NO_REVIEW } from "@viiiv/client";
 
-import { createScript, createShows, type RowsMessage } from "../src/script.ts";
+import { createScript, createShows, type Question, type RowsMessage } from "../src/script.ts";
 
 const at = { projectId: "default", scriptId: "default" };
 const row = (id: number) => ({ id, kind: "line" as const, text: `${id}` });
@@ -20,6 +20,8 @@ type Sent = {
 
 function start() {
   const sent: Sent[] = [];
+  const asked: Question[] = [];
+  const answers: Partial<Record<Question["type"], unknown>> = {};
   const shows = createShows();
   const script = createScript({
     at,
@@ -30,6 +32,19 @@ function start() {
       ver: 5,
       matches: [{ index: 7, id: 8, text: `${query} in ${where.scriptId}` }],
     }),
+    async ask<T>(about: Question) {
+      asked.push(about);
+      return answers[about.type] as T;
+    },
+    speaker: {
+      startSound: () => ({
+        isDone: Promise.resolve(true),
+        isStarted: Promise.resolve(),
+        ms: () => 0,
+        stop: () => {},
+      }),
+      onNothing: () => {},
+    },
     shows: () => shows,
   });
   script.open();
@@ -58,7 +73,7 @@ function start() {
       error: null,
       ...(inserted !== undefined && { inserted }),
     });
-  return { script, sent, load, reply, ...script.workspace };
+  return { script, sent, asked, answers, load, reply, ...script.workspace };
 }
 
 test("a request that the Host would hang up on is refused here, and the next ones go on", async () => {
@@ -97,8 +112,21 @@ test("what the screen refers to is told to the Host, and hears before the rows w
 });
 
 test("several rows are changed by one request, and their texts are told only if all are here", async () => {
-  const { sent, load, reply, duplicate, merge, move, setSlots, insert, texts, error, history } =
-    start();
+  const {
+    sent,
+    asked,
+    answers,
+    load,
+    reply,
+    duplicate,
+    merge,
+    move,
+    setSlots,
+    insert,
+    texts,
+    error,
+    history,
+  } = start();
   const where = { surface: "line-form", plugin: "p", slot: "speaker" } as const;
   const done = [
     insert(0, "line", ["a"], 2),
@@ -124,8 +152,66 @@ test("several rows are changed by one request, and their texts are told only if 
   assert.deepEqual(history.get(), { canUndo: true, canRedo: false });
   assert.deepEqual(await texts([2, 1]), ["1", "2"]);
   assert.equal(error.get(), "");
-  assert.equal(await texts([1, 9]), null);
-  assert.match(englishOf(error.get()), /not loaded/);
+  answers.texts = ["1", "9"];
+  assert.deepEqual(await texts([1, 9]), ["1", "9"]);
+  assert.deepEqual(asked.at(-1), { type: "texts", at, rows: [1, 9] });
+});
+
+test("the Host tells of the voices only while somebody hears, and the voices come after what is typed", async () => {
+  const { sent, asked, script, load, reply, watchVoices, voices, slots, updateVoices, exporting } =
+    start();
+  const hears = () => (sent.at(-1) as object as { hears: boolean }).hears;
+  assert.equal(hears(), false);
+  const stop = watchVoices();
+  assert.equal(hears(), true);
+  const heard = { missing: 1, making: null, failed: null, lengthMs: 900 };
+  script.receiveVoices({ type: "voices", at, voices: heard });
+  assert.equal(voices.get(), heard);
+  const last = { number: 1, file: "a", state: "running", done: 0, total: 1, percent: 0 } as const;
+  load([1, 2], { export: last });
+  load([1, 2], { export: last });
+  assert.equal(exporting.get(), last);
+
+  slots.input("text:1", "typed");
+  const updated = updateVoices();
+  assert.deepEqual(asked, []);
+  reply(1);
+  await updated;
+  assert.deepEqual(asked, [{ type: "updateVoices", at, client: "phone" }]);
+  stop();
+  load([1, 2]);
+  assert.equal(hears(), false);
+});
+
+test("the playback asks for one line after the other and tells the Timeline where it is", async () => {
+  const { sent, asked, answers, script, playback, watchVoices, voices } = start();
+  watchVoices();
+  await Promise.resolve();
+  const view = { surface: "bottom-panel", row: null } as const;
+  const slider = { kind: "slider", id: "p", parent: null, slot: "position", value: 700 };
+  const tree = [{ ...slider, fallback: 0, min: 0, max: 900 }] as object as [];
+  const plugin = { plugin: "t", tree, error: null, isStopped: false, isBusy: false };
+  script.receivePanel({
+    type: "panel",
+    at,
+    view,
+    panel: { ver: 1, view, row: null, plugins: [plugin] },
+  });
+  assert.equal(playback.position.get(), 700);
+  answers.heard = { lengthMs: 900, line: null };
+  playback.playFrom(2);
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(asked, [{ type: "heard", at, row: 2, ms: 0 }]);
+  assert.equal(playback.isPlaying.get(), false);
+  playback.stop();
+  assert.deepEqual(sent.at(-1)!.action, {
+    type: "setSlot",
+    plugin: "t",
+    view,
+    slot: "position",
+    value: 0,
+  });
+  assert.equal(voices.get(), null);
 });
 
 test("the list of notes is asked for with the rows, and what is chosen in it is sent once", async () => {
