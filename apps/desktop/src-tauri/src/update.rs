@@ -103,6 +103,7 @@ fn report(error: impl Display) -> Text {
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::{Mutex, PoisonError};
 
     use serde_json::{Value, json};
     use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
@@ -161,7 +162,10 @@ mod tests {
         (dir, desk)
     }
 
+    /// The first call for a desk compiles its plugins, which can starve a plugin of another test until it times out.
     fn shown(desk: &Desk) -> Value {
+        static ALONE: Mutex<()> = Mutex::new(());
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         desk.refresh_store().unwrap();
         serde_json::to_value(desk.store().unwrap()).unwrap()["app"].clone()
     }
