@@ -9,7 +9,7 @@ use serde::Serialize;
 use viiiv_core::{Body, ClientId, Commit, Edit, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
     Account, Change, Desk, Match, NotesQuery, Permit, Place, ProjectId, Reported, Review, RowView,
-    ScriptId, ScriptKey, Seat, conflict, describe, last_of, no_artifact, no_script,
+    ScriptId, ScriptKey, Seat, Session, conflict, describe, last_of, no_artifact, no_script,
 };
 use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, Text, View};
 
@@ -34,6 +34,19 @@ const MAX_WAITING_ERRANDS: usize = 32;
 const MAX_LEDGERS: usize = 16;
 /// Enough for every surface and the marks of all rows that a device has loaded.
 const MAX_VIEWS: usize = 512;
+/// A device hangs up on 16 MiB, and JSON may take six bytes for one.
+const MAX_FOUND_BYTES: usize = 2 << 20;
+
+/// The first one is always there, so that a long text is not taken for no result.
+fn first_within(matches: Vec<Match>, max_bytes: usize) -> Vec<Match> {
+    let mut bytes = 0;
+    let is_first_or_fits = |found: &Match| {
+        let is_first = bytes == 0;
+        bytes += found.text.len();
+        is_first || bytes <= max_bytes
+    };
+    matches.into_iter().take_while(is_first_or_fits).collect()
+}
 
 /// Sends messages to one device. `turn` keeps frames in the order in which they are sealed.
 pub(crate) struct Outlet {
@@ -477,11 +490,16 @@ impl Rows {
                 }
                 Input::Request(request) => self.handle(request),
                 Input::Find(id, at, query) => {
-                    let (matches, error) = match self.find(&at, &query) {
-                        Ok(matches) => (matches, None),
-                        Err(error) => (Vec::new(), Some(error)),
+                    let (ver, matches, error) = match self.find(&at, &query) {
+                        Ok((ver, matches)) => (ver, matches, None),
+                        Err(error) => (Ver::default(), Vec::new(), Some(error)),
                     };
-                    self.stage.send(&ToDevice::Found { id, matches, error });
+                    self.stage.send(&ToDevice::Found {
+                        id,
+                        ver,
+                        matches,
+                        error,
+                    });
                 }
                 Input::Create(id, what) => self.create(id, what),
                 Input::Task(task) => {
@@ -775,13 +793,14 @@ impl Rows {
         }
     }
 
-    fn find(&self, at: &ScriptKey, query: &str) -> Reported<Vec<Match>> {
-        let matches = self.seat(at)?.with(|session| session.search(query))?;
+    fn find(&self, at: &ScriptKey, query: &str) -> Reported<(Ver, Vec<Match>)> {
+        let search = |session: &mut Session| (session.script().ver(), session.search(query));
+        let (ver, matches) = self.seat(at)?.with(search)?;
         // The grant may have changed while this waited for the script.
         if !self.stage.may_show(at) {
             return Err(texts::not_shared());
         }
-        Ok(matches)
+        Ok((ver, first_within(matches, MAX_FOUND_BYTES)))
     }
 
     fn handle(&mut self, request: Request) {
@@ -1263,5 +1282,25 @@ impl Keeper {
             Manage::UpdateApp { version } => desk.update_app(&version),
         };
         done.map(|()| None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use viiiv_core::Kind;
+
+    use super::*;
+
+    #[test]
+    fn what_is_found_ends_before_it_is_too_large_but_is_never_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::open(dir.path()).unwrap();
+        let texts = ["aaaa", "aaa", "a"].map(Box::from).to_vec();
+        let author = ClientId::from("desktop".to_owned());
+        session
+            .insert_all(&author, None, Kind::Line, texts)
+            .unwrap();
+        let count = |max| first_within(session.search("a"), max).len();
+        assert_eq!([3, 4, 6, 7, 8].map(count), [1, 1, 1, 2, 3]);
     }
 }

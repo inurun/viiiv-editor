@@ -1,7 +1,6 @@
 import {
   createValue,
   type Account,
-  type Match,
   type PluginShortcuts,
   type Role,
   type ScriptKey,
@@ -21,6 +20,7 @@ import {
   createScript,
   createShows,
   type CurrentMessage,
+  type Found,
   type NotesMessage,
   type PanelMessage,
   type PeopleMessage,
@@ -51,7 +51,7 @@ type Message =
   | ({ type: "access" } & Access)
   | { type: "closed"; at: ScriptKey; shows: number; reason: Text }
   | { type: "created"; id: number; at: ScriptKey | null; error: Text | null }
-  | { type: "found"; id: number; matches: Match[]; error: Text | null }
+  | ({ type: "found"; id: number; error: Text | null } & Found)
   | { type: "artifactFailed"; id: number; error: Text }
   | { type: "store"; store: Store }
   | { type: "account"; account: Account }
@@ -109,7 +109,7 @@ export function connectHost({
   const artifacts = createArtifacts(send);
   const management = createManager(send, isOnline);
   const creations = createWaiting<ScriptKey>(isOnline);
-  const searches = createWaiting<readonly Match[]>(isOnline);
+  const searches = createWaiting<Found>(isOnline);
 
   function leave() {
     script?.leave();
@@ -217,7 +217,7 @@ export function connectHost({
         receiveReply(message);
         return;
       case "found":
-        searches.settle(message.id, message.matches, message.error);
+        searches.settle(message.id, message, message.error);
         return;
       case "artifactFailed":
         artifacts.fail(message.id, message.error);

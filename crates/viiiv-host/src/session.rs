@@ -81,7 +81,7 @@ pub struct Window {
 pub struct Match {
     index: usize,
     id: RowId,
-    text: Box<str>,
+    pub text: Box<str>,
 }
 
 pub struct Session {
@@ -222,18 +222,24 @@ impl Session {
         if query.is_empty() {
             return Err(texts::nothing_to_search());
         }
-        let rows = self.script.rows().iter();
-        let found = rows.filter(|row| row.text.contains(query));
-        let edits: Vec<_> = found
-            .map(|row| {
-                Edit::Field(FieldEdit::SetText {
-                    id: row.id,
-                    text: row.text.replace(query, replacement).into(),
-                })
-            })
-            .collect();
-        if added_bytes(&edits) > MAX_ADDED_BYTES {
-            return Err(texts::too_much_to_add());
+        let mut bytes = 0_usize;
+        let mut edits = Vec::new();
+        for row in self.script.rows().iter() {
+            let count = row.text.matches(query).count();
+            if count == 0 {
+                continue;
+            }
+            // A short query and a long replacement would fill the memory before the texts could be counted.
+            let kept = row.text.len() - count * query.len();
+            let added = count.saturating_mul(replacement.len());
+            bytes = bytes.saturating_add(kept).saturating_add(added);
+            if bytes > MAX_ADDED_BYTES {
+                return Err(texts::too_much_to_add());
+            }
+            edits.push(Edit::Field(FieldEdit::SetText {
+                id: row.id,
+                text: row.text.replace(query, replacement).into(),
+            }));
         }
         Ok(edits)
     }
@@ -698,6 +704,13 @@ mod tests {
         assert_eq!(session.replace(&author, "b", "x", Ver::MAX), Ok(0));
         assert!(session.replace(&author, "", "x", Ver::MAX).is_err());
         session.undo(&author).unwrap();
+        let half = "x".repeat(MAX_ADDED_BYTES / 2);
+        assert!(session.replacing("bb", &half).is_ok());
+        assert_eq!(
+            session.replacing("b", &half),
+            Err(texts::too_much_to_add()),
+            "the texts of all rows count together"
+        );
         let rows = [added, heading].map(|id| Edit::Delete { id }).to_vec();
         session.commit(&author, rows, Ver::MAX).unwrap();
         assert_indexed(&session);

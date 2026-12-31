@@ -9,7 +9,14 @@ import { createScript, createShows, type RowsMessage } from "../src/script.ts";
 const at = { projectId: "default", scriptId: "default" };
 const row = (id: number) => ({ id, kind: "line" as const, text: `${id}` });
 
-type Sent = { type: string; seq: number; settled: number; held: number[]; action: object };
+type Sent = {
+  type: string;
+  seq: number;
+  settled: number;
+  held: number[];
+  base: number;
+  action: object;
+};
 
 function start() {
   const sent: Sent[] = [];
@@ -19,7 +26,10 @@ function start() {
     client: "phone",
     send: (message) => sent.push(message as Sent),
     artifact: async () => new Uint8Array(),
-    search: async (where, query) => [{ index: 7, id: 8, text: `${query} in ${where.scriptId}` }],
+    search: async (where, query) => ({
+      ver: 5,
+      matches: [{ index: 7, id: 8, text: `${query} in ${where.scriptId}` }],
+    }),
     shows: () => shows,
   });
   script.open();
@@ -168,4 +178,24 @@ test("text is looked for without a change, and replaced by one request", async (
   assert.deepEqual(sent.at(-1)!.action, { type: "replace", query: "a", replacement: "b" });
   reply(1);
   assert.equal(await done, true);
+});
+
+test("what was found counts as seen, but only for the rows that are not loaded", async () => {
+  const { sent, reply, search, replace, slots } = start();
+  void replace("a", "b");
+  assert.equal(sent.at(-1)!.base, 1);
+  reply(1);
+  await search("a");
+  void replace("a", "b");
+  assert.equal(sent.at(-1)!.base, 5);
+  reply(2);
+  for (const [seq, id, base] of [
+    [3, 8, 5],
+    [4, 1, 1],
+  ] as const) {
+    slots.input(`text:${id}`, "mine");
+    void slots.commit(`text:${id}`);
+    assert.equal(sent.at(-1)!.base, base);
+    reply(seq);
+  }
 });

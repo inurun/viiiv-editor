@@ -1784,3 +1784,25 @@ fn a_device_finds_and_replaces_text_in_rows_that_it_has_not_loaded() {
     assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
     assert_eq!((host.text(1), host.text(300)), (text_of(0), text_of(299)));
 }
+
+#[test]
+fn a_device_replaces_a_text_that_somebody_changed_after_it_loaded_its_rows() {
+    let mut host = Host::start(300);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let mut rows = host.show(&phone, Some(1));
+    let change = |session: &mut viiiv_host::Session| {
+        session.set_text(&desktop(), RowId(300), "secret news", u64::MAX)
+    };
+    host.seat.edit(&desktop(), change).unwrap();
+    let replace = json!({ "type": "replace", "query": "secret", "replacement": "open" });
+    host.tell(&phone, &request(&rows, 1, &replace));
+    let refused = host.hear_a(&phone, "reply");
+    assert_eq!(refused["error"]["en"], "another device changed this first");
+
+    let find = json!({ "type": "find", "id": 5, "at": rows["at"], "query": "news" });
+    host.tell(&phone, &find);
+    rows["ver"] = host.hear_a(&phone, "found")["ver"].clone();
+    host.tell(&phone, &request(&rows, 2, &replace));
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    assert_eq!(host.text(300), "open news");
+}

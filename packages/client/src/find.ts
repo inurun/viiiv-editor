@@ -74,7 +74,9 @@ export function useFind(
     replaceAll() {
       if (query === "") return;
       run(async () => {
-        if (await workspace?.replace(query, replacement)) await search(query);
+        await workspace?.replace(query, replacement);
+        // It may have been refused because of rows that have changed since they were found.
+        await search(query);
       });
     },
     replace({ id }: Match) {

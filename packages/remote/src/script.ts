@@ -128,6 +128,9 @@ type Request = {
   reject: (reason: Text) => void;
 };
 
+// `ver` is missing if the Host is older than this device.
+export type Found = { ver?: number; matches: readonly Match[] };
+
 export type Script = ReturnType<typeof createScript>;
 
 // The device side of spec/sync.qnt for one opening of a Script.
@@ -146,7 +149,7 @@ export function createScript({
   client: string;
   send: (message: unknown) => void;
   artifact: (at: ScriptKey, plugin: string, path: string) => Promise<Uint8Array>;
-  search: (at: ScriptKey, query: string) => Promise<readonly Match[]>;
+  search: (at: ScriptKey, query: string) => Promise<Found>;
   shows: () => Shows;
   wrapSlots?: (slots: Slots) => Slots;
   measure?: <T>(action: string, run: () => Promise<T>) => Promise<T>;
@@ -167,6 +170,9 @@ export function createScript({
   const notes = createValue<NotesList | null>(null);
   const pending: Request[] = [];
   let ver = 0;
+  // Rows that a person has found are newer than `ver`, which only follows the loaded ones.
+  let foundVer = 0;
+  let foundRows: ReadonlySet<number> = new Set();
   let seq = 0;
   let range = FIRST_RANGE;
   // What the last Show asked for.
@@ -252,7 +258,9 @@ export function createScript({
 
   const ownSlots: Slots = createEdits((key) => {
     const target = slotTarget(key);
-    return target.type === "plugin" ? seen(target.view) : ver;
+    if (target.type === "plugin") return seen(target.view);
+    const isOnlyFound = !rows.get(target.row) && foundRows.has(target.row);
+    return isOnlyFound ? Math.max(ver, foundVer) : ver;
   }, write);
   const slots = wrapSlots(ownSlots);
 
@@ -293,9 +301,14 @@ export function createScript({
     setSlots: async (where, chosen, value) =>
       (await attempt({ ...where, type: "setSlots", rows: chosen, value }, seenAll(chosen))) !==
       null,
-    search: (query) => search(at, query),
+    async search(query) {
+      const found = await search(at, query);
+      foundVer = found.ver ?? 0;
+      foundRows = new Set(found.matches.map(({ id }) => id));
+      return found.matches;
+    },
     replace: async (query, replacement) =>
-      (await attempt({ type: "replace", query, replacement }, ver)) !== null,
+      (await attempt({ type: "replace", query, replacement }, Math.max(ver, foundVer))) !== null,
     async texts(chosen) {
       const wanted = new Set(chosen);
       const found = rows.view().ids.filter((id) => wanted.has(id));

@@ -461,6 +461,8 @@ pub(crate) enum ToDevice<'a> {
     },
     Found {
         id: u32,
+        /// The matches are the ones of this version.
+        ver: Ver,
         matches: Vec<Match>,
         error: Option<Text>,
     },
