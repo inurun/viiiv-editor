@@ -1,24 +1,15 @@
 import { useValue } from "@viiiv/client";
-import { currentWords, useWords } from "@viiiv/i18n";
+import { useWords } from "@viiiv/i18n";
 import type { RemoteHost } from "@viiiv/remote";
 import type { ReactNode } from "react";
-import { Alert, Button, StyleSheet, Text, View } from "react-native";
+import { Button, StyleSheet, Text, View } from "react-native";
 
-import { AccountButton } from "./AccountView";
 import { forget } from "./connection";
 import { Editor } from "./Editor";
 import { useIsTyping } from "./keyboard";
-import { LanguageButton } from "./LanguageButton";
 import { ScriptButton } from "./ScriptPicker";
+import { SettingsButton } from "./SettingsSheet";
 import { StoreButton } from "./StoreView";
-
-function confirm() {
-  const t = currentWords();
-  Alert.alert(t.mobile.unpairTitle, t.mobile.unpairNote, [
-    { text: t.cancel, style: "cancel" },
-    { text: t.remove, style: "destructive", onPress: forget },
-  ]);
-}
 
 export function Remote({ host }: { host: RemoteHost }) {
   const t = useWords();
@@ -45,10 +36,8 @@ export function Remote({ host }: { host: RemoteHost }) {
                 : t.mobile.notConnected}
           </Text>
         )}
-        {isOwner && <AccountButton host={host} isHidden={isTyping} isOnline={isOnline} />}
         {isOwner && <StoreButton host={host} isHidden={isTyping} isOnline={isOnline} />}
-        <LanguageButton isHidden={isTyping} />
-        {state !== "refused" && !isTyping && <Button onPress={confirm} title={t.mobile.unpair} />}
+        <SettingsButton host={host} isHidden={isTyping} isOnline={isOnline} />
       </View>
       {state === "connecting" && access && (
         <Banner note={t.mobile.reconnectNote} title={t.join.connecting} />

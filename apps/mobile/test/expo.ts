@@ -21,17 +21,25 @@ export const getRandomBytes = (length: number) => crypto.getRandomValues(new Uin
 export const useCameraPermissions = () => [null, async () => ({ granted: false })];
 export const CameraView = () => null;
 
-export const players: { uri: string; isRemoved: boolean; report: (status: object) => void }[] = [];
+export const players: {
+  uri: string;
+  isRemoved: boolean;
+  // What was done to it, in order.
+  calls: string[];
+  report: (status: object) => void;
+}[] = [];
 const noop = () => {};
 export const setAudioModeAsync = async () => {};
 export function createAudioPlayer({ uri }: { uri: string }) {
-  const player: (typeof players)[number] = { uri, isRemoved: false, report: noop };
+  const player: (typeof players)[number] = { uri, isRemoved: false, calls: [], report: noop };
   players.push(player);
   return {
     addListener(_: string, listener: (status: object) => void) {
       player.report = listener;
     },
-    play() {},
+    currentTime: 0,
+    play: () => void player.calls.push("play"),
+    seekTo: async (seconds: number) => void player.calls.push(`seek ${seconds}`),
     remove() {
       player.isRemoved = true;
     },

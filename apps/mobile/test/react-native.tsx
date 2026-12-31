@@ -11,15 +11,19 @@ export const AppState = {
     void stateListeners.push(listener),
 };
 const keyboardListeners = new Set<{ event: string; listener: () => void }>();
+let isKeyboardVisible = false;
 export const Keyboard = {
+  isVisible: () => isKeyboardVisible,
   addListener(event: string, listener: () => void) {
     const entry = { event, listener };
     keyboardListeners.add(entry);
     return { remove: () => void keyboardListeners.delete(entry) };
   },
 };
-export const moveKeyboard = (event: "keyboardDidShow" | "keyboardDidHide") =>
+export function moveKeyboard(event: "keyboardDidShow" | "keyboardDidHide") {
+  isKeyboardVisible = event === "keyboardDidShow";
   keyboardListeners.forEach((entry) => entry.event === event && entry.listener());
+}
 export const Platform = { OS: "ios", isPad: false };
 const linkListeners: ((event: { url: string }) => void)[] = [];
 export const links = {
@@ -44,6 +48,7 @@ export const Modal = ({ visible, children }: Children & { visible: boolean }) =>
 export const StyleSheet = { create: <T,>(styles: T) => styles };
 export const View = ({ children }: Children) => <div>{children}</div>;
 export const KeyboardAvoidingView = View;
+export const Image = ({ source }: { source: { uri: string } }) => <img alt="" src={source.uri} />;
 export const ScrollView = View;
 export const Text = ({ children }: Children) => <span>{children}</span>;
 export const Button = ({
@@ -65,8 +70,17 @@ export const Pressable = ({
   children,
   onPress,
   onLongPress,
-}: Children & { onPress: () => void; onLongPress?: () => void }) => (
+  accessibilityLabel,
+  accessibilityState,
+}: Children & {
+  onPress: () => void;
+  onLongPress?: () => void;
+  accessibilityLabel?: string;
+  accessibilityState?: { selected?: boolean };
+}) => (
   <button
+    aria-label={accessibilityLabel}
+    aria-pressed={accessibilityState?.selected}
     data-row={onLongPress && true}
     onClick={onPress}
     onContextMenu={onLongPress}
@@ -98,6 +112,7 @@ export const TextInput = ({
   editable = true,
   onEndEditing,
   onSubmitEditing,
+  multiline,
   ref,
 }: {
   value: string;
@@ -106,18 +121,23 @@ export const TextInput = ({
   editable?: boolean;
   onEndEditing?: () => void;
   onSubmitEditing?: () => void;
+  multiline?: boolean;
   ref?: Ref<HTMLInputElement>;
-}) => (
-  <input
-    aria-label={accessibilityLabel}
-    onChange={(event) => onChangeText(event.target.value)}
-    onBlur={onEndEditing}
-    onKeyDown={(event) => event.key === "Enter" && onSubmitEditing?.()}
-    readOnly={!editable}
-    ref={ref}
-    value={value}
-  />
-);
+}) => {
+  // Only the one with several lines takes them.
+  const Field = (multiline ? "textarea" : "input") as "input";
+  return (
+    <Field
+      aria-label={accessibilityLabel}
+      onChange={(event) => onChangeText(event.target.value)}
+      onBlur={onEndEditing}
+      onKeyDown={(event) => event.key === "Enter" && onSubmitEditing?.()}
+      readOnly={!editable}
+      ref={ref}
+      value={value}
+    />
+  );
+};
 
 export const scrolls: (number | "end")[] = [];
 

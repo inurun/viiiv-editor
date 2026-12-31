@@ -20,10 +20,14 @@ import { AddSpeakerButton } from "./AddSpeakers";
 import { Conflict } from "./Conflict";
 import type { Editing } from "./editing";
 import { useIsDeclared, type Speakers } from "./host";
+import { NoteCards } from "./Notes";
 import { LINE_SHEETS } from "./places";
 import { PluginPanels } from "./PluginPanels";
 import { Sheet } from "./Sheet";
 import { Rejection } from "./TreeView";
+
+// A row has one line of text, which the field shows in as many as it needs.
+export const inOneLine = (text: string) => text.replace(/[\r\n]+/g, "");
 
 type Props = { row: Row; editing: Editing; speakers: Speakers; isOnline: boolean };
 
@@ -36,6 +40,9 @@ export function LineForm({ row, editing, speakers, isOnline }: Props) {
   const key = textSlot(id);
   const slot = useSlot(slots, key);
   const isInConflict = useIsInConflict(slots, id);
+  const text = (slot?.value as string | undefined) ?? row.text;
+  // They are about the text that the Host knows.
+  const notes = text === row.text ? row.notes : undefined;
   const isDeclared = useIsDeclared();
   const [isMore, setIsMore] = useState(false);
   // A field that goes away while it has the focus may not tell of its end.
@@ -52,7 +59,8 @@ export function LineForm({ row, editing, speakers, isOnline }: Props) {
         <TextInput
           accessibilityLabel={t.editor[kind]}
           editable={isOnline}
-          onChangeText={(text) => slots.input(key, text)}
+          multiline
+          onChangeText={(next) => slots.input(key, inOneLine(next))}
           onEndEditing={() => void slots.commit(key)}
           onSubmitEditing={() => {
             void slots.commit(key);
@@ -62,7 +70,7 @@ export function LineForm({ row, editing, speakers, isOnline }: Props) {
           returnKeyType="next"
           style={[styles.input, kind === "section" && styles.section]}
           submitBehavior="submit"
-          value={(slot?.value as string | undefined) ?? row.text}
+          value={text}
         />
         <Button onPress={() => actions.select(null)} title={t.close} />
       </View>
@@ -70,6 +78,9 @@ export function LineForm({ row, editing, speakers, isOnline }: Props) {
         <Conflict isOnline={isOnline} row={row} workspace={workspace} />
       ) : (
         <Rejection slotKey={key} slots={slots} />
+      )}
+      {notes && (
+        <NoteCards isOnline={isOnline} notes={notes} row={id} text={text} workspace={workspace} />
       )}
       {kind === "line" && (
         <>
@@ -88,6 +99,11 @@ export function LineForm({ row, editing, speakers, isOnline }: Props) {
         </>
       )}
       <View style={styles.wrap}>
+        <Button
+          disabled={!isOnline}
+          onPress={() => workspace.playback.playFrom(id)}
+          title={t.commands["editor.playFromHere"]}
+        />
         {kind === "line" && <AddSpeakerButton isOnline={isOnline} workspace={workspace} />}
         {LINE_SHEETS.filter(isDeclared).map((surface) => (
           <SheetButton
@@ -258,7 +274,14 @@ const styles = StyleSheet.create({
   form: { flexGrow: 0, maxHeight: "55%", borderTopWidth: 1, borderColor: "#ccc" },
   content: { padding: 8, gap: 8 },
   line: { flexDirection: "row", alignItems: "center", gap: 4 },
-  input: { flex: 1, minHeight: 44, borderWidth: 1, borderColor: "#ccc", padding: 8 },
+  input: {
+    flex: 1,
+    minHeight: 44,
+    maxHeight: 120,
+    borderWidth: 1,
+    borderColor: "#ccc",
+    padding: 8,
+  },
   section: { fontWeight: "bold" },
   wrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 },
   time: { flexGrow: 1, gap: 2 },

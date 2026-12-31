@@ -1,6 +1,7 @@
 import {
   describeTime,
   textSlot,
+  useIsHeard,
   useIsInConflict,
   useIsMoving,
   useIsPicked,
@@ -31,6 +32,7 @@ import {
 import { ROW_HEIGHT, type Editing } from "./editing";
 import { Highlight } from "./Highlight";
 import { useIsDeclared, type Speakers } from "./host";
+import { NoteBadges } from "./Notes";
 import { PluginBody } from "./PluginPanels";
 import { ShortNames } from "./TreeView";
 
@@ -96,7 +98,7 @@ const Line = memo(function Line({
 }) {
   const t = useWords();
   const { workspace, picks, moves, wanted, press, hold } = editing;
-  const { rows, slots, selection, people } = workspace;
+  const { rows, slots, selection, people, playback } = workspace;
   const row = useRow(rows, id);
   const others = useRow(people, id);
   const slot = useSlot(slots, textSlot(id));
@@ -104,8 +106,11 @@ const Line = memo(function Line({
   const isPicked = useIsPicked(picks, id);
   const isMoving = useIsMoving(moves, id);
   const isInConflict = useIsInConflict(slots, id);
+  const isHeard = useIsHeard(playback.current, id);
   const text = (slot?.value as string | undefined) ?? row?.text ?? "";
   const isLine = row?.kind === "line";
+  // They are about the text that the Host knows.
+  const notes = text === row?.text ? row.notes : undefined;
   return (
     <Pressable
       accessibilityActions={[{ name: "pick", label: t.mobile.pick }]}
@@ -116,6 +121,7 @@ const Line = memo(function Line({
       onPress={() => press(id)}
       style={[
         styles.row,
+        isHeard && styles.heard,
         isSelected && styles.selected,
         isPicked && styles.picked,
         isMoving && styles.moving,
@@ -126,16 +132,22 @@ const Line = memo(function Line({
           <Marks id={id} isShort only={speakers} workspace={workspace} />
         )}
         {isPicked && <Text style={styles.check}>✓</Text>}
+        {isHeard && (
+          <Text accessibilityLabel={t.playback.now} style={styles.playing}>
+            ♪
+          </Text>
+        )}
       </Box>
       <Box style={styles.body}>
         <Text
           numberOfLines={1}
           style={[!isLine && styles.section, slot?.state === "rejected" && styles.rejected]}
         >
-          {text === "" ? t.empty : <Highlight text={text} wanted={wanted} />}
+          {text === "" ? t.empty : <Highlight notes={notes} text={text} wanted={wanted} />}
         </Text>
         {row?.time && <Text style={styles.time}>{describeTime(row.time)}</Text>}
       </Box>
+      {notes && <NoteBadges id={id} notes={notes} />}
       {isInConflict && <Text style={styles.conflict}>{t.mobile.conflictMark}</Text>}
       {others?.map((person) => (
         <Text key={person.id} numberOfLines={1} style={styles.person}>
@@ -244,10 +256,12 @@ const styles = StyleSheet.create({
     color: "#fff",
     backgroundColor: "steelblue",
   },
+  playing: { position: "absolute", left: -6, top: -8, fontSize: 16 },
   body: { flex: 1, gap: 2 },
   time: { fontSize: 12, color: "#666", fontVariant: ["tabular-nums"] },
   person: { maxWidth: 96, paddingHorizontal: 6, fontSize: 12, backgroundColor: "#ffe0b0" },
   conflict: { paddingHorizontal: 6, fontSize: 12, color: "#fff", backgroundColor: "#b85c00" },
+  heard: { backgroundColor: "#d9f0e3" },
   selected: { backgroundColor: "#dde8f4" },
   picked: { backgroundColor: "#e8f0d8" },
   moving: { opacity: 0.4 },

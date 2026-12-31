@@ -579,6 +579,7 @@ export const en = {
     title: "Playback",
     play: "Play",
     pause: "Pause",
+    now: "Playing now",
     made: (done: number, total: number) => `${count(done)} of ${many(total, "voice")} made`,
     stopMaking: "Stop making voices",
     voicesFailed: (value: number) => `${many(value, "voice")} failed`,
@@ -650,6 +651,13 @@ export const en = {
     enable: "Turn on",
     disable: "Turn off",
     changeAddress: "Change address",
+    sortBy: "Sort by",
+    exportedOnPc: "The file is in the exports folder on the PC.",
+    assetTooLarge: "This file is too large to open here. Open it on the PC",
+    videoOnPc: "Videos can’t be played here. Open it on the PC",
+    ofPc: "The PC",
+    shareOnPc: "To add devices or change what they can do, open “Share” on the PC.",
+    thisDevice: "This device",
   },
 };
 

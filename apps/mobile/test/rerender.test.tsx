@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
 import type { createMock } from "../src/mock";
 import { clipboard } from "./expo";
-import { scrolls } from "./react-native";
+import { alerts, scrolls } from "./react-native";
 
 const { renders, captured } = vi.hoisted(() => ({
   renders: [] as number[],
@@ -55,11 +55,11 @@ const press = (label: string) =>
 const hold = (id: number) =>
   act(async () => void row(id).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
 const field = (label: string) =>
-  container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
-const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  container.querySelector<HTMLInputElement>(`:is(input, textarea)[aria-label="${label}"]`)!;
 const type = (label: string, text: string) =>
   act(async () => {
-    setValue.call(field(label), text);
+    const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field(label)), "value")!;
+    set!.call(field(label), text);
     field(label).dispatchEvent(new Event("input", { bubbles: true }));
   });
 const settle = () => act(async () => void (await vi.runAllTimersAsync()));
@@ -91,6 +91,7 @@ beforeEach(() => {
 // Each test begins with the same Script and nothing selected.
 afterEach(async () => {
   const host = captured.host!;
+  host.playback.stop();
   for (let steps = 0; host.history.get().canUndo && steps < 20; steps++) {
     host.undo();
     await settle();
@@ -318,4 +319,168 @@ test("a speaker is added from the voices of the plugins", async () => {
   expect(button("Bob")).toBeDefined();
   await press("C");
   expect(row(1).textContent).toContain("C");
+});
+
+const step = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const pressNow = (label: string) => act(async () => button(label).click());
+const isHeard = (id: number) => row(id).textContent!.includes("♪");
+
+test("playing marks the line that is heard, and re-renders only the old and the new one", async () => {
+  const { playback } = captured.host!;
+  await pressNow("再生");
+  await step(100);
+  expect([1, 2, 3].map(isHeard)).toEqual([true, false, false]);
+  expect(rendered()).toEqual([1]);
+  renders.length = 0;
+  await step(2_000);
+  expect([1, 2, 3].map(isHeard)).toEqual([false, true, false]);
+  expect(rendered()).toEqual([1, 2]);
+  renders.length = 0;
+  // The time goes on many times a second, which is nothing to the rows.
+  await step(1_000);
+  expect(playback.position.get()).toBeGreaterThan(2_900);
+  expect(renders).toEqual([]);
+  await pressNow("一時停止");
+  const { position } = playback;
+  const at = position.get();
+  await step(3_000);
+  expect(position.get()).toBe(at);
+  await pressNow("停止");
+  expect(position.get()).toBe(0);
+  expect(isHeard(2)).toBe(false);
+});
+
+test("a Script is played from the selected line, and the list follows it", async () => {
+  await act(async () => row(40).click());
+  await pressNow("ここから再生");
+  await step(100);
+  expect(captured.host!.playback.current.get()).toBe(40);
+  scrolls.length = 0;
+  // The list of the test has no height, so no row is on the screen.
+  await step(2_000);
+  expect(captured.host!.playback.current.get()).toBe(41);
+  await act(async () => captured.host!.playback.playFrom(30_000));
+  await step(100);
+  expect(captured.host!.playback.line.get()?.index).toBe(29_999);
+});
+
+test("the timeline and the playback move each other", async () => {
+  await pressNow("タイムライン");
+  await step(500);
+  const slots = captured.slots!;
+  const position = "plugin:bottom-panel::mock-timeline:position";
+  await pressNow("再生");
+  await step(2_100);
+  expect(slots.get(position)?.value).toBe(captured.host!.playback.position.get());
+  await act(async () => slots.input(position, 6_000));
+  await act(async () => void slots.commit(position));
+  await step(100);
+  expect(captured.host!.playback.current.get()).toBe(4);
+  expect(isHeard(4)).toBe(true);
+  await pressNow("停止");
+  await pressNow("タイムライン");
+  expect(field("次の行")).toBeDefined();
+});
+
+test("voices are updated, one fails with its reason and is tried again", async () => {
+  await press("音声 3 件を更新");
+  expect(container.textContent).toContain("音声 1 件が失敗");
+  const failed = [...container.querySelectorAll("button")].find((it) =>
+    it.textContent!.startsWith("音声 1 件が失敗"),
+  )!;
+  await act(async () => failed.click());
+  await settle();
+  expect(captured.host!.selection.get()).toBe(40);
+  await press("再試行");
+  expect(container.textContent).not.toContain("失敗");
+  expect(captured.host!.voices.get()).toMatchObject({ missing: 0, failed: null });
+});
+
+test("suggestions are listed, and one undo takes back all that were accepted", async () => {
+  const { review, rows } = captured.host!;
+  expect(review.get()).toMatchObject({ issues: 1_000, suggestions: 1_000 });
+  expect(row(50).textContent).toContain("!1");
+  expect(row(25).textContent).toContain("✎1");
+  await press("提案 1,000");
+  expect(container.textContent).toContain("もっと強く言い切ります");
+  // Only a part of the list is loaded, and no row of the Script hears of it.
+  expect(captured.host!.notes.get()?.notes).toHaveLength(100);
+  expect(renders).toEqual([]);
+  await press("採用");
+  expect(rows.get(25)?.text).toBe("これは 25 行目の台詞です!");
+  expect(rendered()).toEqual([25]);
+  await press("すべて採用");
+  expect(rows.get(75)?.text).toBe("これは 75 行目の台詞です!");
+  expect(review.get()).toMatchObject({ issues: 1_000, suggestions: 0 });
+  expect(rendered()).toEqual([25, 75]);
+  expect(container.textContent).toContain("提案はありません");
+  await press("元に戻す");
+  expect(review.get().suggestions).toBe(999);
+  await press("提案 999");
+});
+
+test("what is said about a line is answered there, and is gone once its text is another", async () => {
+  await act(async () => row(50).click());
+  await settle();
+  expect(container.textContent).toContain("この行をもう一度確認してください");
+  await type("台詞", "直した");
+  expect(container.textContent).not.toContain("この行をもう一度確認してください");
+  await leave("台詞");
+  expect(row(50).textContent).toBe("直した");
+  expect(captured.host!.review.get().issues).toBe(999);
+  await act(async () => row(100).click());
+  await settle();
+  await press("却下");
+  expect(row(100).textContent).not.toContain("!1");
+  expect(captured.host!.review.get().issues).toBe(998);
+});
+
+test("several lines are pasted at once, each with its speaker", async () => {
+  if (button("末尾へ")) await press("末尾へ");
+  await type("次の行", "A：おはよう\nボブ：やあ\n# 第二章");
+  await settle();
+  expect(container.textContent).toContain("新しい話者");
+  await press("3 件を追加");
+  expect(total()).toBe(50_003);
+  expect(field("次の行").value).toBe("");
+  const { rows } = captured.host!;
+  await act(async () => captured.host!.show(49_990, 13));
+  await settle();
+  const last = rows.view().ids.slice(-3);
+  expect(last.map((id) => rows.get(id)?.text)).toEqual(["おはよう", "やあ", "第二章"]);
+  await act(async () => captured.host!.show(0, 100));
+  await settle();
+});
+
+test("the outline leads to a section far away", async () => {
+  await press("先頭へ");
+  await press("区切り");
+  await type("次の行", "第一章");
+  await press("追加");
+  await press("アウトライン");
+  const entry = [...container.querySelectorAll("button")].find(
+    (it) => it.textContent === "1第一章",
+  )!;
+  await act(async () => entry.click());
+  await settle();
+  expect(captured.host!.selection.get()).toBe(ids(1)[0]);
+});
+
+test("an export that fails is tried again, and its end is told", async () => {
+  await pressNow("書き出し");
+  await step(500);
+  const target = [...container.querySelectorAll("button")].filter(
+    (it) => it.textContent === "書き出し",
+  );
+  await act(async () => target.at(-1)!.click());
+  await step(500);
+  expect(container.textContent).toMatch(/書き出し.*\d+%/);
+  await settle();
+  expect(container.textContent).toContain("mock.wav");
+  await press("再試行");
+  expect(captured.host!.exporting.get()).toMatchObject({ state: "done", number: 2 });
+  expect(container.textContent).toContain("書き出しが完了しました");
+  await press("閉じる");
+  expect(renders).toEqual([]);
+  expect(alerts).toEqual([]);
 });

@@ -244,6 +244,7 @@ function Installed({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
         {t.say(plugin.name)} {t.aside(version, tierOf(t, plugin))}
       </Text>
       <Text style={styles.detail}>{id}</Text>
+      <Text style={styles.detail}>{t.say(plugin.description)}</Text>
       <View style={styles.actions}>
         <Button
           disabled={change.isPending}
@@ -269,6 +270,16 @@ function Installed({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
       </View>
       {update && (
         <InstallButton label={t.updateTo(update.version)} manager={manager} offer={update} />
+      )}
+      {approved.length > 0 && (
+        <View>
+          <Text style={styles.detail}>{t.access.title}</Text>
+          {approved.map((capability) => (
+            <Text key={JSON.stringify(capability)} style={styles.detail}>
+              • {describe(t, capability, endpoints)}
+            </Text>
+          ))}
+        </View>
       )}
       {movedTo && <Text>{t.shop.moved(t.tiers[movedTo])}</Text>}
       {isEnabled && <Approval manager={manager} plugin={plugin} />}

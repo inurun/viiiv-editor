@@ -1,5 +1,5 @@
 import { currentWords, useWords } from "@viiiv/i18n";
-import { useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Alert, StyleSheet, Text } from "react-native";
 
 export function useAction() {
@@ -15,6 +15,31 @@ export function useAction() {
   return { isPending, error, run };
 }
 
+// The answer to the latest question, which is asked again with each new `key`.
+// The one before stays until then, and also if the question fails.
+export function useAnswer<T>(ask: (key: string) => Promise<T>, key: string) {
+  const [answer, setAnswer] = useState<T | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const askNow = useEffectEvent(ask);
+  useEffect(() => {
+    let isLatest = true;
+    askNow(key).then(
+      (next) => {
+        if (!isLatest) return;
+        setAnswer(next);
+        setError(null);
+      },
+      (reason: unknown) => {
+        if (isLatest) setError(reason);
+      },
+    );
+    return () => {
+      isLatest = false;
+    };
+  }, [key]);
+  return { answer, error };
+}
+
 export const Failure = ({ error }: { error: unknown }) => {
   const t = useWords();
   return (
@@ -27,8 +52,8 @@ export const Failure = ({ error }: { error: unknown }) => {
 };
 
 // Tells what is about to happen before it does.
-export const confirm = (label: string, note: string, run: () => void) =>
-  Alert.alert(label, note, [
+export const confirm = (label: string, note: string, run: () => void, title = label) =>
+  Alert.alert(title, note, [
     { text: currentWords().cancel, style: "cancel" },
     { text: label, style: "destructive", onPress: run },
   ]);

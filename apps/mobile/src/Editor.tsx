@@ -1,15 +1,27 @@
-import { usePeople, useRow, useSelected, useValue, type Workspace } from "@viiiv/client";
-import { useWords } from "@viiiv/i18n";
+import {
+  usePeople,
+  useRow,
+  useSelected,
+  useValue,
+  watchExport,
+  type Workspace,
+} from "@viiiv/client";
+import { everywhere, useWords } from "@viiiv/i18n";
 import { useDeferredValue, useEffect, useState } from "react";
 import { Button, ScrollView, StyleSheet, Text, View } from "react-native";
 
+import { BottomPanel } from "./BottomPanel";
 import { Composer } from "./Composer";
 import { createEditing, type Editing } from "./editing";
+import { ExportButton } from "./ExportSheet";
 import { FindBar } from "./FindBar";
 import { HostContext, useSpeakers, type Speakers } from "./host";
+import { useIsTyping } from "./keyboard";
 import { LineForm } from "./LineForm";
 import { MoveBar } from "./MoveBar";
+import { OutlineButton } from "./OutlineSheet";
 import { PanelsButton } from "./PanelsSheet";
+import { PlaybackBar } from "./PlaybackBar";
 import { RowList } from "./RowList";
 import { SelectionBar } from "./SelectionBar";
 import type { StoreAccess } from "./StoreView";
@@ -32,7 +44,21 @@ function Script({ workspace, isOnline }: { workspace: Workspace; isOnline: boole
   const [editing] = useState(() => createEditing(workspace));
   const [isFinding, setIsFinding] = useState(false);
   const speakers = useSpeakers();
+  const isTyping = useIsTyping();
+  const isShowing = useValue(editing.bottom) !== null;
   useEffect(() => editing.follow(), [editing]);
+  useEffect(() => workspace.watchVoices(), [workspace]);
+  useEffect(
+    () =>
+      watchExport(workspace.exporting, ({ state, file }) =>
+        editing.tell(
+          everywhere(({ shell, aside }) =>
+            aside(state === "done" ? shell.exportFinished : shell.exportStopped, file),
+          ),
+        ),
+      ),
+    [workspace, editing],
+  );
   return (
     <>
       <Toolbar editing={editing} isOnline={isOnline} openFind={() => setIsFinding(true)} />
@@ -40,13 +66,19 @@ function Script({ workspace, isOnline }: { workspace: Workspace; isOnline: boole
         <FindBar close={() => setIsFinding(false)} editing={editing} isOnline={isOnline} />
       )}
       <RowList editing={editing} speakers={speakers} />
-      <Form editing={editing} isOnline={isOnline} speakers={speakers} />
+      {/* The keyboard leaves too little room for the rows otherwise. */}
+      {!isTyping && <PlaybackBar editing={editing} isOnline={isOnline} />}
+      {isShowing ? (
+        <BottomPanel editing={editing} isOnline={isOnline} />
+      ) : (
+        <Form editing={editing} isOnline={isOnline} speakers={speakers} />
+      )}
     </>
   );
 }
 
 function Toolbar({
-  editing: { workspace, actions, draft, mode, notice },
+  editing,
   isOnline,
   openFind,
 }: {
@@ -55,18 +87,13 @@ function Toolbar({
   openFind: () => void;
 }) {
   const t = useWords();
+  const { workspace, actions, mode, notice } = editing;
   const waiting = useValue(workspace.waiting);
   const error = useValue(workspace.error);
   const { canUndo, canRedo } = useValue(workspace.history);
   const people = usePeople(workspace.people);
   const isWriting = useValue(mode) === "write";
   const news = useValue(notice);
-
-  function addLine() {
-    const selected = workspace.selection.get();
-    if (selected !== null) actions.writeBelow(selected, "line");
-    else draft.hasFocus.set(true);
-  }
 
   return (
     <View>
@@ -89,9 +116,15 @@ function Toolbar({
           onPress={workspace.redo}
           title={t.commands["core.redo"]}
         />
-        <Button disabled={!isOnline || !isWriting} onPress={addLine} title={t.mobile.addLine} />
+        <Button
+          disabled={!isOnline || !isWriting}
+          onPress={actions.write}
+          title={t.mobile.addLine}
+        />
         <Button disabled={!isWriting} onPress={actions.startPicking} title={t.mobile.pick} />
         <Button onPress={openFind} title={t.find.find} />
+        <OutlineButton editing={editing} isOnline={isOnline} />
+        <ExportButton isOnline={isOnline} workspace={workspace} />
         <PanelsButton isOnline={isOnline} workspace={workspace} />
       </ScrollView>
       {people.length > 0 && (

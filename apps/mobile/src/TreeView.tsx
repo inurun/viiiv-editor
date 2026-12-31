@@ -3,9 +3,13 @@ import {
   initialOf,
   isPositionSlot,
   MixedSlots,
+  Played,
   retrySlot,
+  rowOfNode,
   useAudio,
+  useIsHeard,
   useSlot,
+  type Selection,
 } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import {
@@ -29,7 +33,7 @@ import {
   type AccessibilityActionEvent,
   type GestureResponderEvent,
 } from "react-native";
-import { createContext, use, useEffect, useRef } from "react";
+import { createContext, use, useEffect, useRef, type ReactNode } from "react";
 
 import { Select } from "./Select";
 
@@ -72,11 +76,11 @@ export function TreeView({
   switch (node.kind) {
     case "stack":
       return (
-        <View style={[styles.stack, node.direction === "row" && styles.row]}>
+        <Stack node={node}>
           {tree.children.get(node.id)?.map((child) => (
             <TreeView act={act} key={child.id} node={child} play={play} slots={slots} tree={tree} />
           ))}
-        </View>
+        </Stack>
       );
     case "text":
       return <Caption text={node.text} />;
@@ -97,6 +101,39 @@ export function TreeView({
     case "text-field":
       return <TextField key={node.slot} node={node} slots={slots} />;
   }
+}
+
+type StackProps = { node: Extract<UiNode, { kind: "stack" }>; children: ReactNode };
+
+function Stack({ node, children }: StackProps) {
+  const played = use(Played);
+  const row = played && rowOfNode(node.id);
+  if (played && row !== null) {
+    return (
+      <HeardStack current={played.playback.current} node={node} row={row}>
+        {children}
+      </HeardStack>
+    );
+  }
+  return <View style={[styles.stack, node.direction === "row" && styles.row]}>{children}</View>;
+}
+
+// The row that is heard now stands out.
+function HeardStack({
+  node,
+  children,
+  current,
+  row,
+}: StackProps & { current: Selection; row: number }) {
+  const isHeard = useIsHeard(current, row);
+  return (
+    <View
+      accessibilityState={{ selected: isHeard }}
+      style={[styles.stack, node.direction === "row" && styles.row, isHeard && styles.heard]}
+    >
+      {children}
+    </View>
+  );
 }
 
 function SelectSlot({ node, slots }: Props<"select">) {
@@ -251,14 +288,18 @@ function Slider({ node, slots }: Props<"slider">) {
   const slot = useSlot(slots, node.slot);
   const width = useRef(1);
   const value = slotValue(slot, node.value, node.fallback);
-  const drag = useDrag(slots, node.slot, (x) =>
-    slots.input(node.slot, valueAt(x / width.current, node.min, node.max)),
-  );
   const isPosition = isPositionSlot(node.slot);
+  // The plugin knows only of the times and not how long the sounds are.
+  const length = use(Played)?.lengthMs ?? 0;
+  const { min } = node;
+  const max = isPosition ? Math.max(node.max, length, value) : node.max;
+  const drag = useDrag(slots, node.slot, (x) =>
+    slots.input(node.slot, valueAt(x / width.current, min, max)),
+  );
   function step({ nativeEvent: { actionName } }: AccessibilityActionEvent) {
-    const by = (node.max - node.min) / STEPS;
+    const by = (max - min) / STEPS;
     const next = actionName === "increment" ? value + by : value - by;
-    slots.input(node.slot, Math.min(Math.max(next, node.min), node.max));
+    slots.input(node.slot, Math.min(Math.max(next, min), max));
     void slots.commit(node.slot);
   }
   return (
@@ -276,7 +317,7 @@ function Slider({ node, slots }: Props<"slider">) {
       >
         <View
           pointerEvents="none"
-          style={[styles.fill, { width: `${((value - node.min) / (node.max - node.min)) * 100}%` }]}
+          style={[styles.fill, { width: `${((value - min) / (max - min)) * 100}%` }]}
         />
       </View>
       {isPosition && <Text>{formatTime(value)}</Text>}
@@ -348,6 +389,7 @@ export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string })
 const styles = StyleSheet.create({
   stack: { gap: 8 },
   row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center" },
+  heard: { backgroundColor: "#d9f0e3" },
   toggle: {
     minHeight: 44,
     justifyContent: "center",

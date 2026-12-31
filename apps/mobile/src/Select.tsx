@@ -30,28 +30,50 @@ export function Select({
 }) {
   const t = useWords();
   const slot = useSlot(slots, node.slot);
+  return (
+    <Picker
+      choose={(next) => {
+        slots.input(node.slot, next);
+        void slots.commit(node.slot);
+      }}
+      none={t.none}
+      options={node.options}
+      unset={none}
+      value={(slot ? slot.value : node.value) as string | null}
+    />
+  );
+}
+
+// Lets a person choose one of many. `none` is what no choice is called, and missing if there has to be one.
+export function Picker({
+  label,
+  value,
+  options,
+  none,
+  unset = none,
+  choose,
+}: {
+  label?: string;
+  value: string | null;
+  options: readonly Option[];
+  none?: string;
+  // What it says while nothing is chosen.
+  unset?: string | undefined;
+  choose: (value: string | null) => void;
+}) {
+  const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
-  const value = slot ? slot.value : node.value;
-  const chosen = node.options.find((option) => option.value === value) ?? {
-    label: none,
-  };
-
-  function choose(next: string | null) {
-    setIsOpen(false);
-    if (next === value) return;
-    slots.input(node.slot, next);
-    void slots.commit(node.slot);
-  }
-
+  const chosen = options.find((option) => option.value === value)?.label ?? unset ?? "";
   return (
     <>
       <Pressable
+        accessibilityLabel={label && t.aside(label, chosen)}
         accessibilityHint={t.mobile.openOptions}
         accessibilityRole="button"
         onPress={() => setIsOpen(true)}
         style={styles.chosen}
       >
-        <Text>{chosen.label} ▾</Text>
+        <Text>{chosen} ▾</Text>
       </Pressable>
       <Modal
         animationType="slide"
@@ -60,9 +82,13 @@ export function Select({
         visible={isOpen}
       >
         <Options
-          choose={choose}
+          choose={(next) => {
+            setIsOpen(false);
+            if (next !== value) choose(next);
+          }}
           close={() => setIsOpen(false)}
-          options={node.options}
+          none={none}
+          options={options}
           value={value}
         />
       </Modal>
@@ -72,12 +98,14 @@ export function Select({
 
 function Options({
   options,
+  none,
   value,
   choose,
   close,
 }: {
   options: readonly Option[];
-  value: unknown;
+  none: string | undefined;
+  value: string | null;
   choose: (value: string | null) => void;
   close: () => void;
 }) {
@@ -99,7 +127,9 @@ function Options({
         />
       )}
       <FlatList
-        data={wanted === "" ? [{ value: null, label: t.none }, ...found] : found}
+        data={
+          wanted === "" && none !== undefined ? [{ value: null, label: none }, ...found] : found
+        }
         getItemLayout={(_, index) => ({
           length: OPTION_HEIGHT,
           offset: OPTION_HEIGHT * index,

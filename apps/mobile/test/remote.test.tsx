@@ -1,15 +1,23 @@
 // @vitest-environment jsdom
-import { createValue, type Account, type Store, type Surface, type Workspace } from "@viiiv/client";
+import {
+  createValue,
+  nameOnly,
+  type Account,
+  type Assets,
+  type Store,
+  type Surface,
+  type Workspace,
+} from "@viiiv/client";
 import type { Access, RemoteHost } from "@viiiv/remote";
-import { setLanguage, type Text } from "@viiiv/i18n";
+import { everywhere, setLanguage, type Text } from "@viiiv/i18n";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
 import { createMock } from "../src/mock";
 import { Remote } from "../src/Remote";
-import { device, getItem } from "./expo";
-import { comeBack, moveKeyboard } from "./react-native";
+import { device, files, getItem, players } from "./expo";
+import { alerts, comeBack, moveKeyboard } from "./react-native";
 
 const container = document.body.appendChild(document.createElement("div"));
 const button = (label: string) =>
@@ -41,7 +49,45 @@ const host = {
   open: vi.fn(),
   createScript: vi.fn(async () => {}),
   createProject: vi.fn(async () => {}),
+  describeScripts: vi.fn(async (_: string, query: string) => [
+    {
+      ...nameOnly("第1話"),
+      preview: "はじまり",
+      lines: 12,
+      lengthMs: 65_000,
+      speakers: ["アリス"],
+      found: query === "" ? null : "はじまりの朝",
+    },
+    nameOnly("第2話"),
+  ]),
+  renameScript: vi.fn<RemoteHost["renameScript"]>(async () => {}),
+  deleteScript: vi.fn<RemoteHost["deleteScript"]>(async () => null),
+  renameProject: vi.fn<RemoteHost["renameProject"]>(async () => null),
+  assets: vi.fn(async (): Promise<Assets> => ({
+    files: [
+      { path: "assets/Rain.wav", media: "audio", bytes: 2_000, editedMs: null },
+      { path: "assets/Face.png", media: "image", bytes: 3_000, editedMs: null },
+      { path: "assets/Long.wav", media: "audio", bytes: 90_000_000, editedMs: null },
+      { path: "assets/Film.mp4", media: "video", bytes: 4_000, editedMs: null },
+    ],
+    isCut: false,
+  })),
+  asset: vi.fn(async () => new Uint8Array([7])),
 };
+
+const labelled = (label: string) =>
+  container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+const starting = (text: string) =>
+  [...container.querySelectorAll("button")].find((it) => it.textContent!.startsWith(text))!;
+const type = (label: string, text: string) =>
+  act(async () => {
+    const field = labelled(label) as unknown as HTMLInputElement;
+    const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!;
+    set!.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+// What is typed is looked for after a moment.
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 300)));
 
 beforeAll(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -57,9 +103,11 @@ test("a guest chooses among the shared Scripts and gets nothing to manage or mak
   expect(container.textContent).not.toContain("プラグイン");
   await press("台本を選択 ▾");
   expect(container.querySelector("[aria-label$=の名前]")).toBeNull();
-  await press("第2話");
+  expect(labelled("「第1話」のその他の操作")).toBeNull();
+  expect(button("素材")).toBeUndefined();
+  await act(async () => starting("第2話").click());
   expect(host.open).toHaveBeenCalledWith({ projectId: "a", scriptId: "第2話" });
-  expect(button("第2話")).toBeUndefined();
+  expect(starting("第2話")).toBeUndefined();
 });
 
 test("a device that may make a Script names it", async () => {
@@ -95,6 +143,7 @@ test("each device reads what the Host says in its own language", async () => {
   const notice = { en: "Episode 1 was closed", ja: "第1話 が閉じられました" };
   await act(async () => host.notice.set(notice));
   expect(container.textContent).toContain(notice.ja);
+  await press("設定");
   await press("言語");
   await press("English");
   expect(container.textContent).toContain(notice.en);
@@ -106,6 +155,7 @@ test("each device reads what the Host says in its own language", async () => {
 test("the language of the system counts unless a person has chosen one", async () => {
   await press("System");
   expect(container.textContent).toContain("接続済み（ゲスト）");
+  await press("閉じる");
   await act(async () => {
     device.languages = ["fr-FR"];
     comeBack();
@@ -134,11 +184,15 @@ const shown = (surfaces: Surface[]) =>
   ({ plugins: [{ id: "it", name: "It", isEnabled: true, surfaces, access: [] }] }) as never;
 
 test("a plugin gets a tab for each of its surfaces about the Script", async () => {
-  await act(async () => host.store.set(shown(["timeline-track", "modal", "line-row"])));
+  await act(async () =>
+    host.store.set(shown(["mode-view", "modal", "line-row", "timeline-track"])),
+  );
   await press("パネル");
-  expect(button("トラック")).toBeDefined();
+  expect(button("モード")).toBeDefined();
   expect(button("ダイアログ")).toBeDefined();
+  // They have places of their own.
   expect(button("行の目印")).toBeUndefined();
+  expect(button("トラック")).toBeUndefined();
   expect(button("台本の設定")).toBeUndefined();
   await act(async () => host.store.set(null));
   expect(button("モード")).toBeDefined();
@@ -157,8 +211,86 @@ test("a sheet stays open while a person types in it, and the buttons behind it m
   const field = newScript();
   await act(async () => moveKeyboard("keyboardDidShow"));
   expect(newScript()).toBe(field);
-  expect(button("ペアリングを解除")).toBeUndefined();
+  expect(button("設定")).toBeUndefined();
   await act(async () => moveKeyboard("keyboardDidHide"));
   expect(newScript()).toBe(field);
-  expect(button("ペアリングを解除")).toBeDefined();
+  expect(button("設定")).toBeDefined();
+});
+
+test("an owner finds, renames and deletes a Script after seeing what it is about", async () => {
+  await press("閉じる");
+  await act(async () => {
+    setLanguage("ja");
+    host.workspace.set(null);
+    host.access.set(access("owner", true));
+  });
+  await press("台本を選択 ▾");
+  await settle();
+  expect(starting("第1話").textContent).toContain("はじまり");
+  expect(starting("第1話").textContent).toContain("12 行 · 1:05 · アリス");
+  expect(starting("第2話")).toBeDefined();
+  await type("台本を検索", "朝");
+  await settle();
+  expect(host.describeScripts).toHaveBeenLastCalledWith("a", "朝");
+  expect(starting("第1話").textContent).toContain("はじまりの朝");
+  expect(starting("第2話")).toBeUndefined();
+
+  await act(async () => labelled("「第1話」のその他の操作").click());
+  await type("名前", "序章");
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .find((it) => it.textContent === "名前を変更")!
+      .click(),
+  );
+  const key = { projectId: "a", scriptId: "第1話" };
+  expect(host.renameScript).toHaveBeenCalledWith(key, "序章");
+  await press("削除…");
+  expect(host.deleteScript).not.toHaveBeenCalled();
+  const { title, choices } = alerts.at(-1)!;
+  expect(title).toBe("「第1話」を削除しますか？");
+  host.deleteScript.mockRejectedValueOnce(everywhere((t) => t.remote.notConnected));
+  await act(async () => choices.at(-1)!.onPress!());
+  expect(host.deleteScript).toHaveBeenCalledWith(key);
+  expect(container.textContent).toContain("PC に接続していません");
+});
+
+test("the names stay when the Host cannot tell more", async () => {
+  await type("台本を検索", "");
+  host.describeScripts.mockRejectedValue(everywhere((t) => t.remote.connectionLost));
+  await act(async () =>
+    host.access.set({
+      ...access("owner", true),
+      projects: [{ ...access("owner", true).projects[0]!, scripts: ["第1話", "第9話"] }],
+    }),
+  );
+  await settle();
+  expect(container.textContent).toContain("接続が切れました");
+  expect(starting("第1話")).toBeDefined();
+});
+
+test("the files of a Project are heard and seen, unless they are too large", async () => {
+  await press("素材");
+  await settle();
+  expect(labelled("「Rain.wav」を再生").textContent).toContain("assets/ · 2.0 KB");
+  await act(async () => labelled("「Rain.wav」を再生").click());
+  await settle();
+  expect(host.asset).toHaveBeenLastCalledWith("a", "assets/Rain.wav");
+  expect([...files.values()]).toEqual([new Uint8Array([7])]);
+  await act(async () =>
+    players.at(-1)!.report({ playing: true, didJustFinish: true, error: null }),
+  );
+  expect(files.size).toBe(0);
+
+  host.asset.mockClear();
+  await act(async () => labelled("「Long.wav」を再生").click());
+  expect(host.asset).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("大きいため、ここでは開けません");
+  await act(async () => labelled("「Film.mp4」を表示").click());
+  expect(container.textContent).toContain("動画はここでは再生できません");
+
+  await act(async () => labelled("「Face.png」を表示").click());
+  await settle();
+  expect(container.querySelector("img")!.src).toContain("asset-");
+  await type("素材を検索", "film");
+  expect(labelled("「Rain.wav」を再生")).toBeNull();
 });

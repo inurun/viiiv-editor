@@ -4,6 +4,7 @@ import {
   createPicks,
   createSelection,
   createValue,
+  followPlayback,
   neighbour,
   textSlot,
   TOP,
@@ -14,6 +15,7 @@ import {
 } from "@viiiv/client";
 import { everywhere, textOf, type Text } from "@viiiv/i18n";
 import { setStringAsync } from "expo-clipboard";
+import { Keyboard } from "react-native";
 
 import { tracer } from "./trace";
 
@@ -23,6 +25,9 @@ const NOTICE_MS = 3_000;
 // What a press on a row means.
 export type Mode = "write" | "pick" | "move";
 
+// What is shown below the rows instead of the form.
+export type Bottom = "timeline" | "issue" | "suggestion";
+
 type List = {
   scrollToOffset: (to: { offset: number; animated: boolean }) => void;
   scrollToEnd: (how: { animated: boolean }) => void;
@@ -30,8 +35,9 @@ type List = {
 
 // All that a person does to the rows of one open Script. It stays the same, so no row renders again because of it.
 export function createEditing(workspace: Workspace) {
-  const { rows, slots, selection } = workspace;
+  const { rows, slots, selection, playback } = workspace;
   const mode = createValue<Mode>("write");
+  const bottom = createValue<Bottom | null>(null);
   const picks = createPicks();
   const draft = createDraft();
   const moves = createMoves();
@@ -67,6 +73,8 @@ export function createEditing(workspace: Workspace) {
     index * ROW_HEIGHT >= viewport.top &&
     (index + 1) * ROW_HEIGHT <= viewport.top + viewport.height;
 
+  const isBusy = () => mode.get() !== "write" || Keyboard.isVisible();
+
   function reveal(index: number) {
     if (index < 0 || isVisible(index)) return;
     const offset = Math.max(0, index * ROW_HEIGHT - Math.max(0, viewport.height - ROW_HEIGHT) / 2);
@@ -87,6 +95,7 @@ export function createEditing(workspace: Workspace) {
     });
 
   function writeAt(after: number | null, kind: Kind) {
+    bottom.set(null);
     draft.move(after, rows.view());
     draft.kind.set(kind);
     draft.hasFocus.set(true);
@@ -138,12 +147,21 @@ export function createEditing(workspace: Workspace) {
     },
     writeAtStart: () => writeAt(TOP, draft.kind.get()),
     writeAtEnd: () => writeAt(null, draft.kind.get()),
+    // Goes on where the next line goes, or below the selected one.
+    write() {
+      const selected = selection.get();
+      if (selected !== null) return writeAt(selected, "line");
+      bottom.set(null);
+      draft.hasFocus.set(true);
+    },
     startPicking() {
+      bottom.set(null);
       select(null);
       mode.set("pick");
     },
     stopPicking,
     startMoving(ids: readonly number[]) {
+      bottom.set(null);
       settle(ids);
       moving.set(ids);
       moves.set(ids);
@@ -209,6 +227,7 @@ export function createEditing(workspace: Workspace) {
   return {
     workspace,
     mode,
+    bottom,
     picks,
     draft,
     moves,
@@ -222,6 +241,8 @@ export function createEditing(workspace: Workspace) {
     isPlace,
     watchPlace,
     revealDraft,
+    // The place of the first visible row.
+    top: () => Math.floor(viewport.top / ROW_HEIGHT),
     attach(shown: List | null) {
       list = shown;
     },
@@ -231,7 +252,10 @@ export function createEditing(workspace: Workspace) {
     press(id: number) {
       if (mode.get() === "pick") picks.press(id, { shiftKey: false }, rows.view().ids);
       else if (mode.get() === "move") target.select(id);
-      else select(id);
+      else {
+        bottom.set(null);
+        select(id);
+      }
     },
     // Starts to pick, and reaches from the last one that was picked.
     hold(id: number) {
@@ -247,11 +271,13 @@ export function createEditing(workspace: Workspace) {
       viewport.height = height;
       if (wasVisible) reveal(index);
     },
-    // Hears what is gone until the returned function is called.
+    // Hears what is gone and follows the playback until the returned function is called.
     follow() {
       const stops = [draft, picks, moveHolder].map((holder) => workspace.hold(holder));
+      stops.push(followPlayback(playback, { isVisible, isBusy, reveal }));
       return () => {
         clearTimeout(silence);
+        playback.pause();
         stops.forEach((stop) => stop());
       };
     },

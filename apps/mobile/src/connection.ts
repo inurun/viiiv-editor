@@ -7,7 +7,7 @@ import { forgetPairing, loadLast, loadPairing, saveLast, savePairing } from "./p
 import { speaker } from "./player";
 import { tracer } from "./trace";
 
-function deviceName() {
+export function deviceName() {
   if (Platform.OS === "android") return Platform.constants.Model;
   return Platform.OS === "ios" && Platform.isPad ? "iPad" : "iPhone";
 }
