@@ -333,16 +333,22 @@ export function followPlayback(
 }
 
 // Tells once how each export ends that has not ended yet.
+// An export that is there when the Host first tells about it is not news.
 export function watchExport(
   exporting: Value<ExportView | null | undefined>,
   ends: (last: ExportView) => void,
 ) {
-  const first = exporting.get();
-  let ended = first?.state === "running" ? null : first?.number;
-  return exporting.subscribe(() => {
+  let isKnown = false;
+  let ended: number | null = null;
+  const hear = () => {
     const last = exporting.get();
+    if (last === undefined) return;
+    const isNews = isKnown;
+    isKnown = true;
     if (!last || last.state === "running" || last.number === ended) return;
     ended = last.number;
-    ends(last);
-  });
+    if (isNews) ends(last);
+  };
+  hear();
+  return exporting.subscribe(hear);
 }
