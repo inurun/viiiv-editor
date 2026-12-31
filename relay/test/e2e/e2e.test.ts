@@ -497,7 +497,14 @@ describe("one Host", { concurrency: false }, () => {
         role: "guest",
         canCreateProjects: false,
         projects: [
-          { id: other.projectId, name: "shared", canCreateScripts: false, scripts: ["第2話"] },
+          {
+            id: other.projectId,
+            name: "shared",
+            canCreateScripts: false,
+            canOrganize: false,
+            isMissing: false,
+            scripts: ["第2話"],
+          },
         ],
       });
       await fails(manager.enable("viiiv.plain-speaker", false), /not allowed/);
