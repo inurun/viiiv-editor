@@ -289,3 +289,36 @@ test("what was found counts as seen, but only for the rows that are not loaded",
     reply(seq);
   }
 });
+
+const isTooLarge = (reason: unknown) => /too large to send/.test(englishOf(reason as string));
+
+test("the whole Script is taken as one text, with what is typed, and put back by one request", async () => {
+  const { sent, asked, answers, reply, slots, error, waiting, ...own } = start();
+  answers.scriptText = { ver: 7, text: { en: "Ann: 1\n2", ja: "アン: 1\n2" } };
+  answers.previewText = { plan: null, errors: [{ line: 2, reason: "why" }] };
+  slots.input("text:1", "typed");
+  const found = own.scriptText();
+  assert.deepEqual(sent.at(-1)!.action, { type: "setText", row: 1, text: "typed" });
+  assert.deepEqual(asked, []);
+  reply(1);
+  assert.equal((await found).ver, 7);
+  assert.deepEqual(await own.previewText("x", 7), answers.previewText);
+  assert.deepEqual(asked, [
+    { type: "scriptText", at },
+    { type: "previewText", at, text: "x", base: 7 },
+  ]);
+  const applied = own.applyText("x", 7);
+  const { base, action } = sent.at(-1)!;
+  assert.deepEqual([base, action], [7, { type: "applyText", text: "x" }]);
+  reply(2);
+  await applied;
+
+  const before = [sent.length, asked.length];
+  const large = "あ".repeat(400_000);
+  await assert.rejects(own.previewText(large, 7), isTooLarge);
+  await assert.rejects(own.applyText(large, 7), isTooLarge);
+  answers.scriptText = { ver: 7, text: large };
+  await assert.rejects(own.scriptText(), isTooLarge);
+  assert.deepEqual([sent.length, asked.length], [before[0], before[1]! + 1]);
+  assert.deepEqual([waiting.get(), error.get()], [0, ""]);
+});

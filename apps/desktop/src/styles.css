@@ -465,6 +465,77 @@ mark {
   padding-bottom: 0;
 }
 
+.dialog.wide > .body:has(> .as-text) {
+  grid-template-rows: 1fr auto;
+}
+
+.as-text {
+  display: grid;
+  grid-template-columns: 1fr 320px;
+  gap: 20px;
+  min-height: 0;
+}
+
+.as-text > textarea {
+  height: 100%;
+  padding: 10px 12px;
+  line-height: 1.7;
+  resize: none;
+}
+
+.as-text > section {
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.as-text dl {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+}
+
+.as-text dt:not(:first-child) {
+  margin-top: 8px;
+}
+
+.as-text dd {
+  margin: 0;
+}
+
+.differences {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.differences > li {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.differences .button {
+  min-height: 24px;
+  padding: 0 6px;
+  margin-left: -6px;
+}
+
+.differences del {
+  color: var(--note);
+}
+
+.differences ins {
+  text-decoration: none;
+}
+
+@media (width < 760px) {
+  .as-text {
+    grid-template-rows: 1fr minmax(120px, 40%);
+    grid-template-columns: 1fr;
+  }
+}
+
 .voices {
   min-height: 0;
   margin: 0 -12px;

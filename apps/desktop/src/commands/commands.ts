@@ -53,6 +53,7 @@ export const CORE: readonly Command[] = [
   core("core.toggleInspector", "script", ["Mod+I"]),
   core("core.toggleBottomPanel", "script", ["Mod+J"]),
   core("editor.find", "script", ["Mod+F"]),
+  core("editor.editAsText", "script"),
   core("editor.play", "script", ["Mod+P"]),
   core("editor.playFromHere", "row", ["Mod+Alt+P"]),
   core("editor.stop", "script", ["Mod+."]),

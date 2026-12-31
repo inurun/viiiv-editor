@@ -1,5 +1,7 @@
 import {
   isEmptyView,
+  mockRender,
+  mockRewrite,
   TOP,
   type ChosenNotes,
   type HeardLine,
@@ -13,13 +15,13 @@ import {
   type Time,
   type Voices,
 } from "@viiiv/client";
-import type { Text } from "@viiiv/i18n";
+import { LOCALES, textIn, type Locale, type Text } from "@viiiv/i18n";
 import type { SlotValue, UiNode } from "@viiiv/ui-tree";
 
 import { runAccount } from "./devAccount";
 import { runJoined } from "./devJoined";
 import { failureOf, isBusy, lastExport, panel, run as runPlugin, send, stopJobs } from "./devPanel";
-import { artifacts, castOf, type DevRow } from "./devPlugins";
+import { artifacts, castOf, SPEAKER, usualCast, type DevRow } from "./devPlugins";
 import { createNotes, type DevNotes } from "./devNotes";
 import { runKeybindings } from "./devKeybindings";
 import { projectOf, renameScript, runProjects } from "./devProjects";
@@ -30,6 +32,7 @@ import type { News } from "./ipc";
 
 const MAX_WINDOW = 1_000;
 const MAX_MATCHES = 100;
+const CONFLICT = both("another device changed this first", "別の端末が先に変更しました");
 const DEMO = /^demo-(\d+)$/;
 const SAMPLE: [Kind, string][] = [
   ["section", "Opening"],
@@ -80,6 +83,7 @@ type Args = {
   rows: number[];
   row: number | null;
   ms: number;
+  base: number;
   chosen: ChosenNotes;
 };
 
@@ -288,6 +292,29 @@ function voiceOf(script: Script, like: number | null): DevRow["ext"] {
   return Object.fromEntries(speakers.flatMap((id) => (id in ext ? [[id, ext[id]]] : [])));
 }
 
+const spokenRows = ({ rows }: Script) =>
+  rows.map((row) => ({ ...row, speaker: row.ext[SPEAKER] as string | undefined }));
+
+const castIn = ({ settings }: Script) => castOf(settings.ext) ?? usualCast;
+
+function rewrite(script: Script, { text, base }: Args) {
+  if (script.ver > base) throw CONFLICT;
+  return mockRewrite(spokenRows(script), castIn(script), text, script.ver);
+}
+
+function applyText(script: Script, args: Args) {
+  const { plan, errors, rows } = rewrite(script, args);
+  if (!plan) throw errors[0]!.reason;
+  if (plan.added + plan.changed + plan.removed + plan.moved === 0) return;
+  const next = rows.map(({ item: { kind, text, speaker }, from }): DevRow => {
+    const { [SPEAKER]: _, ...ext } = from?.ext ?? {};
+    const own = speaker === undefined ? ext : { ...ext, [SPEAKER]: speaker };
+    const row = from ?? newRow(script.nextId++, kind, text);
+    return { id: row.id, kind, text, ...(row.time && { time: row.time }), ext: own };
+  });
+  edit(script, arrange(script, next));
+}
+
 function scriptOf(name: string) {
   const { id: project, isDefault, scripts: names } = projectOf();
   if (!names.includes(name)) throw both("the Script does not exist", "この台本はありません");
@@ -451,6 +478,18 @@ function run(command: string, args: Args): unknown {
       if (steps.length > 0) edit(script, all(steps));
       return steps.length;
     }
+    case "script_text": {
+      const inLocale = (locale: Locale) =>
+        mockRender(spokenRows(script), castIn(script), (name) => textIn(locale, name));
+      const texts = LOCALES.map((locale) => [locale, inLocale(locale)]);
+      return { ver: script.ver, text: Object.fromEntries(texts) as Text };
+    }
+    case "preview_text": {
+      const { plan, errors } = rewrite(script, args);
+      return { plan, errors };
+    }
+    case "apply_text":
+      return applyText(script, args);
     case "insert_rows": {
       const at =
         args.after === null

@@ -916,6 +916,14 @@ impl Host {
         let replace = json!({ "type": "replace", "query": "line", "replacement": "" });
         self.tell(phone, &request(&at(key), 7, &replace));
         assert_eq!(self.hear_a(phone, "reply")["error"], moved["error"]);
+        let apply = json!({ "type": "applyText", "text": "" });
+        self.tell(phone, &request(&at(key), 8, &apply));
+        assert_eq!(self.hear_a(phone, "reply")["error"], moved["error"]);
+        for about in [script_text(key), preview_text(key, "", u64::MAX)] {
+            let refused = self.answer(phone, &about);
+            assert_eq!(refused["error"], moved["error"]);
+            assert_eq!(refused["answer"], Value::Null);
+        }
         let find = json!({ "type": "find", "id": 1, "at": key, "query": "line" });
         self.tell(phone, &find);
         let found = self.hear_a(phone, "found");
@@ -1876,6 +1884,83 @@ impl Host {
         assert_eq!(answer["id"], 3);
         answer
     }
+}
+
+fn script_text(at: &ScriptKey) -> Value {
+    json!({ "type": "scriptText", "at": at })
+}
+
+fn preview_text(at: &ScriptKey, text: &str, base: u64) -> Value {
+    json!({ "type": "previewText", "at": at, "text": text, "base": base })
+}
+
+#[test]
+fn a_guest_rewrites_a_shared_script_as_one_text() {
+    let mut host = Host::start(1);
+    let Shelves { other, .. } = Shelves::fill(&host);
+    let phone = host.pair(&guest(Scope::Scripts([other.clone()].into())));
+    host.tell(&phone, &show(&other, None));
+    let rows = host.hear_a(&phone, "rows");
+    let shown = host.answer(&phone, &script_text(&other))["answer"].clone();
+    assert_eq!(shown["text"], "secret line");
+    let base = shown["ver"].as_u64().unwrap();
+    let apply = |host: &mut Host, seq: u64, text: &str, base: u64| {
+        let mut request = request(&rows, seq, &json!({ "type": "applyText", "text": text }));
+        request["base"] = json!(base);
+        host.tell(&phone, &request);
+        host.hear_a(&phone, "reply")["error"]["en"].clone()
+    };
+    let all = |host: &Host| -> Vec<String> {
+        let seat = host.desk.seat(&other).unwrap();
+        let rows = seat.with(|session| session.window(0, 9).rows).unwrap();
+        rows.iter().map(|row| row.text.to_string()).collect()
+    };
+
+    let wrong = "secret line!\n#wrong";
+    let preview = host.answer(&phone, &preview_text(&other, wrong, base));
+    assert_eq!(preview["answer"]["plan"], Value::Null);
+    assert_eq!(preview["answer"]["errors"][0]["line"], 2);
+    let refused = apply(&mut host, 1, wrong, base);
+    assert!(refused.as_str().unwrap().contains('2'), "{refused}");
+    assert_eq!(all(&host), ["secret line"]);
+
+    let text = "# secret start\nsecret line!";
+    let preview = host.answer(&phone, &preview_text(&other, text, base));
+    let plan = &preview["answer"]["plan"];
+    assert_eq!((&plan["added"], &plan["changed"]), (&json!(1), &json!(1)));
+    assert_eq!(all(&host), ["secret line"]);
+    for _ in 0..2 {
+        assert_eq!(apply(&mut host, 2, text, base), Value::Null);
+        assert_eq!(all(&host), ["secret start", "secret line!"]);
+    }
+    let refused = apply(&mut host, 3, "", base);
+    assert_eq!(refused, "another device changed this first");
+    let refused = host.answer(&phone, &preview_text(&other, "", base));
+    assert_eq!(refused["error"]["en"], "another device changed this first");
+    assert_eq!(all(&host).len(), 2);
+
+    host.tell(&phone, &request(&rows, 4, &json!({ "type": "undo" })));
+    assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
+    assert_eq!(all(&host), ["secret line"]);
+    assert_eq!(host.text(1), text_of(0), "the script that is not shared");
+}
+
+#[test]
+fn a_text_that_waited_for_the_script_is_not_applied_after_the_grant_is_gone() {
+    let mut host = Host::start(1);
+    let Shelves { other, .. } = Shelves::fill(&host);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let rows = host.show(&phone, None);
+    let (id, remote, seat) = (host.id_of(0), host.remote.clone(), host.seat.clone());
+    let action = json!({ "type": "applyText", "text": "" });
+    seat.with(|_| {
+        host.tell(&phone, &request(&rows, 1, &action));
+        let less = guest(Scope::Scripts([other].into()));
+        remote.set_grant(&id, &less).unwrap();
+    })
+    .unwrap();
+    assert!(host.hear_a(&phone, "reply")["error"]["en"].is_string());
+    assert_eq!(host.text(1), text_of(0));
 }
 
 #[test]

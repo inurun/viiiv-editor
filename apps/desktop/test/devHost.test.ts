@@ -50,6 +50,35 @@ test("the development Host edits, searches, undoes and redoes outside Tauri", as
   expect(tauri).not.toHaveBeenCalled();
 });
 
+test("the development Host takes the whole Script as one text and keeps what it does not tell", async () => {
+  const script = await newScript("as-text");
+  const id = await script.insertRows(null, "line", ["a"]);
+  await script.setSlot(inspector(id), "viiiv.plain-speaker", "speaker", ["Speaker A"], 0);
+  await script.setTime(id, { startMs: 5 }, 0);
+  const { ver, text } = await script.text();
+  expect(text).toEqual({ en: "Speaker A: a", ja: "話者 A: a" });
+  await script.applyText("Speaker A: a", ver);
+  expect((await script.text()).ver).toBe(ver);
+
+  const wrong = await script.previewText("Nobody: b", ver);
+  expect([wrong.plan, wrong.errors[0]!.line]).toEqual([null, 1]);
+  await expect(script.applyText("Nobody: b", ver)).rejects.toMatchObject({
+    en: "no speaker is called Nobody",
+  });
+  await script.applyText("# top\n話者 B: b", ver);
+  const rows = async () => (await script.window(0, 9, [])).rows;
+  expect(await rows()).toMatchObject([
+    { kind: "section", text: "top" },
+    { id, text: "b", time: { startMs: 5 } },
+  ]);
+  await expect(script.previewText("", ver)).rejects.toMatchObject({
+    en: "another device changed this first",
+  });
+  await script.undo();
+  expect(await rows()).toMatchObject([{ id, text: "a" }]);
+  expect(await script.text()).toMatchObject({ text });
+});
+
 const panelOf = async (script: ScriptIpc, view: SurfaceView) => (await script.panels([view]))[0]!;
 
 const nodeOf = (panel: Panel | null, plugin: string, kind: string) =>

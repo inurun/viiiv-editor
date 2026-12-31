@@ -3,6 +3,7 @@ import { ArrowUUpRightIcon } from "@phosphor-icons/react/dist/csr/ArrowUUpRight"
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
 import { ExportIcon } from "@phosphor-icons/react/dist/csr/Export";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlass";
+import { NotePencilIcon } from "@phosphor-icons/react/dist/csr/NotePencil";
 import { PuzzlePieceIcon } from "@phosphor-icons/react/dist/csr/PuzzlePiece";
 import { SidebarSimpleIcon } from "@phosphor-icons/react/dist/csr/SidebarSimple";
 import { TextAlignLeftIcon } from "@phosphor-icons/react/dist/csr/TextAlignLeft";
@@ -31,6 +32,7 @@ type Props = {
   hasInspector: boolean;
   setHasInspector: (isOpen: boolean) => void;
   openFind: () => void;
+  openText: () => void;
   openRelay: () => void;
 };
 
@@ -93,6 +95,7 @@ function ScriptHeader(props: Props) {
   const { workspace, project, isOnline, elsewhere, shared } = model;
   const isWriting = screen === "script";
   const find = useKeysOf("editor.find");
+  const asText = useKeysOf("editor.editAsText");
   const sidebar = useKeysOf("core.toggleSidebar");
   const inspector = useKeysOf("core.toggleInspector");
   const canInspect = useIsDeclared("inspector");
@@ -118,6 +121,14 @@ function ScriptHeader(props: Props) {
             <History isOnline={isOnline} workspace={workspace} />
             <IconButton keys={find} label={t.find.title} onClick={props.openFind}>
               <MagnifyingGlassIcon />
+            </IconButton>
+            <IconButton
+              disabled={!isOnline}
+              keys={asText}
+              label={t.asText.title}
+              onClick={props.openText}
+            >
+              <NotePencilIcon />
             </IconButton>
             <Saving workspace={workspace} />
           </>

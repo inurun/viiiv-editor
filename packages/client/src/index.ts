@@ -118,6 +118,20 @@ export {
 } from "./picks.ts";
 export { createPlayer } from "./player.ts";
 export { createRows, type Rows, type RowSource, type View } from "./rows.ts";
+export { mockRender, mockRewrite } from "./mockText.ts";
+export {
+  CHANGES,
+  changesOf,
+  MAX_DIFFERENCES,
+  sidesOf,
+  useScriptText,
+  type Difference,
+  type LineError,
+  type Plan,
+  type ScriptText,
+  type ScriptTextEditing,
+  type TextPreview,
+} from "./scriptText.ts";
 export { createSelection, type Selection } from "./selection.ts";
 export {
   addSpeakers,

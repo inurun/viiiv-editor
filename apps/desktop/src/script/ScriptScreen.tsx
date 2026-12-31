@@ -42,6 +42,7 @@ import { PlaybackBar } from "./PlaybackBar";
 import { ROW_HEIGHT, RowList, useSpeakers, type RowActions } from "./RowList";
 import { AddSpeakers } from "./AddSpeakers";
 import { SelectionBar } from "./SelectionBar";
+import { TextDialog } from "./TextDialog";
 
 export type BottomTab = "timeline" | "issues" | "suggestions" | "find";
 
@@ -54,6 +55,8 @@ type Props = {
   setBottom: (tab: BottomTab | null) => void;
   isFinding: boolean;
   setIsFinding: (isFinding: boolean) => void;
+  isEditingText: boolean;
+  setIsEditingText: (isEditingText: boolean) => void;
   getPlugins: () => void;
 };
 
@@ -347,6 +350,13 @@ export function ScriptScreen(props: Props) {
         isOpen={isAddingSpeakers}
         workspace={workspace}
       />
+      {props.isEditingText && (
+        <TextDialog
+          close={() => props.setIsEditingText(false)}
+          isOnline={isOnline}
+          workspace={workspace}
+        />
+      )}
       <Dialog
         isOpen={isDrawerOpen}
         onOpenChange={setIsDrawerOpen}

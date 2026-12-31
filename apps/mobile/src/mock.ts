@@ -8,6 +8,8 @@ import {
   createSelection,
   createValue,
   kindOf,
+  mockRender,
+  mockRewrite,
   NO_HISTORY,
   sendTime,
   slotTarget,
@@ -307,6 +309,11 @@ export function createMock() {
     edit({ ids, lines: withLines(added) });
   }
 
+  function rewrite(text: string, base: number) {
+    if (Math.max(0, ...changedAt.values()) > base) throw CONFLICT;
+    return mockRewrite(state.ids.map(line), state.cast, text, ver);
+  }
+
   const inOrder = (chosen: readonly number[]) => {
     const wanted = new Set(chosen);
     return state.ids.filter((id) => wanted.has(id));
@@ -445,6 +452,26 @@ export function createMock() {
           text: it.text.replaceAll(query, replacement),
         }));
         edit({ lines: withLines(changed) });
+      }),
+    async scriptText() {
+      await slots.commitAll();
+      await arrive();
+      return { ver, text: mockRender(state.ids.map(line), state.cast, currentWords().say) };
+    },
+    async previewText(text, base) {
+      await arrive();
+      const { plan, errors } = rewrite(text, base);
+      return { plan, errors };
+    },
+    applyText: (text, base) =>
+      request(() => {
+        const { plan, errors, rows: written } = rewrite(text, base);
+        if (!plan) throw errors[0]!.reason;
+        const next = written.map(({ item, from }): Line => {
+          const { kind, speaker } = item;
+          return { ...from, id: from?.id ?? nextId++, kind, text: item.text, speaker };
+        });
+        edit({ ids: next.map(({ id }) => id), lines: new Map(next.map((it) => [it.id, it])) });
       }),
     outline: async () =>
       state.ids.flatMap((id, index) =>

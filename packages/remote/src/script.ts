@@ -29,19 +29,24 @@ import {
   type Review,
   type Row,
   type ScriptKey,
+  type ScriptText,
   type Speaker,
   type Surface,
   type SurfaceView,
+  type TextPreview,
   type Time,
   type Voices,
   type Workspace,
 } from "@viiiv/client";
-import { everywhere, textOf, type Text } from "@viiiv/i18n";
+import { currentWords, everywhere, textOf, type Text } from "@viiiv/i18n";
 import type { Slots, SlotValue } from "@viiiv/ui-tree";
 
 import { encode, MAX_REQUEST_BYTES } from "./channel.ts";
 
 const TOO_LARGE = everywhere((t) => t.remote.tooLarge);
+const TEXT_TOO_LARGE = everywhere((t) => t.asText.tooLarge);
+// More than what a request has besides its text.
+const REQUEST_HEAD_BYTES = 1024;
 const FIRST_RANGE = { start: 0, count: 100 };
 
 // Shows of one connection. The Host tells how many it has answered.
@@ -116,6 +121,7 @@ type Action =
   | { type: "move"; rows: readonly number[]; after: number | null }
   | { type: "delete"; rows: readonly number[] }
   | { type: "replace"; query: string; replacement: string }
+  | { type: "applyText"; text: string }
   | { type: "undo" }
   | { type: "redo" }
   | { type: "accept" | "dismiss"; chosen: ChosenNotes }
@@ -146,6 +152,8 @@ export type Found = { ver?: number; matches: readonly Match[] };
 export type Question =
   | { type: "outline"; at: ScriptKey }
   | { type: "texts"; at: ScriptKey; rows: readonly number[] }
+  | { type: "scriptText"; at: ScriptKey }
+  | { type: "previewText"; at: ScriptKey; text: string; base: number }
   | { type: "heard"; at: ScriptKey; row: number | null; ms: number }
   | { type: "updateVoices"; at: ScriptKey; client: string }
   | { type: "stopVoices"; at: ScriptKey }
@@ -158,6 +166,10 @@ export type Question =
 export type Ask = <T>(about: Question) => Promise<T>;
 
 export type Script = ReturnType<typeof createScript>;
+
+function checkText(text: string) {
+  if (encode(text).length > MAX_REQUEST_BYTES - REQUEST_HEAD_BYTES) throw TEXT_TOO_LARGE;
+}
 
 // The device side of spec/sync.qnt for one opening of a Script.
 export function createScript({
@@ -384,6 +396,22 @@ export function createScript({
     },
     replace: async (query, replacement) =>
       (await attempt({ type: "replace", query, replacement }, Math.max(ver, foundVer))) !== null,
+    async scriptText() {
+      // What is being typed belongs to it.
+      await ownSlots.commitAll();
+      const found = await ask<ScriptText>({ type: "scriptText", at });
+      // Nobody writes for long what cannot be sent back.
+      checkText(currentWords().say(found.text));
+      return found;
+    },
+    async previewText(text, base) {
+      checkText(text);
+      return ask<TextPreview>({ type: "previewText", at, text, base });
+    },
+    async applyText(text, base) {
+      checkText(text);
+      await request({ type: "applyText", text }, base);
+    },
     async texts(chosen) {
       const wanted = new Set(chosen);
       const found = rows.view().ids.filter((id) => wanted.has(id));

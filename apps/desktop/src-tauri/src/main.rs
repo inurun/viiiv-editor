@@ -21,8 +21,8 @@ use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
     Account, AccountView, App, Assets, Chosen, Claim, Desk, ExportView, Heard, Keybindings, Match,
-    NotesPage, NotesQuery, Panel, Permit, Person, ProjectId, ProjectView, Reported, ScriptId,
-    ScriptKey, ScriptView, Servers, SlotsChange, Store, VoicesView, Window,
+    NotesPage, NotesQuery, Panel, Permit, Person, Preview, ProjectId, ProjectView, Reported,
+    ScriptId, ScriptKey, ScriptText, ScriptView, Servers, SlotsChange, Store, VoicesView, Window,
 };
 use viiiv_plugin_host::{
     Capability, Event, Keys, Origin, PluginId, SlotValue, Surface, Text, View, WasmHash,
@@ -265,6 +265,45 @@ fn replace_text(
     seat.edit(&author, |session| {
         session.replace(&author, &query, &replacement, base)
     })
+}
+
+/// The whole script as one text.
+#[tauri::command(async)]
+fn script_text(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+) -> Reported<ScriptText> {
+    windows.seat(window.label(), &desk, script)?.text()
+}
+
+#[tauri::command(async)]
+fn preview_text(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    text: String,
+    base: Ver,
+) -> Reported<Preview> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    seat.preview_text(&text, base)
+}
+
+#[tauri::command(async)]
+fn apply_text(
+    window: WebviewWindow,
+    windows: Here,
+    desk: Managed,
+    script: ScriptId,
+    text: String,
+    base: Ver,
+) -> Reported<()> {
+    let seat = windows.seat(window.label(), &desk, script)?;
+    let author = author(window.label());
+    let applied = seat.apply_text(&author, &text, base, &Permit::always());
+    applied.map(|_| ()).map_err(Text::from)
 }
 
 #[tauri::command(async)]
@@ -898,6 +937,9 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         search,
         outline,
         replace_text,
+        script_text,
+        preview_text,
+        apply_text,
         insert_rows,
         duplicate_rows,
         merge_rows,

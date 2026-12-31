@@ -31,7 +31,7 @@ export function Dialog({
   // A small one that asks for something is ready for it.
   const findField = () =>
     ((shape === "small" || shape === "wide") &&
-      popup.current?.querySelector<HTMLInputElement>(".body input.input")) ||
+      popup.current?.querySelector<HTMLElement>(".body .input:is(input, textarea)")) ||
     true;
   return (
     <BaseDialog.Root onOpenChange={onOpenChange} open={isOpen}>

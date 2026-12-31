@@ -47,6 +47,7 @@ export function Shell({ model }: { model: Model }) {
   const [hasInspector, setHasInspector] = useState(isWide);
   const [bottom, setBottom] = useState<BottomTab | null>(isWide ? "timeline" : null);
   const [isFinding, setIsFinding] = useState(false);
+  const [isEditingText, setIsEditingText] = useState(false);
   const [isSettingUp, setIsSettingUp] = useState(false);
   const [creating, setCreating] = useState<Start | null>(null);
 
@@ -138,6 +139,7 @@ export function Shell({ model }: { model: Model }) {
     "core.toggleInspector": () => isWriting && setHasInspector(!hasInspector),
     "core.toggleBottomPanel": () => isWriting && setBottom(bottom ? null : "timeline"),
     "editor.find": () => isWriting && setIsFinding(true),
+    "editor.editAsText": () => isWriting && isOnline && setIsEditingText(true),
   };
   useCommands((command) => {
     if (screen === "settings") return undefined;
@@ -215,6 +217,7 @@ export function Shell({ model }: { model: Model }) {
         hasSidebar={hasSidebar}
         model={model}
         openFind={() => setIsFinding(true)}
+        openText={() => setIsEditingText(true)}
         openRelay={() => openSettings("relay")}
         query={query}
         screen={screen}
@@ -270,10 +273,12 @@ export function Shell({ model }: { model: Model }) {
                 <ScriptScreen
                   bottom={bottom}
                   hasInspector={hasInspector}
+                  isEditingText={isEditingText}
                   isFinding={isFinding}
                   isOnline={isOnline}
                   getPlugins={getPlugins}
                   setBottom={setBottom}
+                  setIsEditingText={setIsEditingText}
                   setIsFinding={setIsFinding}
                   workspace={workspace}
                 />

@@ -452,6 +452,36 @@ test("several lines are pasted at once, each with its speaker", async () => {
   await settle();
 });
 
+test("the whole Script is changed as one text after a look, and one undo takes it back", async () => {
+  const { rows, history } = captured.host!;
+  const label = "台本テキスト";
+  await press("テキストで編集");
+  const own = field(label).value;
+  expect(own.split("\n")).toHaveLength(50_000);
+  await press("変更を確認");
+  expect(container.textContent).toContain("変更はありません");
+  expect(button("すべて適用").disabled).toBe(true);
+
+  await type(label, `だれか：x\n${own}`);
+  await press("変更を確認");
+  expect(container.textContent).toContain("「だれか」という話者はいません");
+  expect(button("すべて適用").disabled).toBe(true);
+  expect(history.get().canUndo).toBe(false);
+
+  await type(label, own.replace(/^.*\n.*\n/, "# 序章\nA：はじめ\n"));
+  await press("変更を確認");
+  expect(container.textContent).toContain("追加 1 行、変更 1 行、削除 1 行");
+  await press("キャンセル");
+  expect(alerts.pop()!.title).toBe("編集したテキストを破棄しますか？");
+  await press("すべて適用");
+  expect(field(label)).toBeNull();
+  expect(rows.get(rows.view().ids[0]!)).toMatchObject({ kind: "section", text: "序章" });
+  await press("元に戻す");
+  expect(total()).toBe(50_000);
+  expect(ids(2)).toEqual([1, 2]);
+  expect(history.get().canUndo).toBe(false);
+});
+
 test("the outline leads to a section far away", async () => {
   await press("先頭へ");
   await press("区切り");

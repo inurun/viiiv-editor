@@ -26,6 +26,7 @@ import { PlaybackBar } from "./PlaybackBar";
 import { RowList } from "./RowList";
 import { SelectionBar } from "./SelectionBar";
 import type { StoreAccess } from "./StoreView";
+import { TextButton } from "./TextSheet";
 
 // `host` is missing while there is only a mock.
 export const Editor = ({
@@ -125,6 +126,7 @@ function Toolbar({
         />
         <Button disabled={!isWriting} onPress={actions.startPicking} title={t.mobile.pick} />
         <Button onPress={openFind} title={t.find.find} />
+        <TextButton isOnline={isOnline} workspace={workspace} />
         <OutlineButton editing={editing} isOnline={isOnline} />
         <ExportButton isOnline={isOnline} workspace={workspace} />
         <PanelsButton isOnline={isOnline} workspace={workspace} />

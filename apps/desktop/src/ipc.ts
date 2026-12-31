@@ -21,10 +21,12 @@ import type {
   Role,
   Row,
   ScriptKey,
+  ScriptText,
   ScriptView,
   Store,
   Surface,
   SurfaceView,
+  TextPreview,
   Time,
   Voices,
 } from "@viiiv/client";
@@ -142,6 +144,10 @@ export const scriptIpc = (script: string) => ({
   outline: () => read<Match[]>("outline", { script }),
   replaceText: (query: string, replacement: string, base: number) =>
     write<number>("replace_text", { script, query, replacement, base }),
+  text: () => read<ScriptText>("script_text", { script }),
+  previewText: (text: string, base: number) =>
+    read<TextPreview>("preview_text", { script, text, base }),
+  applyText: (text: string, base: number) => write<void>("apply_text", { script, text, base }),
   // Tells the last of them.
   insertRows: (after: number | null, kind: Kind, texts: readonly string[], like?: number) =>
     write<number>("insert_rows", { script, after, kind, texts, like: like ?? null }),

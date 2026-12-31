@@ -100,6 +100,7 @@ pub(crate) enum FromDevice {
 pub(crate) enum Ask {
     Rows(AskRows),
     Voices(AskVoices),
+    Text(AskText),
     Library(AskLibrary),
 }
 
@@ -137,6 +138,26 @@ pub(crate) enum AskVoices {
     },
     StopVoices {
         at: ScriptKey,
+    },
+}
+
+/// What is about a script as one text, and waits for the plugin that keeps the speakers.
+/// The device must show the script.
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum AskText {
+    ScriptText {
+        at: ScriptKey,
+    },
+    /// What `Action::ApplyText` would do.
+    PreviewText {
+        at: ScriptKey,
+        text: String,
+        base: Ver,
     },
 }
 
@@ -279,6 +300,10 @@ pub(crate) enum Action {
         query: String,
         replacement: String,
     },
+    /// Changes the script into what a text says, or nothing if anything is wrong with it.
+    ApplyText {
+        text: String,
+    },
     /// Puts suggestions into the script.
     Accept {
         chosen: Chosen,
@@ -316,8 +341,8 @@ pub(crate) enum Work {
     Commit(Body),
     /// What it commits depends on the rows that are there.
     Rows(RowsWork),
-    /// The plugin decides what to commit.
-    Plugin(PluginId, PluginWork),
+    /// What it commits depends on a plugin.
+    Later(LaterWork),
     /// It commits nothing.
     Notes(NotesWork),
 }
@@ -327,24 +352,30 @@ pub(crate) enum NotesWork {
     StopCheck(PluginId),
 }
 
-pub(crate) enum PluginWork {
-    Event(View, Event),
-    Slots(SlotsChange),
+/// It waits for a plugin, so it does not hold up what follows.
+pub(crate) enum LaterWork {
+    Event(PluginId, View, Event),
+    Slots(PluginId, SlotsChange),
+    ApplyText(String),
 }
 
-impl PluginWork {
-    pub(crate) fn surface(&self) -> Surface {
+impl LaterWork {
+    /// Nothing for what any device may use that may edit the script.
+    pub(crate) fn surface(&self) -> Option<Surface> {
         match self {
-            Self::Event(view, _) => view.surface,
-            Self::Slots(change) => change.surface,
+            Self::Event(_, view, _) => Some(view.surface),
+            Self::Slots(_, change) => Some(change.surface),
+            Self::ApplyText(_) => None,
         }
     }
 
     /// The rows that must be as the person saw them.
     pub(crate) fn subjects(&self) -> Vec<RowId> {
         match self {
-            Self::Event(view, _) => view.subject().into_iter().collect(),
-            Self::Slots(change) => change.rows.clone(),
+            Self::Event(_, view, _) => view.subject().into_iter().collect(),
+            Self::Slots(_, change) => change.rows.clone(),
+            // The Host compares everything that the text shows.
+            Self::ApplyText(_) => Vec::new(),
         }
     }
 }
@@ -442,6 +473,7 @@ impl From<Action> for Work {
             Action::Replace { query, replacement } => {
                 return Self::Rows(RowsWork::Replace { query, replacement });
             }
+            Action::ApplyText { text } => return Self::Later(LaterWork::ApplyText(text)),
             Action::Accept { chosen } => return Self::Rows(RowsWork::Accept(chosen)),
             Action::Dismiss { chosen } => return Self::Notes(NotesWork::Dismiss(chosen)),
             Action::StopCheck { plugin } => return Self::Notes(NotesWork::StopCheck(plugin)),
@@ -453,7 +485,7 @@ impl From<Action> for Work {
                 action,
             } => {
                 let event = Event::Action { view, action };
-                return Self::Plugin(plugin, PluginWork::Event(view, event));
+                return Self::Later(LaterWork::Event(plugin, view, event));
             }
             Action::SetSlot {
                 plugin,
@@ -462,7 +494,7 @@ impl From<Action> for Work {
                 value,
             } => {
                 let event = Event::SlotChanged { view, slot, value };
-                return Self::Plugin(plugin, PluginWork::Event(view, event));
+                return Self::Later(LaterWork::Event(plugin, view, event));
             }
             Action::SetSlots {
                 plugin,
@@ -477,7 +509,7 @@ impl From<Action> for Work {
                     slot,
                     value,
                 };
-                return Self::Plugin(plugin, PluginWork::Slots(change));
+                return Self::Later(LaterWork::Slots(plugin, change));
             }
         })
     }

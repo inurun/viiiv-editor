@@ -23,8 +23,8 @@ use crate::remote::Remote;
 use crate::store::DeviceKey;
 use crate::texts;
 use crate::wire::{
-    Ask, AskLibrary, AskRows, AskVoices, FromDevice, Manage, NotesWork, PluginWork, Request,
-    RowsWork, Shared, ToDevice, Work, artifact_header,
+    Ask, AskLibrary, AskRows, AskText, AskVoices, FromDevice, LaterWork, Manage, NotesWork,
+    Request, RowsWork, Shared, ToDevice, Work, artifact_header,
 };
 
 const PART_BYTES: u64 = 48 << 10;
@@ -366,6 +366,7 @@ impl Guest {
                 Ask::Rows(ask) => Input::Ask(id, ask),
                 // It comes after the edits that were sent before it.
                 Ask::Voices(ask) => Input::Task(Task::Ask(id, ask)),
+                Ask::Text(ask) => Input::Task(Task::AskText(id, ask)),
                 Ask::Library(ask) => return self.inquire(Inquiry::Ask(id, ask)),
             },
             FromDevice::Asset {
@@ -944,15 +945,15 @@ impl Rows {
         let mut reason = None;
         // The edits of `rows` are made once the script is locked.
         let mut notes = None;
-        let (body, rows, plugin) = match action.into() {
+        let (body, rows, later) = match action.into() {
             Work::Commit(body) => (body, None, None),
             Work::Notes(work) => {
                 notes = Some(work);
                 (Body::Effect { inputs: Vec::new() }, None, None)
             }
             Work::Rows(rows) => (Body::Edit(Vec::new()), Some(rows), None),
-            Work::Plugin(plugin, work) => {
-                if let PluginWork::Slots(change) = &work {
+            Work::Later(work) => {
+                if let LaterWork::Slots(_, change) = &work {
                     reason = change.check().err();
                 }
                 if reason.is_some() {
@@ -960,7 +961,7 @@ impl Rows {
                 } else {
                     let subjects = work.subjects().into_iter();
                     let inputs = subjects.map(|row| (row, Field::Row)).collect();
-                    (Body::Effect { inputs }, None, Some((plugin, work)))
+                    (Body::Effect { inputs }, None, Some(work))
                 }
             }
         };
@@ -1013,8 +1014,8 @@ impl Rows {
             }
             Ok((handled, seat))
         });
-        let result = match (handled, plugin) {
-            (Ok((Handled::RunEffect, seat)), Some((plugin, work))) => {
+        let result = match (handled, later) {
+            (Ok((Handled::RunEffect, seat)), Some(work)) => {
                 let finished = Finished::default();
                 standing.with_ledger(&client, |all| all.insert(seq, finished.clone()));
                 let task = Task::Event {
@@ -1024,7 +1025,6 @@ impl Rows {
                     seq,
                     author,
                     base,
-                    plugin,
                     work,
                 };
                 let _ = self.tasks.send(task);
@@ -1073,8 +1073,7 @@ enum Task {
         seq: u64,
         author: ClientId,
         base: Ver,
-        plugin: PluginId,
-        work: PluginWork,
+        work: LaterWork,
     },
     /// The device missed the reply of an event.
     Repeat {
@@ -1084,6 +1083,7 @@ enum Task {
     },
     Wake,
     Ask(u32, AskVoices),
+    AskText(u32, AskText),
     Artifact {
         id: u32,
         at: ScriptKey,
@@ -1127,19 +1127,23 @@ impl Plugins {
                 seq,
                 author,
                 base,
-                plugin,
                 work,
             } => {
-                let sent = if !self.stage.may_use(work.surface()) {
+                let surface = work.surface();
+                let sent = if surface.is_some_and(|surface| !self.stage.may_use(surface)) {
                     Err(texts::not_allowed())
                 } else if self.stage.may_show(seat.key()) {
                     let permit = self.stage.permit(seat.key());
                     match work {
-                        PluginWork::Event(view, event) => {
+                        LaterWork::Event(plugin, view, event) => {
                             seat.send(&author, base, &plugin, view, event, permit)
                         }
-                        PluginWork::Slots(change) => {
+                        LaterWork::Slots(plugin, change) => {
                             seat.send_slots(&author, base, &plugin, change, permit)
+                        }
+                        LaterWork::ApplyText(text) => {
+                            let applied = seat.apply_text(&author, &text, base, &permit);
+                            applied.map(|_| ()).map_err(Text::from)
                         }
                     }
                 } else {
@@ -1171,6 +1175,7 @@ impl Plugins {
                 let answered = self.ask(ask);
                 self.stage.answer(id, answered);
             }
+            Task::AskText(id, ask) => self.stage.answer(id, self.ask_text(&ask)),
         }
     }
 
@@ -1291,6 +1296,20 @@ impl Plugins {
                 answer(seat.update_voices(&author, self.stage.permit(at))?)
             }
             AskVoices::StopVoices { .. } => answer(seat.stop_voices()?),
+        };
+        // The grant may have changed while this waited for a plugin.
+        if !self.stage.may_show(at) {
+            return Err(texts::not_shared());
+        }
+        answered
+    }
+
+    fn ask_text(&self, ask: &AskText) -> Reported<Value> {
+        let (AskText::ScriptText { at } | AskText::PreviewText { at, .. }) = ask;
+        let seat = self.shown_seat(at)?;
+        let answered = match ask {
+            AskText::ScriptText { .. } => answer(seat.text()?),
+            AskText::PreviewText { text, base, .. } => answer(seat.preview_text(text, *base)?),
         };
         // The grant may have changed while this waited for a plugin.
         if !self.stage.may_show(at) {

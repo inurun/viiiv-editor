@@ -8,6 +8,7 @@ import type { Panels } from "./panels.ts";
 import type { People } from "./people.ts";
 import type { Playback, Voices } from "./playback.ts";
 import type { Rows } from "./rows.ts";
+import type { ScriptText, TextPreview } from "./scriptText.ts";
 import type { Selection } from "./selection.ts";
 import type { Value } from "./value.ts";
 
@@ -90,6 +91,12 @@ export type Workspace = {
   outline: () => Promise<readonly Match[]>;
   // Changes every row that has `query`, and one undo takes all of it back.
   replace: (query: string, replacement: string) => Promise<boolean>;
+  // The whole Script as one text, with what is being typed. The next two take it back with the version that
+  // came with it. Each of the three rejects with the reason, such as a change by somebody else since.
+  scriptText: () => Promise<ScriptText>;
+  previewText: (text: string, base: number) => Promise<TextPreview>;
+  // Applies all of it or nothing, and one undo takes all of it back.
+  applyText: (text: string, base: number) => Promise<void>;
   // Tells whether the Host removed them.
   remove: (rows: readonly number[]) => Promise<boolean>;
   // How many Issues and Suggestions there are, and how the checks go.

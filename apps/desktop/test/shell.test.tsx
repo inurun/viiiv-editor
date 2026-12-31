@@ -8,6 +8,7 @@ import { beforeAll, expect, test, vi } from "vitest";
 import { App } from "../src/App";
 // Loaded on the first request otherwise, which takes too long on a busy machine.
 import "../src/devHost";
+import { scriptIpc } from "../src/ipc";
 
 const SURFACES = wordsOf("en").surfaces;
 const container = document.body.appendChild(document.createElement("div"));
@@ -172,6 +173,58 @@ test("pasted names get speakers, and a missing one is added", async () => {
   expect(own).toEqual(["Speaker A", "先生", "先生"]);
   for (let step = 0; step < 4; step++) await press("Undo");
   expect(lines()).toEqual(before);
+});
+
+test("the whole Script is changed as one text after a look, and undone at once", async () => {
+  const before = lines();
+  const area = () => dialog().querySelector("textarea")!;
+  const write = (value: string) =>
+    act(async () => {
+      const { set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!;
+      set!.call(area(), value);
+      area().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const isOff = (label: string) => (find("button", label, dialog()) as HTMLButtonElement).disabled;
+  const isOpened = () => act(() => vi.waitFor(() => expect(area().readOnly).toBe(false)));
+
+  await press("Edit as text");
+  await isOpened();
+  expect(area().value).toBe("一\n二\n\n# おわり");
+  expect([isOff("Check changes"), isOff("Apply all")]).toEqual([false, true]);
+  await press("Check changes", dialog());
+  await shows("Nothing changes");
+  expect([isOff("Check changes"), isOff("Apply all")]).toEqual([true, true]);
+
+  await write("一\nNobody: 二");
+  expect(dialog().textContent).not.toContain("Nothing changes");
+  await press("Check changes", dialog());
+  await shows("Nothing can be applied until these are fixed");
+  expect(isOff("Apply all")).toBe(true);
+  await press("Line 2", dialog());
+  expect([area().selectionStart, area().selectionEnd]).toEqual([2, 11]);
+
+  // Somebody else changes the Script meanwhile.
+  await write("Speaker A: 一\n三\n\n# おわり");
+  await scriptIpc("第1話").insertRows(null, "line", ["四"]);
+  await press("Check changes", dialog());
+  await shows("another device changed this first");
+  await press("Compare with the Script as it is now", dialog());
+  await shows("2 changed, 1 removed");
+  await press("Cancel", dialog());
+  await shows("Discard the changed text?");
+  await press("Cancel", document.querySelector("[role=alertdialog]")!);
+  await press("Apply all", dialog());
+  await act(() => vi.waitFor(() => expect(dialog()).toBeNull()));
+  expect(lines()).toEqual(["一", "三", "おわり"]);
+  await press("Undo");
+  expect(lines()).toEqual([...before, "四"]);
+  await press("Undo");
+  expect(lines()).toEqual(before);
+
+  await press("Edit as text");
+  await isOpened();
+  await press("Cancel", dialog());
+  expect(dialog()).toBeNull();
 });
 
 test("speakers are searched among the voices, or added by a name", async () => {

@@ -14,6 +14,7 @@ const keyboardListeners = new Set<{ event: string; listener: () => void }>();
 let isKeyboardVisible = false;
 export const Keyboard = {
   isVisible: () => isKeyboardVisible,
+  dismiss: () => {},
   addListener(event: string, listener: () => void) {
     const entry = { event, listener };
     keyboardListeners.add(entry);
@@ -107,6 +108,7 @@ export const Switch = ({
 );
 export const TextInput = ({
   value,
+  defaultValue,
   onChangeText,
   accessibilityLabel,
   editable = true,
@@ -115,7 +117,8 @@ export const TextInput = ({
   multiline,
   ref,
 }: {
-  value: string;
+  value?: string;
+  defaultValue?: string;
   onChangeText: (text: string) => void;
   accessibilityLabel?: string;
   editable?: boolean;
@@ -134,7 +137,7 @@ export const TextInput = ({
       onKeyDown={(event) => event.key === "Enter" && onSubmitEditing?.()}
       readOnly={!editable}
       ref={ref}
-      value={value}
+      {...(value === undefined ? { defaultValue } : { value })}
     />
   );
 };

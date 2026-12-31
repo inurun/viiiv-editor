@@ -129,7 +129,7 @@ const caption = (id: string, parent: string, shown: Text): UiNode => ({
 export const SPEAKER = "viiiv.plain-speaker";
 type Speaker = { id: string; name: Text; voices?: Record<string, string> };
 export const castOf = (settings: Ext) => settings[SPEAKER] as Speaker[] | undefined;
-const usualCast = [
+export const usualCast = [
   both("Narration", "ナレーション"),
   both("Speaker A", "話者 A"),
   both("Speaker B", "話者 B"),

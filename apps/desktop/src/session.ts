@@ -241,6 +241,16 @@ export function createSession(at: ScriptKey) {
     search: host.search,
     replace: async (query, replacement) =>
       (await run(() => host.replaceText(query, replacement, ver))) !== null,
+    async scriptText() {
+      // What is being typed belongs to it.
+      await ownSlots.commitAll();
+      return host.text();
+    },
+    previewText: host.previewText,
+    async applyText(text, base) {
+      await wait(() => host.applyText(text, base));
+      await reload().catch(report);
+    },
     async texts(ids) {
       error.set("");
       return host.rowTexts(ids).catch((reason: unknown) => {
