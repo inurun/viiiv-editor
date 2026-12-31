@@ -24,7 +24,8 @@ use crate::app::{App, Element, Result, Role, Screen};
 
 const BUNDLE_ID: &str = "jp.ai-j.AIVoice2";
 /// Flutter describes its screen only while an assistive app sets this. It breaks the first conversion of a
-/// Japanese input method in an empty field meanwhile (flutter/flutter#194199), so it must never stay on.
+/// Japanese input method in an empty field meanwhile (flutter/flutter#194199), so it must not stay on
+/// unless it was on before.
 const ENHANCED: &str = "AXEnhancedUserInterface";
 /// The window alone has at most 8, and the smallest dialog of the app more than this.
 const MIN_ELEMENTS: usize = 12;
@@ -182,9 +183,11 @@ impl Node {
     }
 }
 
-/// Switches the description of the screen off again, however this program ends.
+/// Leaves the description of the screen as it was, however this program ends.
 struct Enhanced {
     app: Node,
+    /// Such as for VoiceOver.
+    was_on: bool,
     /// Another process of this program. It does the same once this one is gone, even if it was killed.
     guard: Child,
 }
@@ -193,15 +196,16 @@ impl Enhanced {
     fn start(app: Node, pid: c_int) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
 
+        let was_on = app.is(ENHANCED);
         let guard = Command::new(std::env::current_exe()?)
-            .args([GUARD, &pid.to_string()])
+            .args([GUARD, &pid.to_string(), &was_on.to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             // What a terminal sends to stop this one must not reach it.
             .process_group(0)
             .spawn()?;
-        Ok(Self { app, guard })
+        Ok(Self { app, was_on, guard })
     }
 
     /// The app may say that it has failed although it has not, so the elements tell.
@@ -212,24 +216,24 @@ impl Enhanced {
 
 impl Drop for Enhanced {
     fn drop(&mut self) {
-        self.set(false);
+        self.set(self.was_on);
         drop(self.guard.stdin.take());
         let _ = self.guard.wait();
     }
 }
 
-/// The app to look after, if this is the other process.
-pub(crate) fn guarded(args: &[String]) -> Option<c_int> {
+/// The app to look after and what to leave it with, if this is the other process.
+pub(crate) fn guarded(args: &[String]) -> Option<(c_int, bool)> {
     match args {
-        [task, pid] if task == GUARD => pid.parse().ok(),
+        [task, pid, was_on] if task == GUARD => Some((pid.parse().ok()?, was_on.parse().ok()?)),
         _ => None,
     }
 }
 
 /// Waits until the process that has started this one is gone.
-pub(crate) fn guard(pid: c_int) {
+pub(crate) fn guard(pid: c_int, was_on: bool) {
     let _ = io::stdin().read_to_end(&mut Vec::new());
-    Node::of_app(pid).set(ENHANCED, false);
+    Node::of_app(pid).set(ENHANCED, was_on);
 }
 
 pub(crate) struct Mac {
@@ -478,13 +482,16 @@ mod tests {
     /// Changes only what the app tells assistive apps, so it also works while the screen is locked.
     #[test]
     #[ignore = "needs A.I.VOICE2"]
-    fn the_real_app_does_not_stay_enhanced() {
+    fn the_real_app_is_left_as_it_was() {
         let pid = find_app().unwrap();
         let app = Node::of_app(pid);
-        let enhanced = Enhanced::start(app.clone(), pid).unwrap();
-        enhanced.set(true);
-        assert!(app.is(ENHANCED));
-        drop(enhanced);
-        assert!(!app.is(ENHANCED));
+        for was_on in [true, false] {
+            app.set(ENHANCED, was_on);
+            let enhanced = Enhanced::start(app.clone(), pid).unwrap();
+            enhanced.set(!was_on);
+            assert_eq!(app.is(ENHANCED), !was_on);
+            drop(enhanced);
+            assert_eq!(app.is(ENHANCED), was_on);
+        }
     }
 }

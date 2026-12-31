@@ -20,6 +20,8 @@ pub(crate) fn failure(failure: Failure) -> Text {
         Failure::NoSound => no_sound(),
         Failure::TimedOut => timed_out(),
         Failure::File => no_file(),
+        Failure::OtherProject => other_project(),
+        Failure::SeveralSounds => several_sounds(),
     }
 }
 
@@ -140,6 +142,14 @@ viiiv_plugin::texts! {
     fn timed_out() = [
         "A.I.VOICE2 took too long. Check that no message is open there, then try again",
         "A.I.VOICE2 の処理が時間内に終わりませんでした。メッセージが出ていないか確認して、もう一度お試しください",
+    ];
+    fn other_project() = [
+        "Another project was opened in A.I.VOICE2 meanwhile, so this stopped. Try again without using A.I.VOICE2 meanwhile",
+        "処理中に A.I.VOICE2 で別のプロジェクトが開かれたため、中止しました。処理中は A.I.VOICE2 を操作せずに、もう一度お試しください",
+    ];
+    fn several_sounds() = [
+        "A.I.VOICE2 split the line into several files. In its application settings, turn off what splits a file on export",
+        "A.I.VOICE2 が 1 行の音声を複数のファイルに分けました。A.I.VOICE2 のアプリケーション設定で、書き出しの分割をオフにしてください",
     ];
     fn no_file() = ["The sound cannot be written on this PC", "この PC に音声を書き込めませんでした"];
 }

@@ -29,6 +29,9 @@ struct Fake {
     is_garbling: bool,
     uses_naming_rule: bool,
     is_silent: bool,
+    is_splitting: bool,
+    /// How many more screens are seen before somebody opens another project.
+    opens_in: Option<usize>,
     left: Duration,
     exported: Option<(String, String, Vec<String>)>,
 }
@@ -48,9 +51,22 @@ impl Fake {
             is_garbling: false,
             uses_naming_rule: true,
             is_silent: false,
+            is_splitting: false,
+            opens_in: None,
             left: Duration::ZERO,
             exported: None,
         }
+    }
+
+    fn open_another(&mut self) {
+        self.renew_project();
+        self.title = MINE.into();
+        self.text = "mine".into();
+        self.focused = None;
+    }
+
+    fn assert_own(&self) {
+        assert_ne!(self.title, MINE, "the project of somebody is changed");
     }
 
     fn change(&mut self) {
@@ -121,6 +137,14 @@ impl Fake {
 
 impl App for Fake {
     fn screen(&mut self) -> Result<Screen> {
+        match &mut self.opens_in {
+            Some(0) => {
+                self.opens_in = None;
+                self.open_another();
+            }
+            Some(left) => *left -= 1,
+            None => {}
+        }
         Ok(Screen {
             title: self.title.clone(),
             elements: self.elements(),
@@ -132,6 +156,7 @@ impl App for Fake {
     }
 
     fn press(&mut self, index: usize) -> Result<()> {
+        self.assert_own();
         self.focused = None;
         match &*self.elements()[index].label {
             EFFECTS => {
@@ -147,7 +172,10 @@ impl App for Fake {
                 self.exported = Some((name, self.text.clone(), effects));
                 if !self.is_silent {
                     let sound = wav::tests::wav(1, 16, &[1, 0]);
-                    fs::write(Path::new(&self.folder).join("001_a.wav"), sound).unwrap();
+                    fs::write(Path::new(&self.folder).join("001_a.wav"), &sound).unwrap();
+                    if self.is_splitting {
+                        fs::write(Path::new(&self.folder).join("002_b.wav"), sound).unwrap();
+                    }
                 }
             }
             other => panic!("{other}"),
@@ -156,6 +184,7 @@ impl App for Fake {
     }
 
     fn focus(&mut self, index: usize) -> Result<()> {
+        self.assert_own();
         if self.deaf > 0 {
             self.deaf -= 1;
         } else {
@@ -165,6 +194,7 @@ impl App for Fake {
     }
 
     fn replace_text(&mut self, text: &str) -> Result<()> {
+        self.assert_own();
         let Some(at) = self.focused else {
             return Ok(());
         };
@@ -185,11 +215,13 @@ impl App for Fake {
     }
 
     fn press_return(&mut self) -> Result<()> {
+        self.assert_own();
         self.focused = None;
         Ok(())
     }
 
     fn choose(&mut self, path: &[&str]) -> Result<bool> {
+        self.assert_own();
         if self.dialog.is_some() {
             return Ok(false);
         }
@@ -226,6 +258,8 @@ impl App for Fake {
         self.left = time;
     }
 }
+
+const MINE: &str = "/mine.aieprojx";
 
 type Change = fn(&mut Fake);
 
@@ -308,12 +342,34 @@ fn a_project_of_the_user_is_never_discarded() {
 }
 
 #[test]
+fn a_project_that_is_opened_meanwhile_is_never_changed() {
+    let tuned = Line {
+        dials: [None, Some(1.5), None, None],
+        ..line()
+    };
+    let mut failures = Vec::new();
+    // The first screen is of before the new project, which a saved one may give way to.
+    for screens in 1.. {
+        let mut app = Fake::new();
+        app.opens_in = Some(screens);
+        let result = spoken(&mut app, &tuned);
+        if app.opens_in.is_some() {
+            assert!(result.is_ok());
+            break;
+        }
+        assert_eq!((&*app.title, &*app.text), (MINE, "mine"), "{screens}");
+        failures.extend(result.err());
+    }
+    assert!(failures.contains(&Failure::OtherProject));
+}
+
+#[test]
 fn each_failure_has_its_reason_and_leaves_a_new_project() {
     let unknown = Line {
         styles: vec![("無い".into(), 1.0)],
         ..line()
     };
-    let cases: [(Change, Line, Failure); 5] = [
+    let cases: [(Change, Line, Failure); 6] = [
         (|_| {}, unknown, Failure::NoStyle),
         (
             |it| it.uses_naming_rule = false,
@@ -323,6 +379,7 @@ fn each_failure_has_its_reason_and_leaves_a_new_project() {
         (|it| it.is_garbling = true, line(), Failure::NotTyped),
         (|it| it.deaf = usize::MAX, line(), Failure::NotTyped),
         (|it| it.is_silent = true, line(), Failure::TimedOut),
+        (|it| it.is_splitting = true, line(), Failure::SeveralSounds),
     ];
     for (change, line, failure) in cases {
         let mut app = Fake::new();

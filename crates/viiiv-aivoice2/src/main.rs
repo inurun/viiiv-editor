@@ -25,8 +25,8 @@ enum Task {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(target_os = "macos")]
-    if let Some(pid) = mac::guarded(&args) {
-        mac::guard(pid);
+    if let Some((pid, was_on)) = mac::guarded(&args) {
+        mac::guard(pid, was_on);
         return ExitCode::SUCCESS;
     }
     match parse(&args).and_then(run) {

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use viiiv_aivoice2::Failure;
@@ -46,27 +46,31 @@ fn state(bytes: &[u8]) -> State {
     State::Unfinished
 }
 
+/// Several files are parts of the line, and one of them alone would lack the rest.
 pub(crate) fn sound(folder: &Path) -> Result<Option<Vec<u8>>> {
     let made = find(folder).map_err(|_| Failure::File)?;
-    match made.as_deref().map(state) {
-        Some(State::Whole) => Ok(made),
-        Some(State::Other) => Err(Failure::NoSound),
-        Some(State::Unfinished) | None => Ok(None),
+    let path = match &*made {
+        [] => return Ok(None),
+        [path] => path,
+        _ => return Err(Failure::SeveralSounds),
+    };
+    let bytes = fs::read(path).map_err(|_| Failure::File)?;
+    match state(&bytes) {
+        State::Whole => Ok(Some(bytes)),
+        State::Other => Err(Failure::NoSound),
+        State::Unfinished => Ok(None),
     }
 }
 
-/// The first WAV of a folder that only the app writes to. It may save texts next to it.
-fn find(folder: &Path) -> io::Result<Option<Vec<u8>>> {
-    for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|it| it.eq_ignore_ascii_case("wav"))
-        {
-            return fs::read(path).map(Some);
-        }
-    }
-    Ok(None)
+/// The WAVs of a folder that only the app writes to. It may save texts next to them.
+fn find(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let paths = fs::read_dir(folder)?.map(|entry| Ok(entry?.path()));
+    let is_wav = |path: &PathBuf| {
+        let extension = path.extension();
+        extension.is_some_and(|it| it.eq_ignore_ascii_case("wav"))
+    };
+    let paths: io::Result<Vec<_>> = paths.collect();
+    Ok(paths?.into_iter().filter(is_wav).collect())
 }
 
 #[cfg(test)]

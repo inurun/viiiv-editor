@@ -49,6 +49,8 @@ failures! {
     NoSound = 22, "A.I.VOICE2 made no WAV with 16 bits";
     TimedOut = 23, "A.I.VOICE2 took too long";
     File = 24, "the file cannot be written";
+    OtherProject = 25, "another project was opened in A.I.VOICE2 meanwhile";
+    SeveralSounds = 26, "A.I.VOICE2 split the line into several files";
 }
 
 impl Failure {

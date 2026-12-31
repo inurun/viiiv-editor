@@ -30,6 +30,7 @@ const FOCUS_ATTEMPTS: usize = 8;
 const TYPE_ATTEMPTS: usize = 2;
 const TYPED: Duration = Duration::from_millis(1_500);
 const SETTLE: Duration = Duration::from_millis(300);
+const QUIET: Duration = Duration::from_secs(1);
 const WORK_LIMIT: Duration = Duration::from_secs(110);
 const CLEAN_LIMIT: Duration = Duration::from_secs(10);
 
@@ -94,8 +95,10 @@ pub(crate) fn speak(app: &mut dyn App, line: &Line, folder: &Path) -> Result<Vec
         set_effects(app, line)?;
         export(app, path)?;
         loop {
-            if let Some(sound) = wav::sound(folder)? {
-                return Ok(sound);
+            if wav::sound(folder)?.is_some() {
+                // The app writes one file after another, so a second one may still follow.
+                app.wait(QUIET)?;
+                return wav::sound(folder)?.ok_or(Failure::NoSound);
             }
             app.wait(POLL)?;
         }
@@ -133,28 +136,46 @@ fn start(app: &mut dyn App) -> Result<()> {
     until(app, SCREEN, is_new)?.ok_or(Failure::UnknownScreen)
 }
 
+fn is_own(screen: &Screen) -> bool {
+    let title = screen.title.trim_end_matches(UNSAVED);
+    title.ends_with(NEW_TITLE)
+}
+
+/// Somebody may open another project at any time, so this comes right before every change.
+fn own(app: &mut dyn App) -> Result<Screen> {
+    let screen = app.screen()?;
+    if is_own(&screen) {
+        Ok(screen)
+    } else {
+        Err(Failure::OtherProject)
+    }
+}
+
 fn clean(app: &mut dyn App) -> Result<()> {
     app.renew()?;
-    if app.screen()?.find(Role::Button, CANCEL).is_some() {
-        press(app, CANCEL)?;
+    let screen = app.screen()?;
+    if !is_own(&screen) {
+        return Ok(());
+    }
+    if screen.find(Role::Button, CANCEL).is_some() {
+        press_own(app, CANCEL)?;
         app.wait(SETTLE)?;
     }
-    // Somebody may have opened another project meanwhile.
-    let is_own = |title: &str| title.trim_end_matches(UNSAVED).ends_with(NEW_TITLE);
-    let title = app.screen()?.title;
-    if !is_own(&title) || !title.ends_with(UNSAVED) {
+    let screen = app.screen()?;
+    if !is_own(&screen) || !screen.title.ends_with(UNSAVED) {
         return Ok(());
     }
     if !app.choose(&NEW_PROJECT)? {
         return Err(Failure::Busy);
     }
     until(app, SCREEN, |screen| screen.find(Role::Button, DISCARD))?.ok_or(Failure::Busy)?;
-    press(app, DISCARD)?;
+    press_own(app, DISCARD)?;
     let is_clean = |screen: &Screen| (!screen.title.ends_with(UNSAVED)).then_some(());
     until(app, SCREEN, is_clean)?.ok_or(Failure::Busy)
 }
 
 fn assign(app: &mut dyn App, position: usize) -> Result<bool> {
+    own(app)?;
     let item = format!("{position}番目のキャラクター");
     app.choose(&["キャラクター", "テキストブロックに割り当て", &item])
 }
@@ -186,14 +207,14 @@ fn set_effects(app: &mut dyn App, line: &Line) -> Result<()> {
     if line.styles.is_empty() && line.dials.iter().all(Option::is_none) {
         return Ok(());
     }
-    let styles = styles(&app.screen()?).ok_or(Failure::UnknownScreen)?;
+    let styles = styles(&own(app)?).ok_or(Failure::UnknownScreen)?;
     let dials = line.dials.iter().enumerate();
     let mut values: Vec<_> = dials.filter_map(|(at, it)| Some((at, (*it)?))).collect();
     for (name, value) in &line.styles {
         let at = styles.iter().position(|it| it == name);
         values.push((DIALS.len() + at.ok_or(Failure::NoStyle)?, *value));
     }
-    press(app, EFFECTS)?;
+    press_own(app, EFFECTS)?;
     let count = DIALS.len() + styles.len();
     let field = |screen: &Screen, at: usize| {
         let effects = screen.find(Role::Button, EFFECTS)?;
@@ -203,6 +224,7 @@ fn set_effects(app: &mut dyn App, line: &Line) -> Result<()> {
     until(app, SCREEN, |screen| field(screen, 0))?.ok_or(Failure::UnknownScreen)?;
     for (at, value) in values {
         type_into(app, &value.to_string(), |screen| field(screen, at))?;
+        own(app)?;
         app.press_return()?;
         app.wait(SETTLE)?;
     }
@@ -210,6 +232,7 @@ fn set_effects(app: &mut dyn App, line: &Line) -> Result<()> {
 }
 
 fn export(app: &mut dyn App, folder: &str) -> Result<()> {
+    own(app)?;
     if !app.choose(&EXPORT_ALL)? {
         return Err(Failure::Busy);
     }
@@ -228,7 +251,7 @@ fn export(app: &mut dyn App, folder: &str) -> Result<()> {
         return Err(Failure::NamingRule);
     }
     type_into(app, folder, field)?;
-    press(app, EXPORT)
+    press_own(app, EXPORT)
 }
 
 fn type_into(
@@ -240,6 +263,7 @@ fn type_into(
         if !focus(app, &field)? {
             continue;
         }
+        own(app)?;
         app.replace_text(text)?;
         let is_typed = |screen: &Screen| {
             let field = &screen.elements[field(screen)?];
@@ -255,7 +279,7 @@ fn type_into(
 /// The app often ignores the first time when another field had the focus.
 fn focus(app: &mut dyn App, field: impl Fn(&Screen) -> Option<usize>) -> Result<bool> {
     for _ in 0..FOCUS_ATTEMPTS {
-        let index = field(&app.screen()?).ok_or(Failure::UnknownScreen)?;
+        let index = field(&own(app)?).ok_or(Failure::UnknownScreen)?;
         app.focus(index)?;
         let has_focus = |screen: &Screen| {
             let field = &screen.elements[field(screen)?];
@@ -271,6 +295,13 @@ fn focus(app: &mut dyn App, field: impl Fn(&Screen) -> Option<usize>) -> Result<
 fn press(app: &mut dyn App, label: &str) -> Result<()> {
     let button = |screen: &Screen| screen.find(Role::Button, label);
     let index = until(app, SCREEN, button)?.ok_or(Failure::UnknownScreen)?;
+    app.press(index)
+}
+
+fn press_own(app: &mut dyn App, label: &str) -> Result<()> {
+    let button = |screen: &Screen| screen.find(Role::Button, label);
+    until(app, SCREEN, button)?.ok_or(Failure::UnknownScreen)?;
+    let index = button(&own(app)?).ok_or(Failure::UnknownScreen)?;
     app.press(index)
 }
 
