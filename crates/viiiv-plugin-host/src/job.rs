@@ -66,10 +66,10 @@ impl Job {
         }
     }
 
-    /// Blocks until the task ends or `limit` passes.
-    pub fn run(&self, limit: Duration) -> Result<String, Text> {
+    /// Blocks until the task ends or `limit` passes. A program that waits for its turn starts only if `is_wanted`.
+    pub fn run(&self, limit: Duration, is_wanted: impl Fn() -> bool) -> Result<String, Text> {
         match &self.task {
-            Task::Command(call) => call.run(limit),
+            Task::Command(call) => call.run(limit, is_wanted),
             Task::Http(call) => call.run(limit),
             Task::Export(_) | Task::Cloud(_) | Task::Check(_) => Err(texts::needs_the_host()),
         }

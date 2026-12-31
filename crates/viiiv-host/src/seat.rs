@@ -834,7 +834,7 @@ impl Seat {
             let start = Instant::now();
             let output = match job.export() {
                 Some(export) => seat.export(&target, ticket, export, &cause),
-                None => seat.run(&job),
+                None => seat.run(&target, ticket, &key, &job, &cause),
             };
             let is_latest = seat.is_latest(&target, ticket, &key);
             let (is_ok, ms) = (output.is_ok(), start.elapsed().as_millis());
@@ -878,10 +878,18 @@ impl Seat {
         });
     }
 
-    fn run(&self, job: &Job) -> Reported<String> {
+    fn run(
+        &self,
+        target: &Target,
+        ticket: u64,
+        key: &JobKey,
+        job: &Job,
+        cause: &Cause,
+    ) -> Reported<String> {
+        let is_wanted = || self.is_latest(target, ticket, key) && cause.permit.run(|| ()).is_ok();
         match job.cloud() {
             Some(call) => self.0.desk.call_cloud(call),
-            None => job.run(JOB_LIMIT),
+            None => job.run(JOB_LIMIT, is_wanted),
         }
     }
 

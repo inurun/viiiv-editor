@@ -65,7 +65,8 @@ impl TryFrom<String> for ProgramPath {
     fn try_from(text: String) -> std::result::Result<Self, Text> {
         let path = Path::new(&text);
         // Even looking at a path of another PC would send it the credentials of this user on Windows.
-        let is_remote = text.starts_with("//") || text.starts_with(r"\\");
+        // Windows takes both separators, also mixed.
+        let is_remote = text.replace('/', r"\").starts_with(r"\\");
         let file = path.file_name().and_then(|name| name.to_str());
         if path.is_absolute() && !is_remote && file.is_some_and(is_portable_name) {
             Ok(Self(text))
@@ -580,6 +581,12 @@ mod tests {
         settings.approve(&manifest, &manifest.capabilities).unwrap();
         assert_eq!(settings.grant(&manifest).scope(&manifest), None);
 
+        for remote in ["//pc/talk", r"\\pc/talk", r"/\pc/talk", r"\/pc/talk"] {
+            assert!(
+                ProgramPath::try_from(remote.to_owned()).is_err(),
+                "{remote}"
+            );
+        }
         symlink("/bin/sh", dir.path().join("link")).unwrap();
         let link = dir.path().join("link").display().to_string();
         let missing = dir.path().join("missing").display().to_string();

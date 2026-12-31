@@ -92,6 +92,10 @@ impl Programs {
         turns.entry(program.to_owned()).or_default().clone()
     }
 
+    fn is_over(&self) -> bool {
+        lock(&self.running).is_over
+    }
+
     /// Ends all programs and starts no other. One that hangs would stay after the Host and block the next run.
     pub(crate) fn stop(&self) {
         let mut running = lock(&self.running);
@@ -188,7 +192,12 @@ impl CommandCall {
 
     /// Blocks until the program exits or `limit` passes, without the time that others take before it.
     /// Returns its standard output, or nothing if it makes a file.
-    pub(crate) fn run(&self, limit: Duration) -> std::result::Result<String, Text> {
+    /// `is_wanted` is asked before each start, since much can change while others take their turns.
+    pub(crate) fn run(
+        &self,
+        limit: Duration,
+        is_wanted: impl Fn() -> bool,
+    ) -> std::result::Result<String, Text> {
         let Some(turns) = self.command.turns else {
             return self.run_once(limit).map_err(Stop::reason);
         };
@@ -205,6 +214,9 @@ impl CommandCall {
             }
             if let Some(last) = *last {
                 sleep((last + pause).saturating_duration_since(Instant::now()));
+            }
+            if self.programs.is_over() || !is_wanted() {
+                return Err(texts::not_wanted());
             }
             let left = deadline.saturating_duration_since(Instant::now());
             let result = self.run_once(limit_once.min(left));
@@ -457,7 +469,7 @@ mod tests {
             work: work.path().join("work"),
             programs: Arc::default(),
         };
-        let result = call.run(Duration::from_millis(300));
+        let result = call.run(Duration::from_millis(300), || true);
         assert_eq!(fs::read_dir(&call.work).unwrap().count(), 0);
         result
     }
@@ -534,7 +546,10 @@ mod tests {
             ..TURNS
         };
         let start = Instant::now();
-        assert_eq!(script.call(turns, "a/b.wav").run(LIMIT).unwrap(), "");
+        assert_eq!(
+            script.call(turns, "a/b.wav").run(LIMIT, || true).unwrap(),
+            ""
+        );
         // The third run is ended before its limit, since its file does not change anymore.
         let passed = start.elapsed().as_millis();
         assert!((1_600..2_300).contains(&passed), "{passed}");
@@ -544,7 +559,7 @@ mod tests {
         assert_eq!(script.left("made/a"), ["b.wav"]);
         assert!(script.left("work").is_empty());
 
-        script.call(turns, "a/b.wav").run(LIMIT).unwrap();
+        script.call(turns, "a/b.wav").run(LIMIT, || true).unwrap();
         assert_eq!(script.log().matches("start").count(), 4, "it is there");
     }
 
@@ -558,7 +573,7 @@ mod tests {
         };
         let start = Instant::now();
         std::thread::scope(|scope| {
-            let run = scope.spawn(|| script.call(turns, "a").run(LIMIT));
+            let run = scope.spawn(|| script.call(turns, "a").run(LIMIT, || true));
             while script.log().is_empty() {
                 sleep(EXIT_POLL);
             }
@@ -572,6 +587,23 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn nobody_starts_a_program_that_is_not_wanted_anymore() {
+        let script = Script::new("late", "false");
+        let is_wanted = || script.log().is_empty();
+        std::thread::scope(|scope| {
+            for name in ["a", "b", "c"] {
+                let run = || script.call(TURNS, name).run(LIMIT, is_wanted);
+                scope.spawn(move || assert!(run().is_err()));
+            }
+        });
+        assert_eq!(script.log(), "start end ", "neither a retry nor the others");
+        script.programs.stop();
+        assert!(script.call(TURNS, "d").run(LIMIT, || true).is_err());
+        assert_eq!(script.log(), "start end ");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn nothing_is_left_of_a_program_that_never_succeeds() {
         for (name, then, reason) in [
             ("fails", "echo half > $1; false", "1"),
@@ -580,7 +612,7 @@ mod tests {
             ("links", "ln -s /etc/hosts $1", "no file"),
         ] {
             let script = Script::new(name, then);
-            let error = script.call(TURNS, "a.wav").run(LIMIT).unwrap_err();
+            let error = script.call(TURNS, "a.wav").run(LIMIT, || true).unwrap_err();
             assert!(error.get("en").contains(reason), "{name}: {error:?}");
             assert_eq!(script.log().matches("start").count(), 3, "{name}");
             assert!(script.left("made").is_empty(), "{name}");
@@ -595,7 +627,7 @@ mod tests {
         let start = Instant::now();
         std::thread::scope(|scope| {
             for name in ["a", "b", "c", "c"] {
-                scope.spawn(|| script.call(TURNS, name).run(LIMIT).unwrap());
+                scope.spawn(|| script.call(TURNS, name).run(LIMIT, || true).unwrap());
             }
         });
         assert_eq!(script.log(), "start end start end start end ");
@@ -603,7 +635,7 @@ mod tests {
 
         let mut missing = script.call(TURNS, "d");
         missing.chosen = Some(script.dir.path().join("missing"));
-        let error = missing.run(LIMIT).unwrap_err();
+        let error = missing.run(LIMIT, || true).unwrap_err();
         assert!(error.get("en").contains("“alone”"), "{error:?}");
     }
 

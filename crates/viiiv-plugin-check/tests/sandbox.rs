@@ -186,7 +186,7 @@ fn an_approved_command_runs_only_as_declared() {
         assert!(matches!(run(flaw), Err(Error::InvalidRequest(_))));
     }
     let reply = run("none").unwrap();
-    let output = reply.jobs[0].run(Duration::from_secs(30)).unwrap();
+    let output = reply.jobs[0].run(Duration::from_secs(30), || true).unwrap();
     assert_eq!(output.trim(), "voice");
 }
 

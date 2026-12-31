@@ -181,6 +181,25 @@ fn voicepeak_runs_only_once_approved_and_only_as_a_program_that_a_person_chose()
 }
 
 #[test]
+fn lines_that_wait_for_voicepeak_are_not_spoken_once_access_is_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Cli::new();
+    let client = Client::start(dir.path()).with_voicepeak(&cli);
+    // The first one is tried again, so the others wait for longer than this test takes to revoke.
+    for text in ["壊れる", "二", "三"] {
+        let row = client.line_of("f", text);
+        client.press(row, "synthesize").unwrap();
+    }
+    while cli.spoken() == 0 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let revoke = |settings: &mut Settings, manifest: &Manifest| settings.revoke(manifest);
+    client.desk.decide(&client.plugin, revoke).unwrap();
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert_eq!(cli.spoken(), 1);
+}
+
+#[test]
 fn lines_of_voicepeak_are_made_one_by_one_and_exported_with_other_engines() {
     let dir = tempfile::tempdir().unwrap();
     let client = Client::start(dir.path());

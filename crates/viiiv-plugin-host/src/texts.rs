@@ -159,6 +159,7 @@ crate::texts! {
         "refused: this program could run any other",
         "ほかのプログラムを何でも実行できてしまうため、このプログラムは使えません",
     ];
+    pub(crate) fn not_wanted() = ["this is not needed anymore", "この処理は不要になりました"];
     pub(crate) fn no_file_made() = ["the program made no file", "プログラムがファイルを作りませんでした"];
     pub(crate) fn command_failed(status: &str) = [
         status,

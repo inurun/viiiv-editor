@@ -134,7 +134,7 @@ impl Seat {
                     let mut reply = wait(asked)?;
                     self.skip(target, ticket, reply.skipped)?;
                     if let Some(job) = reply.jobs.pop() {
-                        let output = self.run(&job);
+                        let output = self.run(target, ticket, key, &job, cause);
                         if !self.is_latest(target, ticket, key) {
                             return Ok(false);
                         }
