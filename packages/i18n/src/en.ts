@@ -566,7 +566,8 @@ export const en = {
     named: "Speaker: text",
     namedNote: "A line with its speaker",
     unnamed: ": text",
-    unnamedNote: "A line without a speaker. Only a text with a colon needs the first one",
+    unnamedNote:
+      "A line without a speaker. The first colon is needed only if the text has a colon, begins with # or |, or is empty",
     next: "| text",
     nextNote: "The next line of the text above",
     section: "# Heading",

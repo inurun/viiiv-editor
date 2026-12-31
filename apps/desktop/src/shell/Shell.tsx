@@ -48,6 +48,13 @@ export function Shell({ model }: { model: Model }) {
   const [bottom, setBottom] = useState<BottomTab | null>(isWide ? "timeline" : null);
   const [isFinding, setIsFinding] = useState(false);
   const [isEditingText, setIsEditingText] = useState(false);
+  const shown = workspace && nameOf(workspace.at);
+  const [before, setBefore] = useState(shown);
+  // The text that was open is not that of the next Script.
+  if (shown !== before) {
+    setBefore(shown);
+    setIsEditingText(false);
+  }
   const [isSettingUp, setIsSettingUp] = useState(false);
   const [creating, setCreating] = useState<Start | null>(null);
 

@@ -48,7 +48,7 @@ function TextSheet({ workspace, isOnline, close }: Props & { close: () => void }
   const t = useWords();
   const action = useAction();
   const editing = useScriptText(workspace, { ...action, close });
-  const { text, isChanged } = editing;
+  const { original, isChanged } = editing;
   const leave = () =>
     isChanged ? confirm(t.discard, t.asText.discardNote, close, t.asText.discardTitle) : close();
 
@@ -75,7 +75,7 @@ function TextSheet({ workspace, isOnline, close }: Props & { close: () => void }
           )}
           <Checked editing={editing} />
         </ScrollView>
-        {text === null ? (
+        {original === null ? (
           action.isPending && <Text>{t.loading}</Text>
         ) : (
           // It keeps a long text by itself, which would be slow to send back with each letter.
@@ -83,7 +83,7 @@ function TextSheet({ workspace, isOnline, close }: Props & { close: () => void }
             accessibilityLabel={t.asText.text}
             autoCapitalize="none"
             autoCorrect={false}
-            defaultValue={text}
+            defaultValue={original}
             editable={!action.isPending}
             multiline
             onChangeText={editing.setText}

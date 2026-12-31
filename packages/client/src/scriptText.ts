@@ -111,6 +111,8 @@ export function useScriptText(
   return {
     // Null until it is there.
     text: opened && text,
+    // As it was at first, for a field that keeps what is typed by itself.
+    original: opened?.text ?? null,
     setText,
     isChanged: opened !== null && text !== opened.text,
     plan,

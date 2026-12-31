@@ -569,7 +569,8 @@ export const ja: Catalog = {
     named: "話者名：台詞",
     namedNote: "話者のいる行",
     unnamed: "：台詞",
-    unnamedNote: "話者のいない行。先頭のコロンは、台詞にコロンがあるときだけ必要です",
+    unnamedNote:
+      "話者のいない行。先頭のコロンは、台詞にコロンがあるとき、# か | で始まるとき、空のときだけ必要です",
     next: "| 続き",
     nextNote: "上の台詞の次の行",
     section: "# 見出し",

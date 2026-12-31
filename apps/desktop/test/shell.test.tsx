@@ -225,6 +225,15 @@ test("the whole Script is changed as one text after a look, and undone at once",
   await isOpened();
   await press("Cancel", dialog());
   expect(dialog()).toBeNull();
+
+  // The dialog of one Script does not open again in another one or later.
+  await press("Edit as text");
+  await isOpened();
+  for (const script of ["default", "第1話"]) {
+    await press(script);
+    await hasRows(script === "default" ? 4 : 3);
+    expect(dialog()).toBeNull();
+  }
 });
 
 test("speakers are searched among the voices, or added by a name", async () => {
