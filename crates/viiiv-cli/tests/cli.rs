@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use viiiv_core::{Durability, RowId, Script, Ver};
-use viiiv_host::{Change, Desk, Role, ScriptKey, Session, take_commands};
+use viiiv_host::{Change, Claim, Desk, Role, ScriptKey, Session, take_commands};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -73,8 +73,9 @@ impl Cli {
 
     /// The app without its windows.
     fn app(&self) -> Arc<Desk> {
+        let claim = Claim::wait(self.dir.path());
         let desk = Arc::new(Desk::new(self.dir.path().to_owned()));
-        take_commands(&desk, self.dir.path().to_owned());
+        take_commands(&desk, self.dir.path().to_owned(), claim);
         let deadline = Instant::now() + WAIT;
         while !self.dir.path().join("host.json").exists() {
             assert!(Instant::now() < deadline, "no command is taken");

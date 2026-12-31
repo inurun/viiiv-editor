@@ -21,7 +21,7 @@ pub use assets::{Asset, Assets};
 pub use command::{Command, Failure, FailureKind, Work};
 pub use desk::{Desk, MAX_OPEN_SCRIPTS, Reported, Store};
 pub use keybindings::Keybindings;
-pub use local::{perform, take_commands};
+pub use local::{Claim, perform, take_commands};
 pub use notes::{
     CheckState, CheckView, Chosen, ListedNote, NoteFilter, NoteKind, NoteView, NotesPage,
     NotesQuery, Review, SkippedView,

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod browser;
+mod gate;
 mod joined;
 mod log;
 mod texts;
@@ -8,7 +9,9 @@ mod update;
 mod windows;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -17,7 +20,7 @@ use tauri::ipc::{Channel, Invoke, Response};
 use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
-    Account, AccountView, App, Assets, Chosen, Desk, ExportView, Heard, Keybindings, Match,
+    Account, AccountView, App, Assets, Chosen, Claim, Desk, ExportView, Heard, Keybindings, Match,
     NotesPage, NotesQuery, Panel, Permit, Person, ProjectId, ProjectView, Reported, ScriptId,
     ScriptKey, ScriptView, Servers, SlotsChange, Store, VoicesView, Window,
 };
@@ -26,6 +29,7 @@ use viiiv_plugin_host::{
 };
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
 
+use crate::gate::Gate;
 use crate::joined::{Joined, JoinedHost, JoinedName};
 use crate::windows::{News, Subject, Windows, author};
 
@@ -959,11 +963,42 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
     ]
 }
 
+/// Everything that touches the data of the app. No command of another process works on it meanwhile.
+fn start(app: &AppHandle, dir: &Path, claim: Option<Claim>) -> Result<(), Box<dyn Error>> {
+    let version = app.package_info().version.to_string();
+    let updates = update::updates(app);
+    let mut desk = Desk::new(dir.to_owned()).with_app(App::new(&version, updates));
+    // A release must not follow it, because a catalog can make any plugin look official.
+    if cfg!(debug_assertions)
+        && let Ok(catalog) = std::env::var("VIIIV_CATALOG_URL")
+    {
+        desk = desk.with_catalog(catalog);
+    }
+    let desk = Arc::new(desk);
+    let servers = Servers {
+        auth: &server("VIIIV_AUTH_URL", Servers::OFFICIAL.auth),
+        api: &server("VIIIV_API_URL", Servers::OFFICIAL.api),
+    };
+    let account = Account::open(dir, servers, Box::new(|url: &str| browser::open(url)))?;
+    desk.use_account(account.clone());
+    let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
+    app.manage(Remote::start(desk.clone(), account.clone(), &relay, dir)?);
+    windows::follow_names(app, &desk);
+    viiiv_host::take_commands(&desk, dir.to_owned(), claim);
+    app.manage(Joined::new(dir));
+    app.manage(Keybindings::new(dir));
+    app.manage(account);
+    app.manage(desk);
+    Ok(())
+}
+
 fn main() -> tauri::Result<()> {
-    let commands = commands();
+    let commands = Arc::new(commands());
+    let gate = Arc::new(Gate::<Invoke>::closed());
+    let (waiting, answer) = (gate.clone(), commands.clone());
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             let logging = log::start(&app.path().app_log_dir()?);
             if let Err(error) = logging {
                 eprintln!("no log: {error}");
@@ -971,30 +1006,20 @@ fn main() -> tauri::Result<()> {
             let version = app.package_info().version.to_string();
             tracing::info!(version, "app started");
             let dir = app.path().app_data_dir()?;
-            let updates = update::updates(app.handle());
-            let mut desk = Desk::new(dir.clone()).with_app(App::new(&version, updates));
-            // A release must not follow it, because a catalog can make any plugin look official.
-            if cfg!(debug_assertions)
-                && let Ok(catalog) = std::env::var("VIIIV_CATALOG_URL")
-            {
-                desk = desk.with_catalog(catalog);
-            }
-            let desk = Arc::new(desk);
-            let servers = Servers {
-                auth: &server("VIIIV_AUTH_URL", Servers::OFFICIAL.auth),
-                api: &server("VIIIV_API_URL", Servers::OFFICIAL.api),
-            };
-            let account = Account::open(&dir, servers, Box::new(|url: &str| browser::open(url)))?;
-            desk.use_account(account.clone());
-            let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
-            app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
-            windows::follow_names(app.handle(), &desk);
-            viiiv_host::take_commands(&desk, dir.clone());
-            app.manage(Joined::new(&dir));
-            app.manage(Keybindings::new(&dir));
             app.manage(Windows::default());
-            app.manage(account);
-            app.manage(desk);
+            let app = app.handle().clone();
+            // A command may work on the data for minutes, and the windows must not hang meanwhile.
+            std::thread::spawn(move || {
+                if let Err(error) = start(&app, &dir, Claim::wait(&dir)) {
+                    tracing::error!(%error, "app not started");
+                    eprintln!("not started: {error}");
+                    app.exit(1);
+                    return;
+                }
+                for invoke in waiting.open() {
+                    answer(invoke);
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1005,7 +1030,7 @@ fn main() -> tauri::Result<()> {
         .invoke_handler(move |invoke| {
             let label = invoke.message.webview_ref().label();
             if windows::may_call(label, invoke.message.command()) {
-                return commands(invoke);
+                return gate.pass(invoke).is_none_or(|invoke| commands(invoke));
             }
             invoke.resolver.reject(texts::not_for_window());
             true
