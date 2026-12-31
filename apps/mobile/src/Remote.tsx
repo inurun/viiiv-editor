@@ -1,11 +1,13 @@
 import { useValue } from "@viiiv/client";
 import { currentWords, useWords } from "@viiiv/i18n";
 import type { RemoteHost } from "@viiiv/remote";
+import type { ReactNode } from "react";
 import { Alert, Button, StyleSheet, Text, View } from "react-native";
 
 import { AccountButton } from "./AccountView";
 import { forget } from "./connection";
 import { Editor } from "./Editor";
+import { useIsTyping } from "./keyboard";
 import { LanguageButton } from "./LanguageButton";
 import { ScriptButton } from "./ScriptPicker";
 import { StoreButton } from "./StoreView";
@@ -24,21 +26,39 @@ export function Remote({ host }: { host: RemoteHost }) {
   const access = useValue(host.access);
   const workspace = useValue(host.workspace);
   const notice = useValue(host.notice);
+  const isTyping = useIsTyping() && workspace !== null;
   const isOnline = state === "online";
   const isOwner = access?.role === "owner";
 
   return (
     <>
-      <View style={styles.status}>
-        <Text accessibilityLiveRegion="polite" style={styles.state}>
-          {isOnline && access ? t.aside(t.mobile.online, t.roles[access.role]) : t.mobile[state]}
-        </Text>
-        {isOwner && <AccountButton host={host} isOnline={isOnline} />}
-        {isOwner && <StoreButton host={host} isOnline={isOnline} />}
-        <LanguageButton />
-        <Button onPress={state === "refused" ? forget : confirm} title={t.mobile.unpair} />
-      </View>
-      {access && <ScriptButton host={host} isOnline={isOnline} />}
+      {/* The keyboard leaves too little room for the rows otherwise. */}
+      {!isTyping && (
+        <View style={styles.status}>
+          <Text accessibilityLiveRegion="polite" style={styles.state}>
+            {isOnline
+              ? access
+                ? t.aside(t.mobile.online, t.roles[access.role])
+                : t.mobile.online
+              : state === "connecting" && !access
+                ? t.mobile.connecting
+                : t.mobile.notConnected}
+          </Text>
+          {isOwner && <AccountButton host={host} isOnline={isOnline} />}
+          {isOwner && <StoreButton host={host} isOnline={isOnline} />}
+          <LanguageButton />
+          {state !== "refused" && <Button onPress={confirm} title={t.mobile.unpair} />}
+        </View>
+      )}
+      {state === "connecting" && access && (
+        <Banner note={t.mobile.reconnectNote} title={t.join.connecting} />
+      )}
+      {state === "refused" && (
+        <Banner note={t.mobile.refused} title={t.join.refused}>
+          <Button onPress={forget} title={t.mobile.pairAgain} />
+        </Banner>
+      )}
+      {access && !isTyping && <ScriptButton host={host} isOnline={isOnline} />}
       {notice !== "" && (
         <Text accessibilityRole="alert" style={styles.notice}>
           {t.say(notice)}
@@ -58,9 +78,27 @@ export function Remote({ host }: { host: RemoteHost }) {
   );
 }
 
+const Banner = ({
+  title,
+  note,
+  children,
+}: {
+  title: string;
+  note: string;
+  children?: ReactNode;
+}) => (
+  <View accessibilityRole="alert" style={styles.banner}>
+    <Text style={styles.title}>{title}</Text>
+    <Text>{note}</Text>
+    {children}
+  </View>
+);
+
 const styles = StyleSheet.create({
   status: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", paddingLeft: 8 },
-  state: { flex: 1 },
+  state: { flexGrow: 1 },
+  banner: { padding: 8, gap: 2, backgroundColor: "#fff1d6" },
+  title: { fontWeight: "bold" },
   notice: { padding: 8, color: "crimson" },
   empty: { padding: 8 },
 });

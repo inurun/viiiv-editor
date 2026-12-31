@@ -20,9 +20,12 @@ type Option = { value: string | null; label: string };
 
 export function Select({
   node,
+  none,
   slots,
 }: {
   node: Extract<UiNode, { kind: "select" }>;
+  // What it says while nothing is chosen.
+  none: string;
   slots: Slots;
 }) {
   const t = useWords();
@@ -30,7 +33,7 @@ export function Select({
   const [isOpen, setIsOpen] = useState(false);
   const value = slot ? slot.value : node.value;
   const chosen = node.options.find((option) => option.value === value) ?? {
-    label: t.none,
+    label: none,
   };
 
   function choose(next: string | null) {

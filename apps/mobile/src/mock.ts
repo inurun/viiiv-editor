@@ -1,4 +1,7 @@
 import {
+  arrange,
+  createEdits,
+  createHeld,
   createPanels,
   createPeople,
   createRows,
@@ -6,123 +9,272 @@ import {
   createValue,
   NO_HISTORY,
   NO_REVIEW,
+  sendTime,
   slotTarget,
+  TOP,
   type Kind,
+  type NewSpeaker,
   type Panel,
+  type PluginPanel,
   type Row,
   type SurfaceView,
+  type Time,
   type Workspace,
 } from "@viiiv/client";
-import { currentWords, everywhere, type Text } from "@viiiv/i18n";
-import { accentTree, createSlots, type AccentLine } from "@viiiv/ui-tree";
+import { currentWords, everywhere, textOf, type Text } from "@viiiv/i18n";
+import {
+  accentTree,
+  type AccentLine,
+  type Slots,
+  type SlotValue,
+  type UiNode,
+} from "@viiiv/ui-tree";
 
 import { tracer } from "./trace";
 
 const ROW_COUNT = 50_000;
 const ROUND_TRIP_MS = 200;
+const MAX_MATCHES = 100;
+const CONFLICT = "another device changed this first";
 
-type Line = AccentLine & { kind: Kind };
-type Step = () => Step;
+type Line = AccentLine & { kind: Kind; time?: Time; speaker?: string | undefined };
+type Speaker = { id: string; name: string };
+// `lines` has only those that are not as they were at first. Nothing in a state changes, so undo goes back to an old one.
+type State = {
+  ids: readonly number[];
+  lines: ReadonlyMap<number, Line>;
+  cast: readonly Speaker[];
+};
 
 const arrive = () => new Promise((resolve) => setTimeout(resolve, ROUND_TRIP_MS));
 
+const root = { id: "root", parent: null, kind: "stack", direction: "row" } as const;
+
+const plugin = (id: string, tree: UiNode[]): PluginPanel => ({
+  plugin: id,
+  tree,
+  error: null,
+  isStopped: false,
+  isBusy: false,
+});
+
+const voiceTree = (): UiNode[] => [
+  root,
+  ...["C", "D"].map((name): UiNode => ({
+    id: `voice:${name}`,
+    parent: "root",
+    kind: "text",
+    text: name,
+  })),
+];
+
+const valueOf = (slot: string, value: SlotValue): Partial<Line> => ({
+  [slot]: slot === "speaker" ? (value as readonly string[] | null)?.[0] : (value ?? undefined),
+});
+
 // Stands in for a Host while there is none to connect to.
 export function createMock() {
-  const ids = Array.from({ length: ROW_COUNT }, (_, at) => at + 1);
-  const lines = new Map<number, Line>();
+  let state: State = {
+    ids: Array.from({ length: ROW_COUNT }, (_, at) => at + 1),
+    lines: new Map(),
+    cast: [
+      { id: "a", name: "A" },
+      { id: "b", name: "B" },
+    ],
+  };
+  let nextId = ROW_COUNT + 1;
+  let ver = 0;
+  // When somebody else changed the text of a row last.
+  const changedAt = new Map<number, number>();
+  let undo: State[] = [];
+  let redo: State[] = [];
+  let range = { start: 0, count: 100 };
   const rows = createRows<Row>();
   const selection = createSelection(1);
   const people = createPeople();
-  const panels = createPanels(selection, () => void arrive().then(refresh));
+  const later = () => void arrive().then(refresh);
+  const panels = createPanels(selection, later);
+  const held = createHeld(later);
   const waiting = createValue(0);
   const error = createValue<Text>("");
   const history = createValue(NO_HISTORY);
-  let range = { start: 0, count: 100 };
-  let undo: Step[] = [];
-  let redo: Step[] = [];
 
   const line = (id: number): Line =>
-    lines.get(id) ?? { id, kind: "line", text: currentWords().mobile.mockLine(id) };
+    state.lines.get(id) ?? { id, kind: "line", text: currentWords().mobile.mockLine(id) };
 
   function row(id: number): Row {
-    const { kind, text } = line(id);
-    return { id, kind, text };
+    const { kind, text, time } = line(id);
+    return { id, kind, text, ...(time && { time }) };
   }
 
   function refresh() {
+    const { ids } = state;
+    const known = new Set(ids);
+    held.leave(held.take().filter((id) => !known.has(id)));
     const { start, count } = range;
     const selected = selection.get();
-    const pinned = selected === null ? undefined : row(selected);
+    if (selected !== null && !known.has(selected)) selection.select(null);
+    const pinned = selection.get();
     const shown = ids.slice(start, start + count).map(row);
-    rows.load({ start, total: ids.length, rows: shown, pinned: pinned ? [pinned] : [] });
+    rows.load({ start, total: ids.length, rows: shown, pinned: pinned ? [row(pinned)] : [] });
     for (const view of panels.wanted()) panels.receive(view, panelOf(view));
   }
 
-  function panelOf(view: SurfaceView): Panel {
-    if (view.surface !== "inspector") return { ver: 0, view, row: null, plugins: [] };
-    const tree = accentTree(line(view.row!));
-    const plugin = { plugin: "mock", tree, error: null, isStopped: false, isBusy: false };
-    return { ver: 0, view, row: row(view.row!), plugins: [plugin] };
+  function speakerTree({ speaker }: Line): UiNode[] {
+    const options = state.cast.map(({ id, name }) => ({ value: id, label: name }));
+    const values = options.some(({ value }) => value === speaker) ? [speaker!] : [];
+    const label = currentWords().speakers;
+    return [
+      root,
+      {
+        id: "speaker",
+        parent: "root",
+        kind: "toggle-group",
+        slot: "speaker",
+        label,
+        values,
+        options,
+        isMultiple: false,
+      },
+    ];
   }
+
+  function markTree({ speaker }: Line): UiNode[] {
+    const name = state.cast.find(({ id }) => id === speaker)?.name;
+    return [
+      root,
+      ...(name ? [{ id: "name", parent: "root", kind: "text", text: name } as const] : []),
+    ];
+  }
+
+  const castTree = (): UiNode[] => [
+    { ...root, direction: "column" },
+    ...state.cast.map(({ id, name }): UiNode => ({
+      id: `name:${id}`,
+      parent: "root",
+      kind: "text-field",
+      slot: `name:${id}`,
+      label: name,
+      value: name,
+      placeholder: "",
+      isMultiline: false,
+    })),
+    { id: "add", parent: "root", kind: "button", label: currentWords().add, action: "add" },
+  ];
+
+  function pluginsAt({ surface, row: id }: SurfaceView): PluginPanel[] {
+    if (surface === "speaker-picker") {
+      return [plugin("mock-cast", castTree()), plugin("mock-voices", voiceTree())];
+    }
+    if (id === null || line(id).kind === "section") return [];
+    if (surface === "line-form") return [plugin("mock-cast", speakerTree(line(id)))];
+    if (surface === "line-row") return [plugin("mock-cast", markTree(line(id)))];
+    if (surface !== "inspector") return [];
+    // A slot has the same name in every line, so that several lines can be changed at once.
+    const tree = accentTree(line(id)).map((node) =>
+      "slot" in node ? { ...node, slot: node.slot.split(":")[0]! } : node,
+    );
+    return [plugin("mock", tree)];
+  }
+
+  const panelOf = (view: SurfaceView): Panel => ({
+    ver,
+    view,
+    row: view.row === null ? null : row(view.row),
+    plugins: pluginsAt(view),
+  });
 
   function request(run: () => void) {
     const send = async () => {
       waiting.set(waiting.get() + 1);
       await arrive();
       waiting.set(waiting.get() - 1);
-      run();
-      refresh();
+      try {
+        run();
+      } finally {
+        refresh();
+      }
     };
     return tracer ? tracer.measure("host.commit", send, { delayMs: ROUND_TRIP_MS }) : send();
   }
 
-  const replace =
-    (next: Line): Step =>
-    () => {
-      const previous = line(next.id);
-      lines.set(next.id, next);
-      return replace(previous);
-    };
-
-  const insert =
-    (at: number, added: readonly number[]): Step =>
-    () => {
-      ids.splice(at, 0, ...added);
-      return remove(added);
-    };
-
-  // Removes rows that follow each other.
-  const remove =
-    (removed: readonly number[]): Step =>
-    () => {
-      const at = ids.indexOf(removed[0]!);
-      ids.splice(at, removed.length);
-      if (removed.some((id) => id === selection.get())) selection.select(null);
-      return insert(at, removed);
-    };
+  async function attempt(run: () => void) {
+    error.set("");
+    try {
+      await request(run);
+      return true;
+    } catch (reason) {
+      error.set(textOf(reason));
+      return false;
+    }
+  }
 
   const remember = () => history.set({ canUndo: undo.length > 0, canRedo: redo.length > 0 });
 
-  function edit(step: Step) {
-    undo.push(step());
+  function edit(next: Partial<State>) {
+    undo.push(state);
     redo = [];
+    state = { ...state, ...next };
+    ver++;
     remember();
   }
 
-  function replay(from: Step[], to: Step[]) {
-    const step = from.pop();
-    if (step) to.push(step());
+  function replay(from: State[], to: State[]) {
+    const next = from.pop();
+    if (!next) return;
+    to.push(state);
+    state = next;
+    ver++;
     remember();
   }
 
-  const slots = createSlots((key, value) =>
-    request(() => {
+  const withLines = (changed: readonly Line[]) =>
+    new Map([...state.lines, ...changed.map((next) => [next.id, next] as const)]);
+
+  const change = (ids: readonly number[], next: Partial<Line>) =>
+    edit({ lines: withLines(ids.map((id) => ({ ...line(id), ...next }))) });
+
+  function insertAt(at: number, added: readonly Line[]) {
+    const ids = state.ids.toSpliced(at, 0, ...added.map(({ id }) => id));
+    edit({ ids, lines: withLines(added) });
+  }
+
+  const inOrder = (chosen: readonly number[]) => {
+    const wanted = new Set(chosen);
+    return state.ids.filter((id) => wanted.has(id));
+  };
+
+  function setCast(slot: string, value: SlotValue) {
+    if (slot === "add") {
+      const added = (value as readonly string[]).map((it) => JSON.parse(it) as NewSpeaker);
+      return edit({ cast: [...state.cast, ...added.map(({ id, name }) => ({ id, name }))] });
+    }
+    const renamed = slot.slice("name:".length);
+    const name = value as string;
+    edit({ cast: state.cast.map((it) => (it.id === renamed ? { ...it, name } : it)) });
+  }
+
+  const slots: Slots = createEdits(
+    () => ver,
+    async (key, value, base) => {
       const target = slotTarget(key);
-      if (target.type === "text" && value === "") throw everywhere((t) => t.mobile.mockEmpty);
-      const field = target.type === "plugin" ? target.slot.split(":")[0]! : "text";
-      const id = target.type === "plugin" ? target.view.row! : target.row;
-      edit(replace({ ...line(id), [field]: value ?? undefined }));
-    }),
+      if (target.type === "time") {
+        await sendTime(slots, { ...target, value }, line(target.row).time, (time) =>
+          request(() => change([target.row], { time })),
+        );
+        return;
+      }
+      await request(() => {
+        if (target.type === "plugin") {
+          const { view, slot } = target;
+          if (view.row === null) return setCast(slot, value);
+          return change([view.row], valueOf(slot, value));
+        }
+        if (value === "") throw everywhere((t) => t.mobile.mockEmpty);
+        if ((changedAt.get(target.row) ?? 0) > base) throw CONFLICT;
+        change([target.row], { text: value as string });
+      });
+    },
   );
 
   refresh();
@@ -139,50 +291,83 @@ export function createMock() {
     range: () => range,
     show(start, count) {
       range = { start, count };
-      void arrive().then(refresh);
+      later();
     },
     select(id) {
       selection.select(id);
-      void arrive().then(refresh);
+      later();
     },
     act: ({ row: id }) =>
-      void request(() => edit(replace({ ...line(id!), pitch: undefined, speed: undefined }))),
-    async insert(after, kind, texts) {
+      void attempt(() => {
+        if (id === null) return;
+        const { pitch: _pitch, speed: _speed, ...rest } = line(id);
+        edit({ lines: new Map([...state.lines, [id, rest]]) });
+      }),
+    async insert(after, kind, texts, like) {
       let last: number | null = null;
-      await request(() => {
-        const added = texts.map((text) => {
-          const id = ROW_COUNT + lines.size + 1;
-          lines.set(id, { id, kind, text });
-          return id;
-        });
-        last = added.at(-1) ?? null;
-        edit(insert(after === null ? ids.length : ids.indexOf(after) + 1, added));
+      await attempt(() => {
+        const speaker = like === undefined ? undefined : line(like).speaker;
+        const added = texts.map((text) => ({ id: nextId++, kind, text, speaker }));
+        const { ids } = state;
+        insertAt(after === null ? ids.length : after === TOP ? 0 : ids.indexOf(after) + 1, added);
+        last = added.at(-1)?.id ?? null;
       });
       return last;
     },
-    async remove(removed) {
-      await request(() => edit(remove(removed)));
-      return true;
+    remove: (removed) =>
+      attempt(() => {
+        const gone = new Set(removed);
+        edit({ ids: state.ids.filter((id) => !gone.has(id)) });
+      }),
+    duplicate: (chosen) =>
+      attempt(() => {
+        const originals = inOrder(chosen);
+        const copies = originals.map((id) => ({ ...line(id), id: nextId++ }));
+        insertAt(state.ids.indexOf(originals.at(-1)!) + 1, copies);
+      }),
+    merge: (chosen) =>
+      attempt(() => {
+        const [first, ...others] = inOrder(chosen).map(line);
+        const gone = new Set(others.map(({ id }) => id));
+        const text = [first!, ...others].map((it) => it.text).join("");
+        edit({
+          ids: state.ids.filter((id) => !gone.has(id)),
+          lines: withLines([{ ...first!, text }]),
+        });
+      }),
+    move: (chosen, after) =>
+      attempt(() =>
+        edit({ ids: arrange(state, new Set(chosen), after ?? state.ids.at(-1) ?? TOP) }),
+      ),
+    setSlots: ({ slot }, chosen, value) => attempt(() => change(chosen, valueOf(slot, value))),
+    texts: async (chosen) => inOrder(chosen).map((id) => line(id).text),
+    async search(query) {
+      await arrive();
+      const found = state.ids.flatMap((id, index) => {
+        const { text } = line(id);
+        return text.includes(query) ? [{ index, id, text }] : [];
+      });
+      return found.slice(0, MAX_MATCHES);
     },
-    // This screen changes one row at a time.
-    duplicate: async () => false,
-    merge: async () => false,
-    move: async () => false,
-    setSlots: async () => false,
-    texts: async () => null,
-    search: async () => [],
-    replace: async () => false,
+    replace: (query, replacement) =>
+      attempt(() => {
+        const found = state.ids.map(line).filter(({ text }) => text.includes(query));
+        const changed = found.map((it) => ({
+          ...it,
+          text: it.text.replaceAll(query, replacement),
+        }));
+        edit({ lines: withLines(changed) });
+      }),
     review: createValue(NO_REVIEW),
     notes: createValue(null),
     showNotes: () => () => {},
     accept: async () => false,
     dismiss: async () => false,
     stopCheck: () => {},
-    // Nothing on this screen refers to a row that is not loaded.
-    hold: () => () => {},
+    hold: held.hold,
     history,
-    undo: () => void request(() => replay(undo, redo)),
-    redo: () => void request(() => replay(redo, undo)),
+    undo: () => void attempt(() => replay(undo, redo)),
+    redo: () => void attempt(() => replay(redo, undo)),
     artifact: async () => {
       throw everywhere((t) => t.mobile.mockSilent);
     },
@@ -190,8 +375,10 @@ export function createMock() {
 
   return {
     ...workspace,
-    put(text: Pick<Line, "id" | "text">) {
-      lines.set(text.id, { ...line(text.id), ...text });
+    // Somebody else changes a text.
+    put({ id, text }: Pick<Line, "id" | "text">) {
+      state = { ...state, lines: withLines([{ ...line(id), text }]) };
+      changedAt.set(id, ++ver);
       refresh();
     },
   };

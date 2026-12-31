@@ -5,7 +5,7 @@ import { Alert, StyleSheet, Text } from "react-native";
 export function useAction() {
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  function run(action: () => Promise<void>) {
+  function run(action: () => Promise<unknown>) {
     setIsPending(true);
     setError(null);
     action()

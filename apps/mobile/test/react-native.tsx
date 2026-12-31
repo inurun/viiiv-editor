@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useImperativeHandle, type ReactNode, type Ref } from "react";
 
 type Children = { children?: ReactNode };
 
@@ -10,6 +10,7 @@ export const AppState = {
   addEventListener: (_: string, listener: (state: string) => void) =>
     void stateListeners.push(listener),
 };
+export const Keyboard = { addListener: () => ({ remove: () => {} }) };
 export const Platform = { OS: "ios", isPad: false };
 const linkListeners: ((event: { url: string }) => void)[] = [];
 export const links = {
@@ -49,8 +50,19 @@ export const Button = ({
     {title}
   </button>
 );
-export const Pressable = ({ children, onPress }: Children & { onPress: () => void }) => (
-  <button data-row onClick={onPress} type="button">
+export const ActivityIndicator = () => null;
+// Only the rows of the Script can be held.
+export const Pressable = ({
+  children,
+  onPress,
+  onLongPress,
+}: Children & { onPress: () => void; onLongPress?: () => void }) => (
+  <button
+    data-row={onLongPress && true}
+    onClick={onPress}
+    onContextMenu={onLongPress}
+    type="button"
+  >
     {children}
   </button>
 );
@@ -75,19 +87,30 @@ export const TextInput = ({
   onChangeText,
   accessibilityLabel,
   editable = true,
+  onEndEditing,
+  onSubmitEditing,
+  ref,
 }: {
   value: string;
   onChangeText: (text: string) => void;
   accessibilityLabel?: string;
   editable?: boolean;
+  onEndEditing?: () => void;
+  onSubmitEditing?: () => void;
+  ref?: Ref<HTMLInputElement>;
 }) => (
   <input
     aria-label={accessibilityLabel}
     onChange={(event) => onChangeText(event.target.value)}
+    onBlur={onEndEditing}
+    onKeyDown={(event) => event.key === "Enter" && onSubmitEditing?.()}
     readOnly={!editable}
+    ref={ref}
     value={value}
   />
 );
+
+export const scrolls: (number | "end")[] = [];
 
 export function VirtualizedList<D, T>({
   data,
@@ -95,13 +118,19 @@ export function VirtualizedList<D, T>({
   getItemCount,
   renderItem,
   keyExtractor,
+  ref,
 }: {
+  ref?: Ref<object>;
   data: D;
   getItem: (data: D, index: number) => T;
   getItemCount: (data: D) => number;
   renderItem: (info: { item: T }) => ReactNode;
   keyExtractor: (item: T, index: number) => string;
 }) {
+  useImperativeHandle(ref, () => ({
+    scrollToOffset: ({ offset }: { offset: number }) => void scrolls.push(offset),
+    scrollToEnd: () => void scrolls.push("end"),
+  }));
   const count = Math.min(getItemCount(data), RENDERED_ROWS);
   return Array.from({ length: count }, (_, at) => {
     const item = getItem(data, at);

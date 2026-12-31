@@ -1,73 +1,99 @@
-import {
-  textSlot,
-  usePeople,
-  useRow,
-  useSelected,
-  useSlot,
-  useValue,
-  type Workspace,
-} from "@viiiv/client";
+import { usePeople, useRow, useSelected, useValue, type Workspace } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
-import { Button, StyleSheet, Text, TextInput, View } from "react-native";
+import { useDeferredValue, useEffect, useState } from "react";
+import { Button, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import { PanelView } from "./PanelView";
+import { Composer } from "./Composer";
+import { createEditing, type Editing } from "./editing";
+import { FindBar } from "./FindBar";
+import { HostContext, useSpeakers, type Speakers } from "./host";
+import { LineForm } from "./LineForm";
+import { MoveBar } from "./MoveBar";
+import { PanelsButton } from "./PanelsSheet";
 import { RowList } from "./RowList";
+import { SelectionBar } from "./SelectionBar";
 import type { StoreAccess } from "./StoreView";
-import { tracer } from "./trace";
-import { Rejection } from "./TreeView";
 
-type Props = {
+// `host` is missing while there is only a mock.
+export const Editor = ({
+  host,
+  ...props
+}: {
   workspace: Workspace;
   isOnline: boolean;
-  // Missing while there is only a mock.
   host?: StoreAccess;
-};
+}) => (
+  <HostContext value={host}>
+    <Script {...props} />
+  </HostContext>
+);
 
-export function Editor({ workspace, isOnline, host }: Props) {
-  const { selection, slots } = workspace;
-
-  function select(id: number) {
-    const previous = selection.get();
-    if (previous !== id) tracer?.frame("select");
-    if (previous !== null) void slots.commit(textSlot(previous));
-    workspace.select(id);
-  }
-
+function Script({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+  const [editing] = useState(() => createEditing(workspace));
+  const [isFinding, setIsFinding] = useState(false);
+  const speakers = useSpeakers();
+  useEffect(() => editing.follow(), [editing]);
   return (
     <>
-      <Toolbar isOnline={isOnline} workspace={workspace} />
-      <RowList select={select} workspace={workspace} />
-      <Selected host={host} isOnline={isOnline} workspace={workspace} />
+      <Toolbar editing={editing} isOnline={isOnline} openFind={() => setIsFinding(true)} />
+      {isFinding && (
+        <FindBar close={() => setIsFinding(false)} editing={editing} isOnline={isOnline} />
+      )}
+      <RowList editing={editing} speakers={speakers} />
+      <Form editing={editing} isOnline={isOnline} speakers={speakers} />
     </>
   );
 }
 
-function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: boolean }) {
+function Toolbar({
+  editing: { workspace, actions, draft, mode, notice },
+  isOnline,
+  openFind,
+}: {
+  editing: Editing;
+  isOnline: boolean;
+  openFind: () => void;
+}) {
   const t = useWords();
-  const { insert, remove, undo, redo } = workspace;
-  const selected = useSelected(workspace.selection);
   const waiting = useValue(workspace.waiting);
   const error = useValue(workspace.error);
+  const { canUndo, canRedo } = useValue(workspace.history);
   const people = usePeople(workspace.people);
+  const isWriting = useValue(mode) === "write";
+  const news = useValue(notice);
+
+  function addLine() {
+    const selected = workspace.selection.get();
+    if (selected !== null) actions.writeBelow(selected, "line");
+    else draft.hasFocus.set(true);
+  }
+
   return (
     <View>
-      <View style={styles.toolbar}>
-        <Button
-          disabled={!isOnline}
-          onPress={() => void insert(selected, "line", [""])}
-          title={t.mobile.addLine}
-        />
-        <Button
-          disabled={!isOnline || selected === null}
-          onPress={() => selected !== null && void remove([selected])}
-          title={t.delete}
-        />
-        <Button disabled={!isOnline} onPress={undo} title={t.commands["core.undo"]} />
-        <Button disabled={!isOnline} onPress={redo} title={t.commands["core.redo"]} />
+      <ScrollView
+        contentContainerStyle={styles.toolbar}
+        horizontal
+        keyboardShouldPersistTaps="handled"
+        showsHorizontalScrollIndicator={false}
+      >
         <Text accessibilityLabel={waiting > 0 ? t.mobile.saving : t.mobile.saved}>
           {waiting > 0 ? "…" : "✓"}
         </Text>
-      </View>
+        <Button
+          disabled={!isOnline || !canUndo}
+          onPress={workspace.undo}
+          title={t.commands["core.undo"]}
+        />
+        <Button
+          disabled={!isOnline || !canRedo}
+          onPress={workspace.redo}
+          title={t.commands["core.redo"]}
+        />
+        <Button disabled={!isOnline || !isWriting} onPress={addLine} title={t.mobile.addLine} />
+        <Button disabled={!isWriting} onPress={actions.startPicking} title={t.mobile.pick} />
+        <Button onPress={openFind} title={t.find.find} />
+        <PanelsButton isOnline={isOnline} workspace={workspace} />
+      </ScrollView>
       {people.length > 0 && (
         <Text style={styles.people}>
           {t.mobile.people(t.list(people.map(({ name, role }) => t.aside(name, t.roles[role]))))}
@@ -78,41 +104,31 @@ function Toolbar({ workspace, isOnline }: { workspace: Workspace; isOnline: bool
           {t.say(error)}
         </Text>
       )}
+      {news !== "" && (
+        <Text accessibilityLiveRegion="polite" style={styles.people}>
+          {t.say(news)}
+        </Text>
+      )}
     </View>
   );
 }
 
-function Selected({ workspace, isOnline, host }: Props) {
-  const t = useWords();
-  const { rows, slots } = workspace;
-  const selected = useSelected(workspace.selection);
-  const row = useRow(rows, selected);
-  const key = textSlot(selected ?? 0);
-  const slot = useSlot(slots, key);
-  return (
-    <View style={styles.selected}>
-      {/* A reused input could deliver an unconfirmed IME composition to the next row. */}
-      {row && (
-        <TextInput
-          accessibilityLabel={t.editor.line}
-          editable={isOnline}
-          key={selected}
-          onChangeText={(text) => slots.input(key, text)}
-          onEndEditing={() => slots.commit(key)}
-          style={styles.input}
-          value={(slot?.value as string | undefined) ?? row.text}
-        />
-      )}
-      <Rejection slotKey={key} slots={slots} />
-      <PanelView host={host} isOnline={isOnline} workspace={workspace} />
-    </View>
-  );
+// The place below the list, which is about what the person does now.
+function Form(props: { editing: Editing; speakers: Speakers; isOnline: boolean }) {
+  const { mode, workspace } = props.editing;
+  const now = useValue(mode);
+  // The row shows that it is selected before the form is made.
+  const selected = useDeferredValue(useSelected(workspace.selection));
+  const row = useRow(workspace.rows, selected);
+  if (now === "move") return <MoveBar editing={props.editing} isOnline={props.isOnline} />;
+  if (now === "pick") return <SelectionBar {...props} />;
+  if (selected === null) return <Composer {...props} />;
+  // A reused input could deliver an unconfirmed IME composition to the next row.
+  return row && <LineForm {...props} key={selected} row={row} />;
 }
 
 const styles = StyleSheet.create({
-  toolbar: { flexDirection: "row", alignItems: "center" },
+  toolbar: { alignItems: "center", paddingHorizontal: 4 },
   people: { paddingHorizontal: 8, fontSize: 12, color: "#666" },
   error: { color: "crimson", padding: 8 },
-  selected: { maxHeight: "55%", padding: 8, gap: 8 },
-  input: { borderWidth: 1, borderColor: "#ccc", padding: 8 },
 });

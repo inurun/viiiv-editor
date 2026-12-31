@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createValue, type Account, type Store, type Workspace } from "@viiiv/client";
+import { createValue, type Account, type Store, type Surface, type Workspace } from "@viiiv/client";
 import type { Access, RemoteHost } from "@viiiv/remote";
 import { setLanguage, type Text } from "@viiiv/i18n";
 import { act } from "react";
@@ -102,4 +102,36 @@ test("the language of the system counts unless a person has chosen one", async (
     comeBack();
   });
   expect(container.textContent).toContain("Connected (Guest)");
+});
+
+test("a lost connection is told, and the Script stays but cannot be changed", async () => {
+  await act(async () => {
+    setLanguage("ja");
+    host.workspace.set(createMock());
+    host.state.set("connecting");
+  });
+  expect(container.textContent).toContain("再接続しています");
+  expect(container.querySelectorAll("[data-row]").length).toBeGreaterThan(0);
+  expect(container.querySelector<HTMLInputElement>("[aria-label='台詞']")!.readOnly).toBe(true);
+  expect(button("行を追加")!.disabled).toBe(true);
+  await act(async () => host.state.set("refused"));
+  expect(container.textContent).not.toContain("再接続しています");
+  expect(button("もう一度ペアリング")).toBeDefined();
+  await act(async () => host.state.set("online"));
+  expect(button("もう一度ペアリング")).toBeUndefined();
+});
+
+const shown = (surfaces: Surface[]) =>
+  ({ plugins: [{ id: "it", name: "It", isEnabled: true, surfaces, access: [] }] }) as never;
+
+test("a plugin gets a tab for each of its surfaces about the Script", async () => {
+  await act(async () => host.store.set(shown(["timeline-track", "modal", "line-row"])));
+  await press("パネル");
+  expect(button("トラック")).toBeDefined();
+  expect(button("ダイアログ")).toBeDefined();
+  expect(button("行の目印")).toBeUndefined();
+  expect(button("台本の設定")).toBeUndefined();
+  await act(async () => host.store.set(null));
+  expect(button("モード")).toBeDefined();
+  expect(button("台本の設定")).toBeUndefined();
 });

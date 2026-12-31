@@ -1,4 +1,12 @@
-import { formatTime, isPositionSlot, useAudio, useSlot } from "@viiiv/client";
+import {
+  formatTime,
+  initialOf,
+  isPositionSlot,
+  MixedSlots,
+  retrySlot,
+  useAudio,
+  useSlot,
+} from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import {
   barAt,
@@ -18,9 +26,10 @@ import {
   Text,
   TextInput,
   View,
+  type AccessibilityActionEvent,
   type GestureResponderEvent,
 } from "react-native";
-import { useEffect, useRef } from "react";
+import { createContext, use, useEffect, useRef } from "react";
 
 import { Select } from "./Select";
 
@@ -28,6 +37,23 @@ type Props<Kind extends UiNode["kind"]> = {
   node: Extract<UiNode, { kind: Kind }>;
   slots: Slots;
 };
+
+// Tells that there is only room for a mark, such as in a row.
+export const ShortNames = createContext(false);
+
+const Mixed = ({ slot }: { slot: string }) => {
+  const t = useWords();
+  return use(MixedSlots).has(slot) ? <Text style={styles.caption}>{t.plugin.mixed}</Text> : null;
+};
+
+function Caption({ text }: { text: string }) {
+  if (!use(ShortNames)) return <Text>{text}</Text>;
+  return (
+    <Text accessibilityLabel={text} style={styles.short}>
+      {initialOf(text)}
+    </Text>
+  );
+}
 
 export function TreeView({
   tree,
@@ -53,18 +79,13 @@ export function TreeView({
         </View>
       );
     case "text":
-      return <Text>{node.text}</Text>;
+      return <Caption text={node.text} />;
     case "button":
       return <Button onPress={() => act(node.action)} title={node.label} />;
     case "slider":
       return <Slider node={node} slots={slots} />;
     case "select":
-      return (
-        <View>
-          <Select node={node} slots={slots} />
-          <Rejection slotKey={node.slot} slots={slots} />
-        </View>
-      );
+      return <SelectSlot node={node} slots={slots} />;
     case "canvas":
       return <Bars node={node} slots={slots} />;
     case "audio":
@@ -76,6 +97,17 @@ export function TreeView({
     case "text-field":
       return <TextField key={node.slot} node={node} slots={slots} />;
   }
+}
+
+function SelectSlot({ node, slots }: Props<"select">) {
+  const t = useWords();
+  const isMixed = use(MixedSlots).has(node.slot);
+  return (
+    <View>
+      <Select node={node} none={isMixed ? t.plugin.mixed : t.none} slots={slots} />
+      <Rejection slotKey={node.slot} slots={slots} />
+    </View>
+  );
 }
 
 function Switch({ node, slots }: Props<"switch">) {
@@ -91,31 +123,56 @@ function Switch({ node, slots }: Props<"switch">) {
         value={slotValue<boolean>(slot, node.value)}
       />
       <Text>{node.label}</Text>
+      <Mixed slot={node.slot} />
       <Rejection slots={slots} slotKey={node.slot} />
     </View>
   );
 }
 
+export const Toggles = ({
+  label,
+  options,
+  values,
+  onPress,
+}: {
+  label: string;
+  options: readonly { value: string; label: string }[];
+  values: readonly string[];
+  onPress: (value: string) => void;
+}) => (
+  <>
+    <Text>{label}</Text>
+    {options.map((option) => (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ selected: values.includes(option.value) }}
+        key={option.value}
+        onPress={() => onPress(option.value)}
+        style={[styles.toggle, values.includes(option.value) && styles.on]}
+      >
+        <Text>{option.label}</Text>
+      </Pressable>
+    ))}
+  </>
+);
+
 function ToggleGroup({ node, slots }: Props<"toggle-group">) {
   const slot = useSlot(slots, node.slot);
   const values = slotValue<readonly string[]>(slot, node.values, []);
+  // Only shown. What a person presses applies to all rows and starts from nothing.
+  const used = use(MixedSlots).get(node.slot);
   return (
     <View style={[styles.stack, styles.row]}>
-      <Text>{node.label}</Text>
-      {node.options.map(({ value, label }) => (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: values.includes(value) }}
-          key={value}
-          onPress={() => {
-            slots.input(node.slot, toggled(node, values, value));
-            void slots.commit(node.slot);
-          }}
-          style={[styles.toggle, values.includes(value) && styles.on]}
-        >
-          <Text>{label}</Text>
-        </Pressable>
-      ))}
+      <Toggles
+        label={node.label}
+        onPress={(value) => {
+          slots.input(node.slot, toggled(node, values, value));
+          void slots.commit(node.slot);
+        }}
+        options={node.options}
+        values={slot ? values : (used ?? values)}
+      />
+      <Mixed slot={node.slot} />
       <Rejection slots={slots} slotKey={node.slot} />
     </View>
   );
@@ -140,6 +197,7 @@ function TextField({ node, slots }: Props<"text-field">) {
         style={[styles.field, isMultiline && styles.multiline]}
         value={slotValue<string>(slot, node.value)}
       />
+      <Mixed slot={key} />
       <Rejection slots={slots} slotKey={key} />
     </View>
   );
@@ -155,6 +213,18 @@ function AudioButton({
   play: (artifact: string) => void;
 }) {
   const { label, press } = useAudio(node, act, play);
+  if (use(ShortNames)) {
+    return (
+      <Pressable
+        accessibilityLabel={label}
+        accessibilityRole="button"
+        onPress={press}
+        style={styles.play}
+      >
+        <Text>▶</Text>
+      </Pressable>
+    );
+  }
   return <Button onPress={press} title={label} />;
 }
 
@@ -177,16 +247,30 @@ function useDrag(slots: Slots, key: string, move: (x: number, y: number) => void
 }
 
 function Slider({ node, slots }: Props<"slider">) {
+  const t = useWords();
   const slot = useSlot(slots, node.slot);
   const width = useRef(1);
   const value = slotValue(slot, node.value, node.fallback);
   const drag = useDrag(slots, node.slot, (x) =>
     slots.input(node.slot, valueAt(x / width.current, node.min, node.max)),
   );
+  const isPosition = isPositionSlot(node.slot);
+  function step({ nativeEvent: { actionName } }: AccessibilityActionEvent) {
+    const by = (node.max - node.min) / STEPS;
+    const next = actionName === "increment" ? value + by : value - by;
+    slots.input(node.slot, Math.min(Math.max(next, node.min), node.max));
+    void slots.commit(node.slot);
+  }
   return (
     <View style={styles.slider}>
       <View
         {...drag}
+        accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+        accessibilityLabel={isPosition ? t.plugin.position : t.plugin.value}
+        accessibilityRole="adjustable"
+        accessibilityValue={{ text: isPosition ? formatTime(value) : value.toFixed(2) }}
+        accessible
+        onAccessibilityAction={step}
         onLayout={(event) => (width.current = event.nativeEvent.layout.width)}
         style={styles.track}
       >
@@ -195,13 +279,16 @@ function Slider({ node, slots }: Props<"slider">) {
           style={[styles.fill, { width: `${((value - node.min) / (node.max - node.min)) * 100}%` }]}
         />
       </View>
-      {isPositionSlot(node.slot) && <Text>{formatTime(value)}</Text>}
+      {isPosition && <Text>{formatTime(value)}</Text>}
+      <Mixed slot={node.slot} />
       <Rejection slots={slots} slotKey={node.slot} />
     </View>
   );
 }
 
 const HEIGHT = 160;
+// How far one swipe of a screen reader goes.
+const STEPS = 20;
 
 function Bars({ node, slots }: Props<"canvas">) {
   const slot = useSlot(slots, node.slot);
@@ -248,7 +335,13 @@ export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string })
   const slot = useSlot(slots, slotKey);
   if (slot?.state !== "rejected") return null;
   return (
-    <Button onPress={() => slots.discard(slotKey)} title={t.aside(t.why(slot.reason), t.discard)} />
+    <View style={[styles.stack, styles.row]}>
+      <Text accessibilityRole="alert" style={styles.reason}>
+        {t.why(slot.reason)}
+      </Text>
+      <Button onPress={() => retrySlot(slots, slotKey)} title={t.retry} />
+      <Button onPress={() => slots.discard(slotKey)} title={t.discard} />
+    </View>
   );
 }
 
@@ -262,6 +355,17 @@ const styles = StyleSheet.create({
     backgroundColor: "#eee",
   },
   on: { backgroundColor: "#dde8f4" },
+  short: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    overflow: "hidden",
+    textAlign: "center",
+    lineHeight: 28,
+    backgroundColor: "#eee",
+  },
+  play: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  reason: { flexShrink: 1, color: "crimson" },
   caption: { fontSize: 12, color: "#666" },
   field: { minWidth: 96, minHeight: 44, borderWidth: 1, borderColor: "#ccc", padding: 8 },
   multiline: { maxHeight: 120 },

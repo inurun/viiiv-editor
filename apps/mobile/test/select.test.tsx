@@ -27,7 +27,9 @@ test("one of many voices is found by its name and sent once", async () => {
         .click(),
     );
   await act(async () =>
-    createRoot(container).render(<Select node={{ ...node, options }} slots={createSlots(send)} />),
+    createRoot(container).render(
+      <Select node={{ ...node, options }} none="None" slots={createSlots(send)} />,
+    ),
   );
   expect(buttons().map(({ textContent }) => textContent)).toEqual(["Voice 3 ▾"]);
 

@@ -9,6 +9,13 @@ export const deleteItemAsync = async (key: string) => void store.delete(key);
 export const device = { languages: ["ja-JP"] };
 export const getLocales = () => device.languages.map((languageTag) => ({ languageTag }));
 
+export const randomUUID = () => crypto.randomUUID();
+export const clipboard = { text: "" };
+export const setStringAsync = async (text: string) => {
+  clipboard.text = text;
+  return true;
+};
+
 export const getRandomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
 
 export const useCameraPermissions = () => [null, async () => ({ granted: false })];
