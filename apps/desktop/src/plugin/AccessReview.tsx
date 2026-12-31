@@ -36,8 +36,9 @@ export const Capabilities = ({
 
 export function AccessDialog({
   plugin,
+  isUpdated = false,
   ...dialog
-}: { plugin: Plugin } & Pick<
+}: { plugin: Plugin; isUpdated?: boolean } & Pick<
   ComponentProps<typeof Dialog>,
   "trigger" | "isOpen" | "onOpenChange"
 >) {
@@ -45,23 +46,31 @@ export function AccessDialog({
   const { id, name, version, tier, approved, pending, endpoints } = plugin;
   const { manager } = useHost();
   const approve = useAction();
+  const allow = () =>
+    approve.mutate(async () => {
+      await manager.approve(id, pending);
+      dialog.onOpenChange?.(false);
+    });
   return (
     <Dialog title={t.say(name)} {...dialog}>
       <p className="note">
         {tierOf(t, plugin)} · {version}
       </p>
       {tier === "third-party" && <p className="warning">{t.shop.thirdPartyWarning}</p>}
-      <h3>{approved.length > 0 ? t.access.titleNew : t.access.title}</h3>
+      {isUpdated && <p>{t.access.updatedNote}</p>}
+      <h3>{isUpdated || approved.length > 0 ? t.access.titleNew : t.access.title}</h3>
       <Capabilities capabilities={pending} endpoints={endpoints} />
       {runsCommand(pending) && <p role="alert">{t.access.commandWarning}</p>}
+      {approved.length > 0 && (
+        <>
+          <h3>{t.access.allowedBefore}</h3>
+          <Capabilities capabilities={approved} endpoints={endpoints} />
+        </>
+      )}
       <p className="note">{t.access.savedNote}</p>
       <ErrorText error={approve.error} />
       <div className="actions">
-        <Button
-          disabled={approve.isPending}
-          look="strong"
-          onClick={() => approve.mutate(() => manager.approve(id, pending))}
-        >
+        <Button disabled={approve.isPending} look="strong" onClick={allow}>
           {t.access.allow}
         </Button>
       </div>

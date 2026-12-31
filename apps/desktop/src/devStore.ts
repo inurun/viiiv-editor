@@ -316,9 +316,13 @@ const commands: Record<string, (args: Args) => void | Promise<void>> = {
     if (app.state !== "available" || app.release.version !== version) {
       throw both("this update is not available", "この更新はインストールできません");
     }
-    app = { ...app, state: "installing" };
-    storeChanged();
-    await later();
+    const { release: updating } = app;
+    for (const percent of [null, 0, 50, 100]) {
+      app = { version: app.version, state: "installing", release: updating, percent };
+      storeChanged();
+      // oxlint-disable-next-line no-await-in-loop
+      await later();
+    }
     app = { version, state: "latest" };
   },
   remove_plugin({ plugin }) {

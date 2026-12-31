@@ -80,7 +80,9 @@ export type Release = { version: string; notes: string };
 
 export type AppStatus = { version: string } & (
   | { state: "unconfigured" | "unchecked" | "checking" | "latest" }
-  | { state: "available" | "installing"; release: Release }
+  | { state: "available"; release: Release }
+  // How much is downloaded, or null while that is not known.
+  | { state: "installing"; release: Release; percent: number | null }
   | { state: "failed"; reason: Text }
 );
 
@@ -88,7 +90,8 @@ export type Store = {
   app: AppStatus;
   plugins: Plugin[];
   offers: Offer[];
-  catalog: { state: "unread" | "read" } | { state: "failed"; reason: Text };
+  // `unconfigured` is a build that cannot verify a Catalog.
+  catalog: { state: "unconfigured" | "unread" | "read" } | { state: "failed"; reason: Text };
 };
 
 // What a person can do in the store. Each ends when the Host has done it.
@@ -123,8 +126,11 @@ export const tierOf = (t: Words, { tier, isSideloaded }: Pick<Plugin, "tier" | "
 export function describeApp(t: Words, app: AppStatus) {
   switch (app.state) {
     case "available":
+      return t.app.available(app.release.version);
     case "installing":
-      return t.app[app.state](app.release.version);
+      return app.percent === null
+        ? t.app.installing(app.release.version)
+        : t.app.installingPart(app.release.version, app.percent);
     case "failed":
       return t.app.failed(t.say(app.reason));
     default:
@@ -134,6 +140,10 @@ export function describeApp(t: Words, app: AppStatus) {
 
 export const describeCatalog = (t: Words, catalog: Store["catalog"]) =>
   catalog.state === "failed" ? t.shop.failed(t.say(catalog.reason)) : t.shop[catalog.state];
+
+// Nothing is asked before a person looks.
+export const isUnasked = ({ app, catalog }: Store) =>
+  app.state === "unchecked" || catalog.state === "unread";
 
 // What is in each category that has something.
 export const byCategory = <Listed extends { category: Category }>(listed: readonly Listed[]) =>

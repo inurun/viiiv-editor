@@ -7,6 +7,9 @@ import { describe, partsOf, runsCommand } from "../src/describe.ts";
 import {
   byCategory,
   byTier,
+  describeApp,
+  describeCatalog,
+  isUnasked,
   tierOf,
   type Capability,
   type Offer,
@@ -75,6 +78,31 @@ test("Plugins are grouped by category, without the empty ones", () => {
       ["other", 2],
     ],
   );
+});
+
+test("an update tells how much is downloaded, and a build without a key what to do", () => {
+  const release = { version: "2.0.0", notes: "" };
+  const installing = (percent: number | null) =>
+    describeApp(t, { version: "1.0.0", state: "installing", release, percent });
+  assert.equal(installing(null), "Updating to 2.0.0…");
+  assert.equal(installing(45), "Updating to 2.0.0… 45%");
+  const unconfigured = { version: "1.0.0", state: "unconfigured" } as const;
+  assert.match(describeApp(t, unconfigured), /by hand/);
+  assert.match(describeCatalog(t, { state: "unconfigured" }), /can’t verify the Store/);
+});
+
+const isNew = (app: "unconfigured" | "unchecked" | "latest", catalog: "unconfigured" | "unread") =>
+  isUnasked({
+    app: { version: "1.0.0", state: app },
+    catalog: { state: catalog },
+    plugins: [],
+    offers: [],
+  });
+
+test("the Host is asked once, and never by a build that can verify nothing", () => {
+  assert.equal(isNew("unconfigured", "unconfigured"), false);
+  assert.equal(isNew("latest", "unread"), true);
+  assert.equal(isNew("unchecked", "unconfigured"), true);
 });
 
 test("offers are grouped from the most to the least trusted", () => {

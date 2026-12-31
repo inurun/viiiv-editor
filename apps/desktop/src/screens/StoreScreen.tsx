@@ -1,9 +1,7 @@
-import { ArrowClockwiseIcon } from "@phosphor-icons/react/dist/csr/ArrowClockwise";
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
 import {
   byCategory,
   CATEGORIES,
-  describeCatalog,
   tierOf,
   useValue,
   type Category,
@@ -12,16 +10,17 @@ import {
   type Surface,
 } from "@viiiv/client";
 import { useWords, type Words } from "@viiiv/i18n";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useState } from "react";
 
 import { useAction } from "../action";
 import { useHost } from "../host";
 import { AccessDialog } from "../plugin/AccessReview";
-import { Button, IconButton } from "../ui/Button";
+import { Button } from "../ui/Button";
 import { Confirm, Dialog } from "../ui/Dialog";
 import { TextField } from "../ui/Field";
 import { EmptyState, ErrorText } from "../ui/Notice";
 import { Choice } from "../ui/ToggleGroup";
+import { CatalogStatus } from "./CatalogStatus";
 import { PluginArt } from "./PluginArt";
 
 export const labelsOf = (t: Words, surfaces: readonly Surface[]) =>
@@ -35,9 +34,7 @@ export const isAbout = (
 
 export function StoreScreen({ query }: { query: string }) {
   const t = useWords();
-  const { store: source, manager } = useHost();
-  const store = useValue(source);
-  const refresh = useAction();
+  const store = useValue(useHost().store);
   const [category, setCategory] = useState<Category | "all">("all");
   const [shown, setShown] = useState<string | null>(null);
   const [installed, setInstalled] = useState<string | null>(null);
@@ -49,13 +46,6 @@ export function StoreScreen({ query }: { query: string }) {
     { value: "all", label: t.all },
     ...CATEGORIES.map((value) => ({ value, label: t.categories[value] })),
   ];
-  const isUnread = store?.catalog.state === "unread";
-  const ask = useEffectEvent(() => refresh.mutate(manager.refresh));
-  // Nothing is asked before a person looks.
-  useEffect(() => {
-    if (isUnread) ask();
-  }, [isUnread]);
-
   if (!store) return <EmptyState title={t.shop.onlyOwnersAdd} />;
   const offer = store.offers.find(({ id }) => id === shown);
   const asking = store.plugins.find(
@@ -88,14 +78,7 @@ export function StoreScreen({ query }: { query: string }) {
       {access}
       <div className="title">
         <Choice label={t.shop.category} onChange={setCategory} options={filters} value={category} />
-        <span className="note end">{describeCatalog(t, store.catalog)}</span>
-        <IconButton
-          disabled={refresh.isPending}
-          label={t.shop.refresh}
-          onClick={() => refresh.mutate(manager.refresh)}
-        >
-          <ArrowClockwiseIcon />
-        </IconButton>
+        <CatalogStatus store={store} />
         <Dialog
           isOpen={isSideloading}
           onOpenChange={setIsSideloading}
@@ -108,7 +91,6 @@ export function StoreScreen({ query }: { query: string }) {
           />
         </Dialog>
       </div>
-      <ErrorText error={refresh.error} />
       {groups.length === 0 && <EmptyState title={t.shop.noPlugins} />}
       {groups.map((group) => (
         <section aria-label={t.categories[group.category]} key={group.category}>
@@ -208,7 +190,12 @@ export function InstallButton({
   const t = useWords();
   const { manager } = useHost();
   const install = useAction();
-  const run = () => install.mutate(() => manager.install(offer), { onSuccess: onInstalled });
+  const run = () =>
+    install.mutate(async () => {
+      await manager.install(offer);
+      // This button may be gone by now, and callbacks of the mutation with it.
+      onInstalled?.();
+    });
   return (
     <>
       {offer.tier === "third-party" ? (

@@ -74,12 +74,19 @@ impl<R: Runtime> Updates for AppUpdates<R> {
         Ok(release)
     }
 
-    fn install(&self) -> Reported<()> {
+    fn install(&self, loaded: &(dyn Fn(u8) + Sync)) -> Reported<()> {
         let found = self.found.lock().unwrap_or_else(PoisonError::into_inner);
         let mut update = found.clone().ok_or_else(texts::no_update)?;
         drop(found);
         update.timeout = Some(DOWNLOAD_LIMIT);
-        wait(update.download_and_install(|_, _| {}, || {})).map_err(report)?;
+        let mut received = 0;
+        let count = |length: usize, total: Option<u64>| {
+            received += length as u64;
+            if let Some(total) = total.filter(|total| *total > 0) {
+                loaded(u8::try_from(received * 100 / total).unwrap_or(100));
+            }
+        };
+        wait(update.download_and_install(count, || {})).map_err(report)?;
         self.app.request_restart();
         Ok(())
     }

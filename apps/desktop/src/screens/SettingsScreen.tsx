@@ -1,5 +1,5 @@
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { describeApp, useValue, type AppStatus, type Workspace } from "@viiiv/client";
+import { describeApp, useValue, type Store, type Workspace } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
@@ -14,6 +14,7 @@ import { TextField } from "../ui/Field";
 import { ErrorText } from "../ui/Notice";
 import { Tabs, type Tab } from "../ui/Tabs";
 import { AccountSettings } from "./AccountSettings";
+import { useRefresh } from "./CatalogStatus";
 import { KeybindingSettings } from "./KeybindingSettings";
 import { LanguageSettings } from "./LanguageSettings";
 import { DeviceSettings, RelaySettings } from "./RemoteSettings";
@@ -134,7 +135,7 @@ export function SettingsScreen({
       id: "updates",
       label: t.app.updates,
       group: app,
-      content: store && <AppSection app={store.app} />,
+      content: store && <AppSection store={store} />,
     },
   ];
   const pages = isGuest ? [language, keybindings] : ofOwners;
@@ -197,29 +198,34 @@ const General = ({
   );
 };
 
-export function AppSection({ app }: { app: AppStatus }) {
+function AppSection({ store }: { store: Store }) {
   const t = useWords();
   const { manager } = useHost();
-  const action = useAction();
+  const { app } = store;
+  const refresh = useRefresh(store);
+  const update = useAction();
+  const isBusy = refresh.isPending || app.state === "checking" || app.state === "installing";
   return (
     <section aria-label={t.app.title}>
       <h2>viiiv {app.version}</h2>
-      <p>{describeApp(t, app)}</p>
+      <p role="status">{describeApp(t, app)}</p>
       {app.state === "available" && app.release.notes !== "" && <pre>{app.release.notes}</pre>}
       <div className="inline">
-        <Button disabled={action.isPending} onClick={() => action.mutate(manager.refresh)}>
-          {t.app.check}
-        </Button>
+        {app.state !== "unconfigured" && (
+          <Button disabled={isBusy} onClick={refresh.run}>
+            {t.app.check}
+          </Button>
+        )}
         {app.state === "available" && (
           <Confirm
-            isBusy={action.isPending}
+            isBusy={isBusy || update.isPending}
             label={t.updateTo(app.release.version)}
             note={t.app.updateNote}
-            run={() => action.mutate(() => manager.updateApp(app.release.version))}
+            run={() => update.mutate(() => manager.updateApp(app.release.version))}
           />
         )}
       </div>
-      <ErrorText error={action.error} />
+      <ErrorText error={refresh.error ?? update.error} />
     </section>
   );
 }

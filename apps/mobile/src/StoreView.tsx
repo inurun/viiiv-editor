@@ -3,6 +3,7 @@ import {
   describe,
   describeApp,
   describeCatalog,
+  isUnasked,
   runsCommand,
   tierOf,
   useValue,
@@ -40,7 +41,7 @@ export function StoreButton({
   function open() {
     setIsOpen(true);
     // Nothing is asked before a person looks. The store shows why it failed.
-    if (isOnline && store?.catalog.state === "unread") host.manager.refresh().catch(() => {});
+    if (isOnline && store && isUnasked(store)) host.manager.refresh().catch(() => {});
   }
 
   return (
@@ -59,10 +60,50 @@ export function StoreButton({
   );
 }
 
+// Asks for what a plugin needs as soon as it is installed or updated.
+function AccessSheet({
+  plugin,
+  manager,
+  isUpdated,
+  close,
+}: {
+  plugin: Plugin | undefined;
+  manager: Manager;
+  isUpdated: boolean;
+  close: () => void;
+}) {
+  const t = useWords();
+  if (!plugin?.isEnabled || plugin.pending.length === 0) return null;
+  return (
+    <Sheet close={close} isOpen title={t.say(plugin.name)}>
+      <ScrollView contentContainerStyle={styles.store}>
+        {isUpdated && <Text>{t.access.updatedNote}</Text>}
+        <Approval isUpdated={isUpdated} manager={manager} plugin={plugin} />
+        {plugin.approved.length > 0 && <Allowed plugin={plugin} title={t.access.allowedBefore} />}
+      </ScrollView>
+    </Sheet>
+  );
+}
+
+const Allowed = ({ plugin, title }: { plugin: Plugin; title: string }) => {
+  const t = useWords();
+  return (
+    <View>
+      <Text style={styles.detail}>{title}</Text>
+      {plugin.approved.map((capability) => (
+        <Text key={JSON.stringify(capability)} style={styles.detail}>
+          • {describe(t, capability, plugin.endpoints)}
+        </Text>
+      ))}
+    </View>
+  );
+};
+
 function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean }) {
   const t = useWords();
   const store = useValue(host.store);
   const refresh = useAction();
+  const [installed, setInstalled] = useState<{ id: string; isUpdated: boolean } | null>(null);
   if (!store) return null;
   const { manager } = host;
   const { app, plugins, offers, catalog } = store;
@@ -88,7 +129,12 @@ function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean })
           {t.mobile.installedPlugins}
         </Text>
         {plugins.map((plugin) => (
-          <Installed key={plugin.id} manager={manager} plugin={plugin} />
+          <Installed
+            key={plugin.id}
+            manager={manager}
+            onUpdated={() => setInstalled({ id: plugin.id, isUpdated: true })}
+            plugin={plugin}
+          />
         ))}
         <Text accessibilityRole="header" style={styles.title}>
           {t.mobile.availablePlugins}
@@ -98,11 +144,22 @@ function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean })
           <View key={group.tier} style={styles.group}>
             <Text style={styles.name}>{t.tiers[group.tier]}</Text>
             {group.offers.map((offer) => (
-              <OfferView key={offer.id} manager={manager} offer={offer} />
+              <OfferView
+                key={offer.id}
+                manager={manager}
+                offer={offer}
+                onInstalled={() => setInstalled({ id: offer.id, isUpdated: false })}
+              />
             ))}
           </View>
         ))}
         <Sideload manager={manager} />
+        <AccessSheet
+          close={() => setInstalled(null)}
+          isUpdated={installed?.isUpdated ?? false}
+          manager={manager}
+          plugin={plugins.find(({ id }) => id === installed?.id)}
+        />
       </View>
     </ScrollView>
   );
@@ -140,14 +197,16 @@ function InstallButton({
   offer,
   label,
   manager,
+  onInstalled,
 }: {
   offer: Offer;
   label: string;
   manager: Manager;
+  onInstalled: () => void;
 }) {
   const t = useWords();
   const install = useAction();
-  const run = () => install.run(() => manager.install(offer));
+  const run = () => install.run(() => manager.install(offer).then(onInstalled));
   return (
     <>
       <Button
@@ -162,7 +221,15 @@ function InstallButton({
   );
 }
 
-function OfferView({ offer, manager }: { offer: Offer; manager: Manager }) {
+function OfferView({
+  offer,
+  manager,
+  onInstalled,
+}: {
+  offer: Offer;
+  manager: Manager;
+  onInstalled: () => void;
+}) {
   const t = useWords();
   const { id, name, version, description } = offer;
   return (
@@ -172,7 +239,12 @@ function OfferView({ offer, manager }: { offer: Offer; manager: Manager }) {
       </Text>
       <Text style={styles.detail}>{id}</Text>
       <Text style={styles.detail}>{t.say(description)}</Text>
-      <InstallButton label={t.mobile.installOf(t.say(name))} manager={manager} offer={offer} />
+      <InstallButton
+        label={t.mobile.installOf(t.say(name))}
+        manager={manager}
+        offer={offer}
+        onInstalled={onInstalled}
+      />
     </View>
   );
 }
@@ -209,13 +281,23 @@ function Sideload({ manager }: { manager: Manager }) {
   );
 }
 
-export function Approval({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
+export function Approval({
+  plugin,
+  manager,
+  isUpdated = false,
+}: {
+  plugin: Plugin;
+  manager: Manager;
+  isUpdated?: boolean;
+}) {
   const t = useWords();
   const approve = useAction();
   if (plugin.pending.length === 0) return null;
   return (
     <View style={styles.approval}>
-      <Text>{t.mobile.neededAccess}</Text>
+      <Text>
+        {isUpdated || plugin.approved.length > 0 ? t.access.titleNew : t.mobile.neededAccess}
+      </Text>
       {plugin.pending.map((capability) => (
         <Text key={JSON.stringify(capability)}>• {describe(t, capability, plugin.endpoints)}</Text>
       ))}
@@ -234,7 +316,15 @@ export function Approval({ plugin, manager }: { plugin: Plugin; manager: Manager
   );
 }
 
-function Installed({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
+function Installed({
+  plugin,
+  manager,
+  onUpdated,
+}: {
+  plugin: Plugin;
+  manager: Manager;
+  onUpdated: () => void;
+}) {
   const t = useWords();
   const change = useAction();
   const { id, tier, version, isEnabled, approved, endpoints, update, movedTo } = plugin;
@@ -269,18 +359,14 @@ function Installed({ plugin, manager }: { plugin: Plugin; manager: Manager }) {
         )}
       </View>
       {update && (
-        <InstallButton label={t.updateTo(update.version)} manager={manager} offer={update} />
+        <InstallButton
+          label={t.updateTo(update.version)}
+          manager={manager}
+          offer={update}
+          onInstalled={onUpdated}
+        />
       )}
-      {approved.length > 0 && (
-        <View>
-          <Text style={styles.detail}>{t.access.title}</Text>
-          {approved.map((capability) => (
-            <Text key={JSON.stringify(capability)} style={styles.detail}>
-              • {describe(t, capability, endpoints)}
-            </Text>
-          ))}
-        </View>
-      )}
+      {approved.length > 0 && <Allowed plugin={plugin} title={t.access.title} />}
       {movedTo && <Text>{t.shop.moved(t.tiers[movedTo])}</Text>}
       {isEnabled && <Approval manager={manager} plugin={plugin} />}
       {isEnabled &&

@@ -148,6 +148,9 @@ export const ja: Catalog = {
     allow: "許可する",
     revoke: "許可を取り消す",
     waiting: "許可待ち",
+    updatedNote:
+      "新しいバージョンは、これまでより多くの許可を求めています。許可するまで、次の操作はできません",
+    allowedBefore: "許可済み",
     savedNote: "許可は PC に保存され、あとから取り消せます",
     commandWarning:
       "プログラムは、この PC であなたにできることをすべて実行できます。作者とプログラムの両方を信頼できる場合だけ許可してください",
@@ -196,6 +199,8 @@ export const ja: Catalog = {
     removalNote: "許可と設定を削除します。台本に保存したデータは残ります",
     moved: (tier) =>
       `ストアでの区分が「${tier}」に変わりました。更新するには、削除してからインストールし直してください。許可も改めて必要です`,
+    unconfigured:
+      "このビルドはストアの情報が本物か確かめられないため、viiiv に付属するプラグインだけを表示しています",
     unread: "まだ読み込んでいません",
     read: "最新の情報です",
     failed: (reason) => `ストアを読み込めません：${reason}`,
@@ -232,12 +237,14 @@ export const ja: Catalog = {
     check: "更新を確認",
     updateNote:
       "PC の viiiv が再起動します。再起動後に台本を開き直してください。台本、設定、許可はそのまま残ります",
-    unconfigured: "このビルドは更新を確認しません",
+    unconfigured:
+      "このビルドは更新が本物か確かめられないため、更新を確認しません。新しい版は手動でインストールしてください",
     unchecked: "更新をまだ確認していません",
     checking: "確認中…",
     latest: "最新です",
     available: (version) => `${version} に更新できます`,
     installing: (version) => `${version} に更新しています…`,
+    installingPart: (version, percent) => `${version} に更新しています… ${percent}%`,
     failed: (reason) => `更新を確認できません：${reason}`,
   },
 

@@ -150,6 +150,7 @@ export {
   byTier,
   CATEGORIES,
   describeApp,
+  isUnasked,
   describeCatalog,
   tierOf,
   type AppStatus,

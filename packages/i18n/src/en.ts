@@ -146,6 +146,9 @@ export const en = {
     allow: "Allow",
     revoke: "Revoke",
     waiting: "Waiting for access",
+    updatedNote:
+      "The new version asks for more than you allowed before. It can’t use this until you allow it.",
+    allowedBefore: "Already allowed",
     savedNote: "Saved on the PC. You can revoke it later.",
     commandWarning:
       "Programs can do anything you can on this PC. Allow this only if you trust both the author and the program.",
@@ -193,6 +196,8 @@ export const en = {
     removalNote: "Removes its access and settings. What it saved in your Scripts stays.",
     moved: (tier: string) =>
       `The Store now lists it as ${tier}. To update it, remove it and install it again. Its access is asked for again.`,
+    unconfigured:
+      "This build can’t verify the Store, so it shows only the Plugins that come with viiiv",
     unread: "Not loaded yet",
     read: "Up to date",
     failed: (reason: string) => `Can’t load the Store: ${reason}`,
@@ -229,12 +234,14 @@ export const en = {
     check: "Check for updates",
     updateNote:
       "viiiv restarts on the PC. Open your Script there again. Scripts, settings and access stay.",
-    unconfigured: "This build does not check for updates",
+    unconfigured:
+      "This build can’t verify updates, so it does not check for them. Install new versions by hand.",
     unchecked: "Not checked for updates yet",
     checking: "Checking…",
     latest: "Up to date",
     available: (version: string) => `${version} is available`,
     installing: (version: string) => `Updating to ${version}…`,
+    installingPart: (version: string, percent: number) => `Updating to ${version}… ${percent}%`,
     failed: (reason: string) => `Can’t check for updates: ${reason}`,
   },
 

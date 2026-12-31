@@ -140,6 +140,33 @@ test("the app of the PC is updated to the shown version after a confirmation", a
   expect(manager.updateApp).toHaveBeenCalledWith("0.1.0");
 });
 
+test("an update asks at once for what it needs beyond what is allowed", async () => {
+  const [pitch, speed]: Capability[] = [{ "read-ext": "pitch" }, { "read-ext": "speed" }];
+  const before = store.get()!;
+  const show = (changed: Partial<Plugin>) =>
+    act(async () => store.set({ ...before, plugins: [plugin("old", changed)] }));
+  const update = offer("old", "verified", "0.2.0");
+  await show({ approved: [pitch!], update });
+  manager.install.mockImplementationOnce(() => Promise.reject("改ざん"));
+  await press(t.updateTo("0.2.0"));
+  expect(container.textContent).toContain("改ざん");
+  expect(container.textContent).not.toContain(t.access.updatedNote);
+
+  manager.install.mockImplementationOnce(async () => {
+    await show({ version: "0.2.0", approved: [pitch!], pending: [speed!] });
+  });
+  await press(t.updateTo("0.2.0"));
+  expect(manager.install).toHaveBeenLastCalledWith(update);
+  for (const shown of [t.access.updatedNote, t.access.titleNew, t.access.allowedBefore]) {
+    expect(container.textContent).toContain(shown);
+  }
+  await act(async () => buttons(t.access.allow).at(-1)!.click());
+  expect(manager.approve).toHaveBeenLastCalledWith("old", [speed]);
+  await show({ version: "0.2.0", approved: [pitch!, speed!] });
+  expect(container.textContent).not.toContain(t.access.updatedNote);
+  await act(async () => store.set(before));
+});
+
 test("a lost connection is told", async () => {
   await render(false);
   expect(container.textContent).toContain("PC に接続していません");

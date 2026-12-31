@@ -87,10 +87,17 @@ test("an update that asks for more is approved again before anything is granted"
   const detail = () => section("com.example.verified");
   expect(detail().textContent).toContain("Revoke");
   await press("Update to 0.2.0", detail());
-  await shows("Needs access");
+  // What the new version adds is asked for at once, apart from what is allowed already.
+  await act(() => vi.waitFor(() => expect(dialog()).not.toBeNull()));
+  expect(dialog().textContent).toContain(wordsOf("en").access.updatedNote);
+  const shown = "New accessReadData of speedAlready allowedReadData of pitch";
+  expect(dialog().textContent).toContain(shown);
+  await act(async () => dialog().querySelector<HTMLElement>("[aria-label=Close]")!.click());
+
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(detail().textContent).toContain("Needs access");
   await press("Review access", detail());
-  expect(dialog().querySelectorAll("li")).toHaveLength(1);
-  expect(dialog().textContent).toContain("New accessReadData of speed");
+  expect(dialog().textContent).toContain(shown);
   await act(async () => dialog().querySelector<HTMLElement>("[aria-label=Close]")!.click());
 
   await toggle(detail());
@@ -146,6 +153,8 @@ test("a new version of the app is shown and applied after a confirmation", async
   await press("Update to 0.1.0", app());
   expect(dialog().textContent).toContain("restarts");
   await press("Update to 0.1.0", dialog());
-  await vi.waitFor(() => expect(app().textContent).toContain("Up to date"));
+  await act(() => vi.waitFor(() => expect(app().textContent).toContain("50%"), 3_000));
+  expect(app().querySelectorAll("button:not([disabled])")).toHaveLength(0);
+  await act(() => vi.waitFor(() => expect(app().textContent).toContain("Up to date"), 3_000));
   expect(app().textContent).toContain("viiiv 0.1.0");
 });

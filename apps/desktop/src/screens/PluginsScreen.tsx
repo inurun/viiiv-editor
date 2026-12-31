@@ -5,13 +5,14 @@ import { useState } from "react";
 
 import { useAction } from "../action";
 import { useHost } from "../host";
-import { AccessReview, Capabilities } from "../plugin/AccessReview";
+import { AccessDialog, AccessReview, Capabilities } from "../plugin/AccessReview";
 import { PluginPanels } from "../plugin/PluginPanels";
 import { Button } from "../ui/Button";
 import { Confirm } from "../ui/Dialog";
 import { TextField } from "../ui/Field";
 import { EmptyState, ErrorText } from "../ui/Notice";
 import { Switch } from "../ui/Switch";
+import { CatalogStatus } from "./CatalogStatus";
 import { PluginArt } from "./PluginArt";
 import { InstallButton, isAbout, labelsOf } from "./StoreScreen";
 
@@ -25,17 +26,49 @@ export function PluginsScreen({ query, ...props }: Props & { query: string }) {
   const t = useWords();
   const store = useValue(useHost().store);
   const [shown, setShown] = useState<string | null>(null);
+  const [updated, setUpdated] = useState<string | null>(null);
   const plugin = store?.plugins.find(({ id }) => id === shown);
   if (!store) return <EmptyState title={t.shop.onlyOwnersManage} />;
-  if (plugin) return <PluginDetail back={() => setShown(null)} plugin={plugin} {...props} />;
+  const asking = store.plugins.find(
+    ({ id, isEnabled, pending }) => id === updated && isEnabled && pending.length > 0,
+  );
+  const access = asking && (
+    <AccessDialog isOpen isUpdated onOpenChange={() => setUpdated(null)} plugin={asking} />
+  );
+  if (plugin) {
+    return (
+      <>
+        {access}
+        <PluginDetail
+          back={() => setShown(null)}
+          onUpdated={() => setUpdated(plugin.id)}
+          plugin={plugin}
+          {...props}
+        />
+      </>
+    );
+  }
   const found = store.plugins.filter((it) => isAbout(t, it, query));
-  if (found.length === 0) return <EmptyState title={t.nothingFound} />;
   return (
-    <ul aria-label={t.plugin.installedList} className="box">
-      {found.map((it) => (
-        <PluginRow key={it.id} plugin={it} show={() => setShown(it.id)} />
-      ))}
-    </ul>
+    <>
+      {access}
+      <div className="title">
+        <CatalogStatus store={store} />
+      </div>
+      {found.length === 0 && <EmptyState title={t.nothingFound} />}
+      {found.length > 0 && (
+        <ul aria-label={t.plugin.installedList} className="box">
+          {found.map((it) => (
+            <PluginRow
+              key={it.id}
+              onUpdated={() => setUpdated(it.id)}
+              plugin={it}
+              show={() => setShown(it.id)}
+            />
+          ))}
+        </ul>
+      )}
+    </>
   );
 }
 
@@ -63,7 +96,15 @@ function EnableSwitch({
   );
 }
 
-const PluginRow = ({ plugin, show }: { plugin: Plugin; show: () => void }) => {
+const PluginRow = ({
+  plugin,
+  show,
+  onUpdated,
+}: {
+  plugin: Plugin;
+  show: () => void;
+  onUpdated: () => void;
+}) => {
   const t = useWords();
   return (
     <li aria-label={plugin.id}>
@@ -73,7 +114,13 @@ const PluginRow = ({ plugin, show }: { plugin: Plugin; show: () => void }) => {
         <span className="note">{t.say(plugin.description)}</span>
       </Button>
       <AccessReview plugin={plugin} />
-      {plugin.update && <InstallButton label={t.plugin.update} offer={plugin.update} />}
+      {plugin.update && (
+        <InstallButton
+          label={t.updateTo(plugin.update.version)}
+          offer={plugin.update}
+          onInstalled={onUpdated}
+        />
+      )}
       <EnableSwitch isLabelHidden plugin={plugin} />
     </li>
   );
@@ -82,9 +129,10 @@ const PluginRow = ({ plugin, show }: { plugin: Plugin; show: () => void }) => {
 function PluginDetail({
   plugin,
   back,
+  onUpdated,
   workspace,
   isOnline,
-}: Props & { plugin: Plugin; back: () => void }) {
+}: Props & { plugin: Plugin; back: () => void; onUpdated: () => void }) {
   const t = useWords();
   const { id, version, tier, surfaces, isEnabled } = plugin;
   const [name, description] = [t.say(plugin.name), t.say(plugin.description)];
@@ -106,7 +154,13 @@ function PluginDetail({
             {tierOf(t, plugin)}
           </p>
         </div>
-        {update && <InstallButton label={t.updateTo(update.version)} offer={update} />}
+        {update && (
+          <InstallButton
+            label={t.updateTo(update.version)}
+            offer={update}
+            onInstalled={onUpdated}
+          />
+        )}
       </div>
       {movedTo && <p>{t.shop.moved(t.tiers[movedTo])}</p>}
       <ErrorText error={change.error} />

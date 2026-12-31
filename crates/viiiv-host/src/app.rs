@@ -12,11 +12,14 @@ pub struct Release {
     pub notes: String,
 }
 
+/// Everybody who sees the store hears of each step.
+const PERCENT_STEP: u8 = 5;
+
 /// Finds and installs a new version of the app. Both may take long.
 pub trait Updates: Send + Sync {
     fn find(&self) -> Reported<Option<Release>>;
-    /// Installs what `find` returned last and starts the app again.
-    fn install(&self) -> Reported<()>;
+    /// Installs what `find` returned last and starts the app again. `loaded` hears how many percent are downloaded.
+    fn install(&self, loaded: &(dyn Fn(u8) + Sync)) -> Reported<()>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -32,6 +35,8 @@ pub enum AppState {
     },
     Installing {
         release: Release,
+        /// How much is downloaded. Nothing while that is not known.
+        percent: Option<u8>,
     },
     Failed {
         reason: Text,
@@ -101,7 +106,7 @@ impl App {
     }
 
     /// `version` is what the person saw.
-    pub(crate) fn install(&self, version: &str, changed: impl Fn()) -> Reported<()> {
+    pub(crate) fn install(&self, version: &str, changed: impl Fn() + Sync) -> Reported<()> {
         let mut state = self.state();
         let release = match &*state {
             AppState::Available { release } if release.version == version => release.clone(),
@@ -111,13 +116,23 @@ impl App {
             .updates
             .as_ref()
             .ok_or_else(texts::updates_not_configured)?;
-        *state = AppState::Installing {
+        let installing = |percent| AppState::Installing {
             release: release.clone(),
+            percent,
         };
+        *state = installing(None);
         drop(state);
         changed();
         tracing::info!(version, "app update started");
-        let installed = updates.install();
+        let installed = updates.install(&|percent| {
+            let next = installing(Some(percent.min(100) / PERCENT_STEP * PERCENT_STEP));
+            let mut state = self.state();
+            if *state != next {
+                *state = next;
+                drop(state);
+                changed();
+            }
+        });
         if installed.is_err() {
             tracing::error!(version, "app update failed");
             *self.state() = AppState::Available { release };
@@ -155,7 +170,8 @@ mod tests {
             self.answers.lock().unwrap().remove(0)
         }
 
-        fn install(&self) -> Reported<()> {
+        fn install(&self, loaded: &(dyn Fn(u8) + Sync)) -> Reported<()> {
+            [0, 4, 5, 9, 100].into_iter().for_each(loaded);
             self.installs.clone()
         }
     }
@@ -219,10 +235,18 @@ mod tests {
         assert!(app.install("2.0.0", || {}).is_err());
         app.check(|| {});
         assert!(app.install("3.0.0", || panic!("nothing changes")).is_err());
-        assert_eq!(
-            app.install("2.0.0", || {}).unwrap_err().get("en"),
-            "bad signature"
-        );
+        let shown = Mutex::new(Vec::new());
+        let changed = || shown.lock().unwrap().push(app.view().state);
+        let failed = app.install("2.0.0", changed).unwrap_err();
+        assert_eq!(failed.get("en"), "bad signature");
+        let steps = [None, Some(0), Some(5), Some(100)].map(|percent| AppState::Installing {
+            release: release(),
+            percent,
+        });
+        let shown = shown.into_inner().unwrap();
+        let (last, installing) = shown.split_last().unwrap();
+        assert_eq!(installing, steps);
+        assert_eq!(*last, AppState::Available { release: release() });
         assert_eq!(app.view().state, AppState::Available { release: release() });
     }
 }
