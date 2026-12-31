@@ -16,6 +16,7 @@ fn shipped_plugins_conform() {
         (f.shipped("templates"), Tier::BuiltIn),
         (f.shipped("timeline"), Tier::BuiltIn),
         (f.shipped("coeiroink"), Tier::Official),
+        (f.shipped("voicepeak"), Tier::Official),
         (f.shipped("voicevox"), Tier::Official),
         (f.shipped("voisona"), Tier::Official),
         (f.shipped("my_plugin"), Tier::ThirdParty),
@@ -56,6 +57,7 @@ fn shipped_plugins_speak_every_language() {
         ("templates", Tier::BuiltIn),
         ("timeline", Tier::BuiltIn),
         ("coeiroink", Tier::Official),
+        ("voicepeak", Tier::Official),
         ("voicevox", Tier::Official),
         ("voisona", Tier::Official),
     ] {

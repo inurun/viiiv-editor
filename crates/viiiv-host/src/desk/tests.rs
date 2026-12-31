@@ -24,6 +24,8 @@ mod engines;
 mod outside;
 mod prosody;
 mod rewrite;
+#[cfg(unix)]
+mod voicepeak;
 
 const WAIT: Duration = Duration::from_secs(20);
 const WAV_HEAD_BYTES: usize = 44;
@@ -1034,11 +1036,11 @@ fn the_store_and_its_errors_are_in_every_language() {
     let shown = serde_json::to_value((plugins, offers)).unwrap();
     let views = shown.as_array().unwrap().iter();
     let views: Vec<_> = views.flat_map(|it| it.as_array().unwrap()).collect();
-    assert_eq!(views.len(), 10);
+    assert_eq!(views.len(), 11);
     for view in views {
         for text in [&view["name"], &view["description"]] {
             let is_translated = text["en"].is_string() && text["ja"].is_string();
-            let names = ["VOICEVOX", "COEIROINK", "VoiSona"];
+            let names = ["VOICEVOX", "COEIROINK", "VoiSona", "VOICEPEAK"];
             assert!(
                 is_translated || names.iter().any(|name| text == name),
                 "{text}"

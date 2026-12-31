@@ -2,8 +2,8 @@ use viiiv_plugin_host::Login;
 
 use super::*;
 
-const VOICEVOX: &str = "viiiv.voicevox";
-const COEIROINK: &str = "viiiv.coeiroink";
+pub(super) const VOICEVOX: &str = "viiiv.voicevox";
+pub(super) const COEIROINK: &str = "viiiv.coeiroink";
 const VOISONA: &str = "viiiv.voisona";
 /// `me:secret`
 const AUTHORIZATION: &str = "Basic bWU6c2VjcmV0";
@@ -20,7 +20,7 @@ struct Asked {
 type Answer = (u16, Vec<u8>);
 
 /// A server on this PC that answers with `answer` and remembers what it was asked.
-struct Mock {
+pub(super) struct Mock {
     origin: String,
     asked: Arc<Mutex<Vec<Asked>>>,
 }
@@ -103,7 +103,7 @@ fn ok(body: &Value) -> Answer {
 }
 
 /// 100 ms at `rate`, always at the same level.
-fn sound(rate: u32, level: i16) -> Vec<u8> {
+pub(super) fn sound(rate: u32, level: i16) -> Vec<u8> {
     let samples = (0..rate / 10).flat_map(|_| level.to_le_bytes());
     let mut wav = wav(&samples.collect::<Vec<_>>());
     wav[24..28].copy_from_slice(&rate.to_le_bytes());
@@ -111,7 +111,7 @@ fn sound(rate: u32, level: i16) -> Vec<u8> {
     wav
 }
 
-fn voicevox() -> Mock {
+pub(super) fn voicevox() -> Mock {
     Mock::start(|asked| match asked.route.as_str() {
         "POST /audio_query" => ok(&json!({
             "accent_phrases": [{ "moras": [{ "text": "ア", "pitch": 5.0 }] }],
@@ -123,7 +123,7 @@ fn voicevox() -> Mock {
 }
 
 /// Fails for a text with `読めない`, as the app does for what it cannot read.
-fn coeiroink() -> Mock {
+pub(super) fn coeiroink() -> Mock {
     Mock::start(|asked| match asked.route.as_str() {
         "GET /v1/speakers_path_variant" => ok(&json!([{
             "speakerName": "つくよみ", "speakerUuid": "u", "version": "1", "pathPortrait": "",
@@ -211,18 +211,18 @@ fn voisona() -> Mock {
     })
 }
 
-const PICKER: View = View {
+pub(super) const PICKER: View = View {
     surface: Surface::SpeakerPicker,
     row: None,
 };
-const SETTINGS: View = View {
+pub(super) const SETTINGS: View = View {
     surface: Surface::SettingsPage,
     row: None,
 };
 
 impl Client {
     /// The same script for another plugin that is installed, approved and at its server.
-    fn with_engine(&self, plugin: &str, endpoint: &str, server: &Mock) -> Self {
+    pub(super) fn with_engine(&self, plugin: &str, endpoint: &str, server: &Mock) -> Self {
         let client = self.using(plugin);
         client.install();
         client.approve();
@@ -245,14 +245,14 @@ impl Client {
         self.desk.decide(&self.plugin, set).unwrap();
     }
 
-    fn add_speaker(&self, id: &str, voices: &Value) {
+    pub(super) fn add_speaker(&self, id: &str, voices: &Value) {
         let speaker = json!({ "id": id, "name": id, "voices": voices }).to_string();
         let speakers = self.using("viiiv.plain-speaker");
         let added = SlotValue::Texts(vec![speaker]);
         speakers.set(PICKER, "add", added).unwrap();
     }
 
-    fn line_of(&self, speaker: &str, text: &str) -> RowId {
+    pub(super) fn line_of(&self, speaker: &str, text: &str) -> RowId {
         let row = self.append(text);
         let speakers = self.using("viiiv.plain-speaker");
         let chosen = SlotValue::Texts(vec![speaker.to_owned()]);
@@ -260,7 +260,7 @@ impl Client {
         row
     }
 
-    fn make_all(&self) -> Value {
+    pub(super) fn make_all(&self) -> Value {
         self.update_voices();
         self.wait_for_voices()
     }

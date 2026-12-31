@@ -17,7 +17,7 @@ use viiiv_plugin_host::{Capability, Folders, Grant, Installed, Limits, Plugin, R
 
 pub const FIRST: RowId = RowId(1);
 
-const PACKAGES: [&str; 12] = [
+const PACKAGES: [&str; 13] = [
     "audio-export",
     "cloud-check",
     "cloud-prosody",
@@ -28,6 +28,7 @@ const PACKAGES: [&str; 12] = [
     "subtitle",
     "templates",
     "timeline",
+    "voicepeak",
     "voicevox",
     "voisona",
 ];

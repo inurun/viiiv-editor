@@ -5079,6 +5079,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "voicepeak"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "viiiv-plugin",
+]
+
+[[package]]
 name = "voicevox"
 version = "0.1.0"
 dependencies = [

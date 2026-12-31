@@ -127,6 +127,22 @@ test("the development Host runs a voice plugin only while it is approved", async
   await expect(act(inspector(row), id, "speakers", 0)).rejects.toBe("capability not approved");
 });
 
+test("the development Host keeps the program that a person chose", async () => {
+  const id = "viiiv.voicepeak";
+  await manager.install((await ipc.store()).offers.find((offer) => offer.id === id)!);
+  const program = async () => (await pluginOf(id)).programs;
+  const usual = "/Applications/voicepeak.app/Contents/MacOS/voicepeak";
+  expect(await program()).toEqual([{ name: "voicepeak", usual, chosen: null }]);
+  await expect(manager.setProgram(id, "voicepeak", "voicepeak")).rejects.toMatchObject({
+    en: expect.stringContaining("full path"),
+  });
+  await manager.setProgram(id, "voicepeak", "/opt/voicepeak");
+  expect((await program())[0]!.chosen).toBe("/opt/voicepeak");
+  await manager.setProgram(id, "voicepeak", null);
+  expect((await program())[0]!.chosen).toBeNull();
+  await manager.remove(id);
+});
+
 test("the development Host sets times and keeps settings of the Script", async () => {
   const script = await newScript("time");
   const row = await script.insertRows(null, "line", ["あ"]);

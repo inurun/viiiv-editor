@@ -227,6 +227,13 @@ impl Shelf {
                 texts::voisona_does(),
             ),
             (
+                embedded!("voicepeak"),
+                Tier::Official,
+                Category::Speakers,
+                Text::Plain("VOICEPEAK".to_owned()),
+                texts::voicepeak_does(),
+            ),
+            (
                 embedded!("cloud-check"),
                 Tier::Official,
                 Category::Writing,

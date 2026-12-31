@@ -217,6 +217,10 @@ viiiv_plugin_host::texts! {
         "Voices, accents and emotions from VoiSona Talk on this PC",
         "この PC の VoiSona Talk で、アクセントと感情を決めて音声を作ります",
     ];
+    pub(crate) fn voicepeak_does() = [
+        "Voices and emotions from VOICEPEAK on this PC",
+        "この PC の VOICEPEAK で、感情を決めて音声を作ります",
+    ];
     pub(crate) fn cloud_check() = ["Typo & Reading Check", "誤字と読みのチェック"];
     pub(crate) fn cloud_check_does() = [
         "Find typos and misreadings with the viiiv Cloud",

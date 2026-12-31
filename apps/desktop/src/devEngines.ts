@@ -1,3 +1,4 @@
+import type { Capability } from "@viiiv/client";
 import type { Text } from "@viiiv/i18n";
 
 import {
@@ -13,18 +14,21 @@ import {
 } from "./devPlugins";
 import { both } from "./devText";
 
+type Command = Extract<Capability, { "run-command": unknown }>["run-command"];
 type Ext = DevRow["ext"];
 type Kept = { voice?: string; style?: string; speed?: number };
 type Engine = {
   id: string;
   name: string;
-  connection: { name: string; origin: string; routes: { method: string; path: string }[] };
-  hasLogin?: boolean;
+  capabilities: Capability[];
+  speeds?: { min: number; max: number; usual: number };
   voices: { value: string; label: string; base: number }[];
   styles: { value: string; label: Text; shift: number }[];
 };
 
-const speedOf = (value: number, fallback: number) =>
+const RATIOS = { min: 0.5, max: 2, usual: 1 };
+
+const speedOf = (value: number, fallback: number, { min, max }: typeof RATIOS) =>
   [
     stack("dial:speed", "root", "row"),
     caption("label:speed", "dial:speed", both(`Speed: ${value}`, `話速：${value}`)),
@@ -35,13 +39,13 @@ const speedOf = (value: number, fallback: number) =>
       slot: "speed",
       value,
       fallback,
-      min: 0.5,
-      max: 2,
+      min,
+      max,
     },
   ] as const;
 
 // An engine that is only asked for its voices and for sounds.
-function engine({ id, name, connection, hasLogin, voices, styles }: Engine): DevPlugin {
+function engine({ id, name, capabilities, speeds = RATIOS, voices, styles }: Engine): DevPlugin {
   let isLoaded = false;
   const kept = (ext: Ext) => (ext[id] ?? {}) as Kept;
 
@@ -50,7 +54,7 @@ function engine({ id, name, connection, hasLogin, voices, styles }: Engine): Dev
     if (speaking && speaking.plugin !== id) return undefined;
     const { voice = speaking?.value, style = styles[0]!.value, speed } = kept(ext);
     if (voice === undefined) return undefined;
-    return { voice, style, speed: speed ?? kept(settings).speed ?? 1, text };
+    return { voice, style, speed: speed ?? kept(settings).speed ?? speeds.usual, text };
   }
 
   const artifactOf = (voice: NonNullable<ReturnType<typeof spoken>>) =>
@@ -58,14 +62,11 @@ function engine({ id, name, connection, hasLogin, voices, styles }: Engine): Dev
 
   return {
     surfaces: ["speaker-picker", "settings-page", "line-form", "line-row", "inspector"],
-    capabilities: [
-      { "read-ext": "speaker" },
-      { "connect-http": { ...connection, ...(hasLogin && { has_login: true }) } },
-    ],
+    capabilities: [{ "read-ext": "speaker" }, ...capabilities],
     render(row, { surface, settings }) {
       const root = stack("root", null, "column");
-      const usual = kept(settings).speed ?? 1;
-      if (surface === "settings-page") return [root, ...speedOf(usual, 1)];
+      const usual = kept(settings).speed ?? speeds.usual;
+      if (surface === "settings-page") return [root, ...speedOf(usual, speeds.usual, speeds)];
       const load = isLoaded
         ? both("Refresh voices", "声の一覧を更新")
         : both("Load voices", "声の一覧を読み込む");
@@ -103,7 +104,7 @@ function engine({ id, name, connection, hasLogin, voices, styles }: Engine): Dev
           options: listed.map(({ value, label }) => ({ value, label })),
         },
         button("speakers", "root", load),
-        ...(voice && style ? [style, ...speedOf(voice.speed, usual), ...sound] : []),
+        ...(voice && style ? [style, ...speedOf(voice.speed, usual, speeds), ...sound] : []),
       ];
     },
     act(row, action, { settings }) {
@@ -137,16 +138,20 @@ function engine({ id, name, connection, hasLogin, voices, styles }: Engine): Dev
 export const coeiroink = engine({
   id: "viiiv.coeiroink",
   name: "COEIROINK",
-  connection: {
-    name: "engine",
-    origin: "http://127.0.0.1:50032",
-    routes: [
-      { method: "GET", path: "/v1/speakers_path_variant" },
-      { method: "GET", path: "/v1/speakers" },
-      { method: "POST", path: "/v1/estimate_prosody" },
-      { method: "POST", path: "/v1/synthesis" },
-    ],
-  },
+  capabilities: [
+    {
+      "connect-http": {
+        name: "engine",
+        origin: "http://127.0.0.1:50032",
+        routes: [
+          { method: "GET", path: "/v1/speakers_path_variant" },
+          { method: "GET", path: "/v1/speakers" },
+          { method: "POST", path: "/v1/estimate_prosody" },
+          { method: "POST", path: "/v1/synthesis" },
+        ],
+      },
+    },
+  ],
   voices: [{ value: "c:0", label: "Test COEIROINK", base: 5.1 }],
   styles: [
     { value: "calm", label: both("Calm", "おだやか"), shift: 0 },
@@ -159,21 +164,25 @@ const API = "/api/talk/v1";
 export const voisona = engine({
   id: "viiiv.voisona",
   name: "VoiSona Talk",
-  connection: {
-    name: "app",
-    origin: "http://127.0.0.1:32766",
-    routes: [
-      { method: "GET", path: `${API}/voices` },
-      { method: "GET", path: `${API}/voices/{voice_name}/{voice_version}` },
-      { method: "POST", path: `${API}/text-analyses` },
-      { method: "GET", path: `${API}/text-analyses/{uuid}` },
-      { method: "POST", path: `${API}/speech-syntheses` },
-      { method: "GET", path: `${API}/speech-syntheses/{uuid}` },
-      { method: "GET", path: `${API}/speech-syntheses/{uuid}/wav` },
-      { method: "DELETE", path: `${API}/speech-syntheses/{uuid}` },
-    ],
-  },
-  hasLogin: true,
+  capabilities: [
+    {
+      "connect-http": {
+        name: "app",
+        origin: "http://127.0.0.1:32766",
+        has_login: true,
+        routes: [
+          { method: "GET", path: `${API}/voices` },
+          { method: "GET", path: `${API}/voices/{voice_name}/{voice_version}` },
+          { method: "POST", path: `${API}/text-analyses` },
+          { method: "GET", path: `${API}/text-analyses/{uuid}` },
+          { method: "POST", path: `${API}/speech-syntheses` },
+          { method: "GET", path: `${API}/speech-syntheses/{uuid}` },
+          { method: "GET", path: `${API}/speech-syntheses/{uuid}/wav` },
+          { method: "DELETE", path: `${API}/speech-syntheses/{uuid}` },
+        ],
+      },
+    },
+  ],
   voices: [{ value: "ja_JP:test", label: "Test VoiSona", base: 4.9 }],
   styles: [
     {
@@ -182,5 +191,47 @@ export const voisona = engine({
       shift: 0,
     },
     { value: "0", label: both("Happy", "うれしい"), shift: 0.4 },
+  ],
+});
+
+const speaks = (name: string, args: Command["args"]): Capability => ({
+  "run-command": {
+    name,
+    program: "voicepeak",
+    places: [
+      "/Applications/voicepeak.app/Contents/MacOS/voicepeak",
+      "C:\\Program Files\\VOICEPEAK\\voicepeak.exe",
+    ],
+    args,
+    folder: "artifacts",
+    turns: { pause_ms: 1_000, limit_ms: 20_000, idle_ms: 2_000, attempts: 3 },
+  },
+});
+
+export const voicepeak = engine({
+  id: "viiiv.voicepeak",
+  name: "VOICEPEAK",
+  capabilities: [
+    speaks("speakers", [{ literal: "--list-narrator" }]),
+    speaks("emotions", [{ text: "--list-emotion=" }]),
+    speaks("synthesize", [
+      { text: "--say=" },
+      { text: "--narrator=" },
+      { text: "--emotion=" },
+      { text: "--speed=" },
+      { text: "--pitch=" },
+      { literal: "--out" },
+      "output",
+    ]),
+  ],
+  speeds: { min: 50, max: 200, usual: 100 },
+  voices: [{ value: "Test Narrator", label: "Test Narrator", base: 5.3 }],
+  styles: [
+    {
+      value: "of-script",
+      label: both("The emotion of the script", "台本の設定の感情"),
+      shift: 0,
+    },
+    { value: "emotion:happy", label: both("happy", "幸せ"), shift: 0.4 },
   ],
 });

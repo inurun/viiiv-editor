@@ -6,7 +6,7 @@ use std::{env, fs};
 use wit_component::ComponentEncoder;
 
 const ROOT: &str = "../..";
-const PLUGINS: [&str; 10] = [
+const PLUGINS: [&str; 11] = [
     "audio-export",
     "cloud-check",
     "cloud-prosody",
@@ -15,6 +15,7 @@ const PLUGINS: [&str; 10] = [
     "subtitle",
     "templates",
     "timeline",
+    "voicepeak",
     "voicevox",
     "voisona",
 ];
