@@ -280,7 +280,7 @@ impl HttpCall {
         let body = call.body.map(ExtValue::parse).transpose();
         let body = body.map_err(|error| invalid(error.to_string()))?;
         if body.is_some() && route.method != Method::Post {
-            return Err(invalid("GET takes no body".to_owned()));
+            return Err(invalid("a body without POST".to_owned()));
         }
         if let Some(path) = call.save_as.as_ref().filter(|path| !is_inner_path(path)) {
             return Err(invalid(format!("file name {path:?}")));
