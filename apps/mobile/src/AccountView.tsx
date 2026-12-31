@@ -14,13 +14,19 @@ type Action = ReturnType<typeof useAction>;
 
 type Props = { host: AccountAccess; isOnline: boolean };
 
-export function AccountButton({ host, isOnline }: Props) {
+export function AccountButton({
+  host,
+  isOnline,
+  isHidden = false,
+}: Props & { isHidden?: boolean }) {
   const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
   const account = useValue(host.account);
   return (
     <>
-      <Button disabled={!account} onPress={() => setIsOpen(true)} title={t.account.title} />
+      {!isHidden && (
+        <Button disabled={!account} onPress={() => setIsOpen(true)} title={t.account.title} />
+      )}
       <Sheet close={() => setIsOpen(false)} isOpen={isOpen} title={t.mobile.pcAccount}>
         <AccountView host={host} isOnline={isOnline} />
       </Sheet>

@@ -25,11 +25,7 @@ export function Conflict({
       <Text style={styles.side}>{t.mobile.mine}</Text>
       <Text style={styles.text}>{(slot.value as string) || t.empty}</Text>
       <View style={styles.buttons}>
-        <Button
-          disabled={!isOnline}
-          onPress={() => slots.discard(key)}
-          title={t.editor.useTheirs}
-        />
+        <Button onPress={() => slots.discard(key)} title={t.editor.useTheirs} />
         <Button
           disabled={!isOnline}
           onPress={() => retrySlot(slots, key)}

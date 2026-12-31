@@ -32,9 +32,9 @@ export function Remote({ host }: { host: RemoteHost }) {
 
   return (
     <>
-      {/* The keyboard leaves too little room for the rows otherwise. */}
-      {!isTyping && (
-        <View style={styles.status}>
+      {/* The keyboard leaves too little room for the rows otherwise. A sheet that is open stays with its button. */}
+      <View style={styles.status}>
+        {!isTyping && (
           <Text accessibilityLiveRegion="polite" style={styles.state}>
             {isOnline
               ? access
@@ -44,12 +44,12 @@ export function Remote({ host }: { host: RemoteHost }) {
                 ? t.mobile.connecting
                 : t.mobile.notConnected}
           </Text>
-          {isOwner && <AccountButton host={host} isOnline={isOnline} />}
-          {isOwner && <StoreButton host={host} isOnline={isOnline} />}
-          <LanguageButton />
-          {state !== "refused" && <Button onPress={confirm} title={t.mobile.unpair} />}
-        </View>
-      )}
+        )}
+        {isOwner && <AccountButton host={host} isHidden={isTyping} isOnline={isOnline} />}
+        {isOwner && <StoreButton host={host} isHidden={isTyping} isOnline={isOnline} />}
+        <LanguageButton isHidden={isTyping} />
+        {state !== "refused" && !isTyping && <Button onPress={confirm} title={t.mobile.unpair} />}
+      </View>
       {state === "connecting" && access && (
         <Banner note={t.mobile.reconnectNote} title={t.join.connecting} />
       )}
@@ -58,7 +58,7 @@ export function Remote({ host }: { host: RemoteHost }) {
           <Button onPress={forget} title={t.mobile.pairAgain} />
         </Banner>
       )}
-      {access && !isTyping && <ScriptButton host={host} isOnline={isOnline} />}
+      {access && <ScriptButton host={host} isHidden={isTyping} isOnline={isOnline} />}
       {notice !== "" && (
         <Text accessibilityRole="alert" style={styles.notice}>
           {t.say(notice)}

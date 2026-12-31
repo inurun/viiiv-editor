@@ -5,13 +5,13 @@ import { Button, Pressable, StyleSheet, Text, View } from "react-native";
 import { chooseLanguage } from "./language";
 import { Sheet } from "./Sheet";
 
-export function LanguageButton() {
+export function LanguageButton({ isHidden = false }: { isHidden?: boolean }) {
   const { language: t } = useWords();
   const chosen = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
   return (
     <>
-      <Button onPress={() => setIsOpen(true)} title={t.title} />
+      {!isHidden && <Button onPress={() => setIsOpen(true)} title={t.title} />}
       <Sheet close={() => setIsOpen(false)} isOpen={isOpen} title={t.title}>
         <View style={styles.languages}>
           {LANGUAGES.map((language) => (

@@ -10,7 +10,16 @@ export const AppState = {
   addEventListener: (_: string, listener: (state: string) => void) =>
     void stateListeners.push(listener),
 };
-export const Keyboard = { addListener: () => ({ remove: () => {} }) };
+const keyboardListeners = new Set<{ event: string; listener: () => void }>();
+export const Keyboard = {
+  addListener(event: string, listener: () => void) {
+    const entry = { event, listener };
+    keyboardListeners.add(entry);
+    return { remove: () => void keyboardListeners.delete(entry) };
+  },
+};
+export const moveKeyboard = (event: "keyboardDidShow" | "keyboardDidHide") =>
+  keyboardListeners.forEach((entry) => entry.event === event && entry.listener());
 export const Platform = { OS: "ios", isPad: false };
 const linkListeners: ((event: { url: string }) => void)[] = [];
 export const links = {

@@ -22,7 +22,15 @@ import { Sheet } from "./Sheet";
 
 export type StoreAccess = Pick<RemoteHost, "store" | "manager">;
 
-export function StoreButton({ host, isOnline }: { host: StoreAccess; isOnline: boolean }) {
+export function StoreButton({
+  host,
+  isOnline,
+  isHidden = false,
+}: {
+  host: StoreAccess;
+  isOnline: boolean;
+  isHidden?: boolean;
+}) {
   const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
   const store = useValue(host.store);
@@ -37,11 +45,13 @@ export function StoreButton({ host, isOnline }: { host: StoreAccess; isOnline: b
 
   return (
     <>
-      <Button
-        disabled={!store}
-        onPress={open}
-        title={count > 0 ? t.mobile.pluginsWaiting(count) : t.plugins}
-      />
+      {!isHidden && (
+        <Button
+          disabled={!store}
+          onPress={open}
+          title={count > 0 ? t.mobile.pluginsWaiting(count) : t.plugins}
+        />
+      )}
       <Sheet close={() => setIsOpen(false)} isOpen={isOpen} title={t.mobile.storeTitle}>
         <StoreView host={host} isOnline={isOnline} />
       </Sheet>

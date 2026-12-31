@@ -9,7 +9,7 @@ import { beforeAll, expect, test, vi } from "vitest";
 import { createMock } from "../src/mock";
 import { Remote } from "../src/Remote";
 import { device, getItem } from "./expo";
-import { comeBack } from "./react-native";
+import { comeBack, moveKeyboard } from "./react-native";
 
 const container = document.body.appendChild(document.createElement("div"));
 const button = (label: string) =>
@@ -134,4 +134,22 @@ test("a plugin gets a tab for each of its surfaces about the Script", async () =
   await act(async () => host.store.set(null));
   expect(button("モード")).toBeDefined();
   expect(button("台本の設定")).toBeUndefined();
+});
+
+const newScript = () => container.querySelector("[aria-label='新しい台本の名前']");
+
+test("a sheet stays open while a person types in it, and the buttons behind it make room", async () => {
+  await act(async () => {
+    host.access.set(access("guest", true));
+    host.workspace.set(createMock());
+  });
+  await press(" / mock ▾");
+  expect(newScript()).not.toBeNull();
+  const field = newScript();
+  await act(async () => moveKeyboard("keyboardDidShow"));
+  expect(newScript()).toBe(field);
+  expect(button("ペアリングを解除")).toBeUndefined();
+  await act(async () => moveKeyboard("keyboardDidHide"));
+  expect(newScript()).toBe(field);
+  expect(button("ペアリングを解除")).toBeDefined();
 });

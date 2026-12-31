@@ -15,7 +15,15 @@ export type ScriptAccess = Pick<
 const NO_ACCESS: Access = { role: "guest", canCreateProjects: false, projects: [] };
 
 // Shows which Script is open, and lets a person go to another one or make it.
-export function ScriptButton({ host, isOnline }: { host: ScriptAccess; isOnline: boolean }) {
+export function ScriptButton({
+  host,
+  isOnline,
+  isHidden = false,
+}: {
+  host: ScriptAccess;
+  isOnline: boolean;
+  isHidden?: boolean;
+}) {
   const t = useWords();
   const [isOpen, setIsOpen] = useState(false);
   const { projects, canCreateProjects } = useValue(host.access) ?? NO_ACCESS;
@@ -26,7 +34,7 @@ export function ScriptButton({ host, isOnline }: { host: ScriptAccess; isOnline:
 
   return (
     <>
-      <Button onPress={() => setIsOpen(true)} title={`${title} ▾`} />
+      {!isHidden && <Button onPress={() => setIsOpen(true)} title={`${title} ▾`} />}
       <Sheet close={close} isOpen={isOpen} title={t.mobile.projectsAndScripts}>
         <ScrollView contentContainerStyle={styles.list} keyboardShouldPersistTaps="handled">
           {projects.length === 0 && <Text>{t.mobile.nothingShared}</Text>}
