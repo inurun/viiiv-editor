@@ -296,7 +296,7 @@ describe("one Host", { concurrency: false }, () => {
         await until(() => project()?.name === "新しい名前");
         await phone.host.deleteScript({ projectId, scriptId: "第3話" });
         await until(() => phone.host.workspace.get() === null);
-        assert.deepEqual(project()?.scripts, ["default"]);
+        await until(() => project()?.scripts.join() === "default");
       } finally {
         guest.host.stop();
         await rm(dir, { recursive: true });
