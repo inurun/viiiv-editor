@@ -1,4 +1,13 @@
-import type { AppStatus, Capability, Category, Offer, Plugin, Store, Surface } from "@viiiv/client";
+import type {
+  AppStatus,
+  Capability,
+  Category,
+  Login,
+  Offer,
+  Plugin,
+  Store,
+  Surface,
+} from "@viiiv/client";
 import { type Text } from "@viiiv/i18n";
 
 import {
@@ -6,6 +15,7 @@ import {
   cloudCheck,
   cloudProsody,
   everywhere,
+  SPEAKER,
   speaker,
   subtitle,
   templates,
@@ -16,7 +26,6 @@ import {
 import { both } from "./devText";
 
 const ASK_MS = 300;
-const ENGINE = "http://127.0.0.1:50021";
 const RELEASE = { version: "0.1.0", notes: "A test release." };
 
 type Release = Omit<Offer, "sha256" | "surfaces"> & { behavior: DevPlugin };
@@ -25,7 +34,9 @@ type Held = {
   isSideloaded: boolean;
   isEnabled: boolean;
   approved: string[];
-  origin: string;
+  // Only if a person has changed it.
+  origin: string | null;
+  user: string | null;
 };
 
 const marker = (capabilities: Capability[]): DevPlugin => ({
@@ -131,7 +142,7 @@ const builtIn = [
   ),
   release("viiiv.subtitle", "built-in", "0.1.0", both("Subtitles", "字幕"), subtitle, "export"),
 ];
-const official = release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox, "speakers");
+const engines = [release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox, "speakers")];
 const cloud = release(
   "viiiv.cloud-check",
   "official",
@@ -192,7 +203,8 @@ const hold = (made: Release, isSideloaded = false): Held => ({
   isSideloaded,
   isEnabled: true,
   approved: [],
-  origin: ENGINE,
+  origin: null,
+  user: null,
 });
 
 const held = new Map(builtIn.map((made) => [made.id, hold(made)]));
@@ -233,7 +245,7 @@ function offered(): Release[] {
   const installed = held.get(VERIFIED)?.release.version ?? "";
   const next = verified.find(({ version }) => version > installed);
   return [
-    official,
+    ...engines,
     cloud,
     prosody,
     ...(catalog.state === "read" ? [...(next ? [next] : []), everywhereElse, thirdParty] : []),
@@ -241,7 +253,7 @@ function offered(): Release[] {
 }
 
 function view(plugin: Held): Plugin {
-  const { release: made, isSideloaded, isEnabled, origin } = plugin;
+  const { release: made, isSideloaded, isEnabled, origin, user } = plugin;
   const { capabilities } = made.behavior;
   const update = offered().find(({ id, version }) => id === made.id && version > made.version);
   return {
@@ -250,6 +262,7 @@ function view(plugin: Held): Plugin {
     description: made.description,
     category: made.category,
     surfaces: made.behavior.surfaces,
+    keepsSpeakers: made.id === SPEAKER,
     shortcuts: made.behavior.shortcuts ?? [],
     version: made.version,
     tier: made.tier,
@@ -257,11 +270,11 @@ function view(plugin: Held): Plugin {
     isEnabled,
     approved: capabilities.filter((capability) => !isPending(plugin)(capability)),
     pending: capabilities.filter(isPending(plugin)),
-    endpoints: capabilities.flatMap((capability) =>
-      typeof capability === "object" && "connect-http" in capability
-        ? [{ name: "engine", declared: ENGINE, origin }]
-        : [],
-    ),
+    endpoints: capabilities.flatMap((capability) => {
+      if (typeof capability !== "object" || !("connect-http" in capability)) return [];
+      const { name, origin: declared, has_login } = capability["connect-http"];
+      return [{ name, declared, origin: origin ?? declared, login: has_login ? { user } : null }];
+    }),
     update: update ? offerOf(update) : null,
     movedTo: null,
   };
@@ -283,6 +296,7 @@ type Args = {
   isEnabled: boolean;
   shown: Capability[];
   origin: string | null;
+  login: Login | null;
   version: string;
   changed: () => void;
 };
@@ -351,14 +365,16 @@ const commands: Record<string, (args: Args) => void | Promise<void>> = {
     get(plugin).approved = [];
   },
   set_origin({ plugin, origin }) {
-    const next = origin ?? ENGINE;
-    if (!/^http:\/\/[^/@]+:\d+\/?$/.test(next)) {
+    if (origin !== null && !/^http:\/\/[^/@]+:\d+\/?$/.test(origin)) {
       throw both(
-        `not of the form http://<host>:<port>: "${next}"`,
-        `http://<ホスト>:<ポート> の形で入力してください："${next}"`,
+        `not of the form http://<host>:<port>: "${origin}"`,
+        `http://<ホスト>:<ポート> の形で入力してください："${origin}"`,
       );
     }
-    get(plugin).origin = next;
+    Object.assign(get(plugin), { origin, user: null });
+  },
+  set_login({ plugin, login }) {
+    get(plugin).user = login?.user ?? null;
   },
   reload_plugin() {},
 };

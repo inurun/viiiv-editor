@@ -25,7 +25,7 @@ use viiiv_host::{
     ScriptId, ScriptKey, ScriptText, ScriptView, Servers, SlotsChange, Store, VoicesView, Window,
 };
 use viiiv_plugin_host::{
-    Capability, Event, Keys, Origin, PluginId, SlotValue, Surface, Text, View, WasmHash,
+    Capability, Event, Keys, Login, Origin, PluginId, SlotValue, Surface, Text, View, WasmHash,
 };
 use viiiv_remote::{Grant, OFFICIAL_RELAY, Remote, RemoteView};
 
@@ -744,6 +744,18 @@ fn set_origin(
 }
 
 #[tauri::command(async)]
+fn set_login(
+    desk: Managed,
+    plugin: PluginId,
+    endpoint: String,
+    login: Option<Login>,
+) -> Reported<()> {
+    desk.decide(&plugin, |settings, manifest| {
+        settings.set_login(manifest, &endpoint, login)
+    })
+}
+
+#[tauri::command(async)]
 fn reload_plugin(desk: Managed, plugin: PluginId) -> Reported<()> {
     desk.decide(&plugin, |_, _| Ok(()))
 }
@@ -975,6 +987,7 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         approve_plugin,
         revoke_plugin,
         set_origin,
+        set_login,
         reload_plugin,
         remote,
         watch_remote,

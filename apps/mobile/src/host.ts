@@ -34,10 +34,8 @@ export function useSpeakers(): Speakers {
   const store = useStore();
   return useMemo(
     () =>
-      store?.plugins.flatMap(({ id, isEnabled, surfaces }) =>
-        isEnabled && surfaces.includes("speaker-picker") && surfaces.includes("line-form")
-          ? [id]
-          : [],
+      store?.plugins.flatMap(({ id, isEnabled, keepsSpeakers }) =>
+        isEnabled && keepsSpeakers ? [id] : [],
       ),
     [store],
   );

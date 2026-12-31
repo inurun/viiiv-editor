@@ -1,13 +1,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use viiiv_plugin::{Ext, Row, ext_of};
+use viiiv_plugin::{Ext, Row, SpeakerVoice, ext_of, speaker_voice};
 
 use crate::prosody::Prosody;
 
 pub(crate) const ID: &str = "viiiv.voicevox";
 pub(crate) const NAMESPACE: &str = "voicevox";
-/// Where a line says who speaks it, and the script which voice each speaker has.
 pub(crate) const SPEAKER_NAMESPACE: &str = "speaker";
 /// Natural logarithms of the frequency, the range of the VOICEVOX editor.
 pub(crate) const MIN_PITCH: f64 = 3.0;
@@ -67,7 +66,12 @@ impl Voice {
     /// `settings` is the ext of the script.
     pub(crate) fn of(row: &Row, settings: &[Ext]) -> Option<Self> {
         let mut voice = Self::kept(row);
-        voice.style = voice.own.or_else(|| style_of_speaker(row, settings))?;
+        let of_speaker = match speaker_voice(row, settings, ID) {
+            SpeakerVoice::Unset => None,
+            SpeakerVoice::Here(style) => style.parse().ok(),
+            SpeakerVoice::Elsewhere => return None,
+        };
+        voice.style = voice.own.or(of_speaker)?;
         if !Setup::of(settings).ignores_prosody {
             voice.prosody = Prosody::of(row);
         }
@@ -81,6 +85,17 @@ impl Voice {
             style,
             ..Self::kept(row)
         }
+    }
+
+    pub(crate) fn follow_speaker(row: &Row) -> Self {
+        Self {
+            own: None,
+            ..Self::kept(row)
+        }
+    }
+
+    pub(crate) fn has_own(&self) -> bool {
+        self.own.is_some()
     }
 
     fn kept(row: &Row) -> Self {
@@ -153,17 +168,6 @@ impl Voice {
             ..self
         })
     }
-}
-
-fn style_of_speaker(row: &Row, settings: &[Ext]) -> Option<u32> {
-    let parse = |ext: &[Ext]| -> Option<Value> {
-        serde_json::from_str(ext_of(ext, SPEAKER_NAMESPACE)?).ok()
-    };
-    let (line, cast) = (parse(&row.ext)?, parse(settings)?);
-    let id = line["speaker"].as_str()?;
-    let mut speakers = cast["speakers"].as_array()?.iter();
-    let speaker = speakers.find(|speaker| speaker["id"] == id)?;
-    speaker["voices"][ID].as_str()?.parse().ok()
 }
 
 impl Reading {

@@ -3,10 +3,11 @@ mod wav;
 
 use serde::{Deserialize, Serialize};
 use viiiv_plugin::{
-    Action, Capability, Context, Direction, Event, ExportCall, ExportPart, ExportRow, ExportRows,
-    ExtWrite, Guest, Job, JobResult, Manifest, Piece, Request, RowKind, Script, Shortcut, Slider,
-    SlotChange, SlotValue, Subject, Surface, Switch, Task, Text, Tier, UiKind, UiNode, View, Voice,
-    VoiceSlice, When, button, ext_of, node, unknown_action, unknown_input, unreadable,
+    Action, Capability, Choice, Context, Direction, Event, ExportCall, ExportPart, ExportRow,
+    ExportRows, ExtWrite, Guest, Job, JobResult, Manifest, Piece, Request, RowKind, Script, Select,
+    Shortcut, Slider, SlotChange, SlotValue, Subject, Surface, Switch, Task, Text, Tier, UiKind,
+    UiNode, View, Voice, VoiceSlice, When, button, ext_of, node, unknown_action, unknown_input,
+    unreadable,
 };
 
 use wav::{Format, header};
@@ -15,6 +16,10 @@ const NAMESPACE: &str = "audio-export";
 const EXPORT: &str = "export";
 const GAP: &str = "gap";
 const SKIP: &str = "skip";
+const RATE: &str = "rate";
+/// Of the first voice.
+const SAME_RATE: &str = "same";
+const RATES: [u32; 3] = [24_000, 44_100, 48_000];
 const DEFAULT_GAP_SECONDS: f64 = 0.3;
 const MAX_GAP_SECONDS: f64 = 5.0;
 const MAX_SHOWN_CHARS: usize = 20;
@@ -26,6 +31,9 @@ struct Options {
     gap_ms: u32,
     /// Leaves out lines whose voice is not made instead of refusing the export.
     skip: bool,
+    /// Samples per second, or as in the first voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rate: Option<u32>,
 }
 
 impl Options {
@@ -35,6 +43,7 @@ impl Options {
             .unwrap_or(Self {
                 gap_ms: to_ms(DEFAULT_GAP_SECONDS),
                 skip: false,
+                rate: None,
             })
     }
 }
@@ -119,6 +128,9 @@ impl Guest for AudioExport {
             node("spacing", Some("root"), UiKind::Stack(Direction::Row)),
             node("spacing-label", Some("spacing"), label),
             node(GAP, Some("spacing"), gap),
+            node("sampling", Some("root"), UiKind::Stack(Direction::Row)),
+            node("rate-label", Some("sampling"), UiKind::Text(texts::rate())),
+            node(RATE, Some("sampling"), rates(options.rate)),
             node(SKIP, Some("root"), skip),
             button(EXPORT, "root", texts::export()),
         ]);
@@ -142,6 +154,12 @@ impl Guest for AudioExport {
                     (GAP, SlotValue::Number(seconds)) => options.gap_ms = to_ms(seconds),
                     (GAP, SlotValue::Unset) => options.gap_ms = to_ms(DEFAULT_GAP_SECONDS),
                     (SKIP, SlotValue::Boolean(skip)) => options.skip = skip,
+                    (RATE, SlotValue::Unset) => options.rate = None,
+                    (RATE, SlotValue::Text(rate)) if rate == SAME_RATE => options.rate = None,
+                    (RATE, SlotValue::Text(rate)) => {
+                        let rate = rate.parse().ok().filter(|rate| RATES.contains(rate));
+                        options.rate = Some(rate.ok_or_else(|| unknown_input(&slot))?);
+                    }
                     _ => return Err(unknown_input(&slot)),
                 }
                 let value = serde_json::to_string(&options).map_err(unreadable)?;
@@ -153,6 +171,22 @@ impl Guest for AudioExport {
             Event::Rows(_) | Event::Check(_) | Event::Checked(_) => Ok(Vec::new()),
         }
     }
+}
+
+fn rates(rate: Option<u32>) -> UiKind {
+    let same = Choice {
+        value: SAME_RATE.into(),
+        label: texts::same_rate(),
+    };
+    let rates = RATES.map(|rate| Choice {
+        value: rate.to_string(),
+        label: texts::hertz(rate),
+    });
+    UiKind::Select(Select {
+        slot: RATE.into(),
+        value: Some(rate.map_or_else(|| SAME_RATE.into(), |rate| rate.to_string())),
+        options: [same].into_iter().chain(rates).collect(),
+    })
 }
 
 fn start(script: Script, options: Options) -> Result<Vec<Request>, Text> {
@@ -225,10 +259,29 @@ impl Progress {
             Voice::Ready(file) => file,
         };
         let wav = wav::parse(&file.head, file.size).ok_or_else(|| texts::not_wav(&shown()))?;
-        let format = self.format.get_or_insert_with(|| wav.format.clone());
-        if !format.fits(&wav.format) {
-            return Err(texts::other_format(&shown()));
-        }
+        let other_format = || texts::other_format(&shown());
+        let format = match &mut self.format {
+            Some(format) => format,
+            empty => {
+                let format = match options.rate {
+                    Some(rate) => wav.format.at_rate(rate).ok_or_else(other_format)?,
+                    None => wav.format.clone(),
+                };
+                empty.insert(format)
+            }
+        };
+        let (convert, length) = if format.fits(&wav.format) {
+            (None, wav.length)
+        } else {
+            let convert = wav.format.conversion_to(format).ok_or_else(other_format)?;
+            let frames = u128::from(wav.length / wav.format.frame());
+            let frames = (frames * u128::from(format.rate())).div_ceil(wav.format.rate().into());
+            let length = frames * u128::from(format.frame());
+            (
+                Some(convert),
+                u64::try_from(length).map_err(|_| texts::too_long())?,
+            )
+        };
         let start = match row.time.start_ms {
             Some(start) => format.bytes_until(start),
             None if self.written == 0 => Some(self.length),
@@ -246,8 +299,9 @@ impl Progress {
             row: row.id,
             offset: wav.offset,
             length: wav.length,
+            convert,
         }));
-        let end = self.length.max(start).checked_add(wav.length);
+        let end = self.length.max(start).checked_add(length);
         self.length = end.ok_or_else(texts::too_long)?;
         self.written += 1;
         Ok(())

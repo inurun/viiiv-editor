@@ -5009,6 +5009,7 @@ name = "viiiv-plugin"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "wit-bindgen 0.60.0",
 ]
 

@@ -3,6 +3,8 @@ import {
   tierOf,
   useAsking,
   useValue,
+  type Endpoint,
+  type Login,
   type Offer,
   type Plugin,
   type Workspace,
@@ -210,6 +212,14 @@ function PluginDetail({
               </form>
             </li>
           ))}
+        {isEnabled &&
+          endpoints.map((endpoint) => (
+            <LoginItem
+              endpoint={endpoint}
+              key={`login ${endpoint.name} ${endpoint.origin}`}
+              set={(login) => manager.setLogin(id, endpoint.name, login)}
+            />
+          ))}
         <li>
           <span className="grow">{t.version}</span>
           <span className="note">{version}</span>
@@ -249,5 +259,61 @@ function PluginDetail({
         </>
       )}
     </article>
+  );
+}
+
+// Uncontrolled, so that the password is kept nowhere here.
+function LoginItem({
+  endpoint: { name, origin, login },
+  set,
+}: {
+  endpoint: Endpoint;
+  set: (login: Login | null) => Promise<void>;
+}) {
+  const t = useWords();
+  const change = useAction();
+  if (!login) return null;
+  const { user } = login;
+  return (
+    <li>
+      <span className="grow">
+        {t.plugin.login(name)}
+        <span className="note">
+          {user !== null && `${t.plugin.loginSet(user)} `}
+          {t.plugin.loginNote(origin)}
+        </span>
+      </span>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const input = new FormData(form);
+          const given = {
+            user: String(input.get("user")).trim(),
+            password: String(input.get("password")),
+          };
+          change.mutate(() => set(given).then(() => form.reset()));
+        }}
+      >
+        <TextField
+          defaultValue={user ?? ""}
+          key={user}
+          label={t.plugin.user}
+          name="user"
+          required
+          spellCheck={false}
+        />
+        <TextField label={t.plugin.password} name="password" required type="password" />
+        <Button disabled={change.isPending} type="submit">
+          {t.change}
+        </Button>
+        {user !== null && (
+          <Button disabled={change.isPending} onClick={() => change.mutate(() => set(null))}>
+            {t.plugin.forgetLogin}
+          </Button>
+        )}
+        <ErrorText error={change.error} />
+      </form>
+    </li>
   );
 }

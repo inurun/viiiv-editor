@@ -172,6 +172,8 @@ export const en = {
     connectTo: (origin: string, paths: string) => `Connect to ${origin} (${paths})`,
     connectToChanged: (origin: string, declared: string, paths: string) =>
       `Connect to ${origin} (was ${declared}) (${paths})`,
+    withLogin: (connection: string) =>
+      `${connection}. Sends it the user name and password that you set`,
     folders: {
       artifacts: "a file in the Plugin’s own folder of the Project",
       "plugin-data": "a file in the Plugin’s own folder on this PC",
@@ -209,6 +211,12 @@ export const en = {
     update: "Update",
     adds: "Adds",
     address: (name: string) => `Address (${name})`,
+    login: (name: string) => `Sign-in (${name})`,
+    user: "User name",
+    password: "Password",
+    loginNote: (origin: string) => `Kept on the PC and sent only to ${origin}, without encryption.`,
+    loginSet: (user: string) => `Signed in as ${user}.`,
+    forgetLogin: "Forget sign-in",
     options: "Options",
     openScriptForOptions: "Open a script to see them",
     openScriptForSettings: "Open a script to see its settings",
@@ -693,6 +701,7 @@ export const en = {
     enable: "Turn on",
     disable: "Turn off",
     changeAddress: "Change address",
+    changeLogin: "Change sign-in",
     sortBy: "Sort by",
     exportedOnPc: "The file is in the exports folder on the PC.",
     videoOnPc: "Videos can’t be played here. Open it on the PC",

@@ -12,6 +12,12 @@ viiiv_plugin::texts! {
         "Seconds of silence before a line without a time",
         "時刻のない行の前に入れる無音（秒）",
     ];
+    pub(crate) fn rate() = ["Sampling rate", "サンプリングレート"];
+    pub(crate) fn same_rate() = ["Same as the first audio", "最初の音声と同じ"];
+    pub(crate) fn hertz(rate: u32) = [
+        format!("{},{:03} Hz", rate / 1_000, rate % 1_000),
+        format!("{},{:03} Hz", rate / 1_000, rate % 1_000),
+    ];
     pub(crate) fn skip() = ["Skip lines without audio", "音声のない行を飛ばす"];
     pub(crate) fn export() = ["Export WAV", "WAV を書き出す"];
     pub(crate) fn too_long() = [
@@ -23,8 +29,8 @@ viiiv_plugin::texts! {
         format!("「{line}」の音声は、つなげられる WAV ではありません"),
     ];
     pub(crate) fn other_format(line: &str) = [
-        format!("The audio of “{line}” has another format than the others, such as its sampling rate"),
-        format!("「{line}」の音声は、サンプリングレートなどの形式がほかの行と違います"),
+        format!("The audio of “{line}” cannot be brought into the format of the others"),
+        format!("「{line}」の音声は、ほかの行の形式に変換できません"),
     ];
     pub(crate) fn missing(count: u64, first: &str) = [
         format!(

@@ -363,7 +363,7 @@ fn a_line_becomes_sound_and_everything_survives_a_restart() {
     assert_eq!(view["pending"], json!([]));
     assert_eq!(view["endpoints"][0]["origin"], engine.origin);
     assert_eq!(client.node(row, "canvas")["values"], json!([6.0, 3.0]));
-    assert_eq!(client.node(row, "select")["options"], options);
+    assert_eq!(client.node(row, "select")["options"][1], options[0]);
     assert_eq!(client.sound(row), sound);
 
     fs::remove_dir_all(dir.path().join("projects/default/artifacts")).unwrap();

@@ -287,9 +287,8 @@ function replay(script: Script, from: Step[], to: Step[]) {
 function voiceOf(script: Script, like: number | null): DevRow["ext"] {
   if (like === null) return {};
   const { ext } = script.rows[position(script, like)]!;
-  const assigning = enabled("line-form");
-  const speakers = enabled("speaker-picker").filter((id) => assigning.includes(id));
-  return Object.fromEntries(speakers.flatMap((id) => (id in ext ? [[id, ext[id]]] : [])));
+  const isKept = enabled("line-form").includes(SPEAKER) && SPEAKER in ext;
+  return isKept ? { [SPEAKER]: ext[SPEAKER] } : {};
 }
 
 const spokenRows = ({ rows }: Script) =>

@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -142,12 +142,29 @@ pub(crate) fn resolve(folder: &Path, path: &str) -> io::Result<PathBuf> {
 
 /// Readers see either the old or the complete new file, even after a power loss.
 pub(crate) fn replace(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
+    replace_with(path, parts, File::options())
+}
+
+/// The same for a file that only the user of this PC can read.
+pub(crate) fn replace_private(path: &Path, parts: &[&[u8]]) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "folders are private there"))]
+    let mut options = File::options();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    replace_with(path, parts, options)
+}
+
+fn replace_with(path: &Path, parts: &[&[u8]], mut options: OpenOptions) -> io::Result<()> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let temporary =
         path.with_added_extension(format!("{}-{count}.{TEMPORARY}", std::process::id()));
-    let write = || {
-        let mut file = File::create(&temporary)?;
+    let mut write = || {
+        let mut file = options
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&temporary)?;
         parts.iter().try_for_each(|part| file.write_all(part))?;
         file.sync_all()?;
         fs::rename(&temporary, path)

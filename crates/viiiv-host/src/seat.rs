@@ -779,8 +779,13 @@ impl Seat {
                 if count >= MAX_RUNNING_JOBS {
                     break;
                 }
-                let mut all = open.running.iter_mut().enumerate();
-                let next = all.find(|(_, it)| it.key.plugin == *id && it.waiting.is_some());
+                let all = open.running.iter_mut().enumerate();
+                let own = all.filter(|(_, it)| it.key.plugin == *id);
+                // What was begun goes first, since a server may keep a result only for a while.
+                let next = own
+                    .filter_map(|(at, it)| Some((it.waiting.as_ref()?.cause.chain, at, it)))
+                    .min_by_key(|(chain, at, _)| (*chain, *at))
+                    .map(|(_, at, it)| (at, it));
                 let Some((at, running)) = next else {
                     break;
                 };

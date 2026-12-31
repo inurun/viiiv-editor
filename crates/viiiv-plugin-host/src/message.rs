@@ -12,6 +12,7 @@ use crate::http::{Endpoint, HttpCall};
 use crate::job::{CloudCall, Job, Task};
 use crate::manifest::{Capability, Command, Folder, Manifest};
 use crate::note::{Check, CheckStep, RowNotes, Skipped};
+use crate::samples::Conversion;
 use crate::settings::Grant;
 use crate::surface::{Scope, Surface, View};
 use crate::text::Text;
@@ -573,7 +574,8 @@ impl Access {
                 let chosen = self.grant.origins.get(&endpoint.name);
                 let origin = chosen.unwrap_or(&endpoint.origin);
                 let place = self.place(Folder::Artifacts);
-                let call = HttpCall::new(call, endpoint, origin, place)?;
+                let login = self.grant.login(&endpoint.name, origin);
+                let call = HttpCall::new(call, endpoint, origin, login, place)?;
                 (Some(capability), Task::Http(call))
             }
             api::Task::Export(call) => (None, self.export(row, call)?),
@@ -658,6 +660,7 @@ fn to_piece(piece: api::Piece, voices: &[(RowId, Voice)]) -> Result<Piece> {
             row,
             offset,
             length,
+            convert,
         }) => {
             let voice = voices.iter().find_map(|(id, voice)| match voice {
                 Voice::Ready(file) if id.0 == row => Some(file),
@@ -667,10 +670,13 @@ fn to_piece(piece: api::Piece, voices: &[(RowId, Voice)]) -> Result<Piece> {
             let Some(file) = voice.filter(|file| is_inside(file.size)) else {
                 return Err(Error::InvalidRequest(format!("voice of row {row}")));
             };
+            let fitting = |it| Conversion::new(it).filter(|it| it.length(length).is_some());
+            let convert = convert.map(|it| fitting(it).ok_or_else(|| invalid("conversion")));
             Piece::File {
                 path: file.path.clone(),
                 offset,
                 length,
+                convert: convert.transpose()?,
             }
         }
     })

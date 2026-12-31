@@ -22,6 +22,9 @@ const pathsOf = ({ routes }: Connection) =>
 const originOf = ({ name, origin }: Connection, endpoints: readonly Endpoint[]) =>
   endpoints.find((endpoint) => endpoint.name === name)?.origin ?? origin;
 
+const withLogin = ({ access }: Words, { has_login }: Connection, text: string) =>
+  has_login ? access.withLogin(text) : text;
+
 // The same in three parts, which a list shows apart.
 export function partsOf(t: Words, capability: Capability, endpoints: readonly Endpoint[]) {
   const { access } = t;
@@ -47,7 +50,7 @@ export function partsOf(t: Words, capability: Capability, endpoints: readonly En
   return {
     verb: access.connect,
     target: origin.replace(/^https?:\/\//, ""),
-    detail: `${was}${pathsOf(connection)}`,
+    detail: withLogin(t, connection, `${was}${pathsOf(connection)}`),
   };
 }
 
@@ -63,7 +66,9 @@ export function describe(t: Words, capability: Capability, endpoints: readonly E
   }
   const connection = capability["connect-http"];
   const [origin, paths] = [originOf(connection, endpoints), pathsOf(connection)];
-  return origin === connection.origin
-    ? access.connectTo(origin, paths)
-    : access.connectToChanged(origin, connection.origin, paths);
+  const text =
+    origin === connection.origin
+      ? access.connectTo(origin, paths)
+      : access.connectToChanged(origin, connection.origin, paths);
+  return withLogin(t, connection, text);
 }

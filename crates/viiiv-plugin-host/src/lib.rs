@@ -16,6 +16,7 @@ mod packages;
 mod plugin;
 mod registry;
 mod runtime;
+mod samples;
 mod sandbox;
 mod settings;
 mod signature;
@@ -38,7 +39,7 @@ pub use catalog::{Catalog, Category, Entry, OFFICIAL_CATALOG, OFFICIAL_CATALOG_K
 pub use error::{Error, Failure, Result};
 pub use export::{Export, ExportPart, ExportStep, LineVoice, Piece, Voice, VoiceFile};
 pub use folder::{Folders, is_portable_name};
-pub use http::{Endpoint, Method, Origin, Route};
+pub use http::{Endpoint, Login, Method, Origin, Route};
 pub use job::{CloudCall, Job};
 pub use keys::Keys;
 pub use manifest::{
@@ -50,7 +51,7 @@ pub use packages::{Package, Packages, Source, stage};
 pub use plugin::{Answer, Plugin};
 pub use registry::Registry;
 pub use runtime::{Installed, Limits, Runtime, Wasm, read_wasm};
-pub use settings::{Grant, Settings};
+pub use settings::{Grant, ServerLogin, Settings};
 pub use signature::CatalogKey;
 pub use surface::{Scope, Surface, View};
 pub use text::{FALLBACK, Text, is_shown};

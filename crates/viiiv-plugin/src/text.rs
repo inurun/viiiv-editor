@@ -100,6 +100,7 @@ macro_rules! texts {
 crate::texts! {
     ["en", "ja"];
 
+    pub fn of_speaker() = ["The voice of the speaker", "話者に設定した声"];
     pub fn unknown_action(name: &str) = [
         format!("unknown action: {name}"),
         format!("不明な操作です：{name}"),

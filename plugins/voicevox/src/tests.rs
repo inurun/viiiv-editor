@@ -116,7 +116,10 @@ fn the_speaker_is_chosen_from_the_list() {
     };
     assert_eq!(select.value.as_deref(), Some("9"));
     let values: Vec<_> = select.options.iter().map(|o| o.value.as_str()).collect();
-    assert_eq!(values, ["1", "9"]);
+    assert_eq!(values, [OF_SPEAKER, "1", "9"]);
+    let own = row(TEXT, Some(assigned(9)));
+    let follows = change(own, STYLE, SlotValue::Text(OF_SPEAKER.into())).unwrap();
+    assert_eq!(written(follows), "{}");
     assert!(kind(row(TEXT, None), None, STYLE).is_none());
 
     let requests = change(row(TEXT, None), STYLE, SlotValue::Text("1".into())).unwrap();
@@ -137,7 +140,8 @@ fn a_line_has_the_voice_of_its_speaker_unless_it_has_its_own() {
         value: value.into(),
     };
     let cast = r#"{"speakers":[{"id":"z","name":"ずんだ","voices":{"viiiv.voicevox":"7"}},
-        {"id":"n","name":"語り"}]}"#;
+        {"id":"n","name":"語り"},
+        {"id":"c","name":"他","voices":{"viiiv.coeiroink":"x:1","viiiv.voicevox":"7"}}]}"#;
     let context = || Context {
         data: None,
         settings: vec![ext("speaker", cast)],
@@ -159,6 +163,9 @@ fn a_line_has_the_voice_of_its_speaker_unless_it_has_its_own() {
     assert_eq!(style(line("z", None)).as_deref(), Some("7"));
     assert_eq!(style(line("z", Some(assigned(3)))).as_deref(), Some("3"));
     assert_eq!(style(line("n", None)), None);
+    assert_eq!(style(line("n", Some(assigned(3)))).as_deref(), Some("3"));
+    // Another engine speaks it, whatever is left here.
+    assert_eq!(style(line("c", Some(assigned(3)))), None);
     assert_eq!(style(line("gone", None)), None);
 
     let result = JobResult {

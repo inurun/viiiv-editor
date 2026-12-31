@@ -6,9 +6,10 @@ mod voice;
 use serde_json::Value;
 use viiiv_plugin::{
     Audio, Canvas, Capability, Choice, Context, Direction, Endpoint, Event, Ext, ExtWrite, Guest,
-    HttpCall, Job, JobResult, Manifest, Method, Request, Route, Row, RowKind, Select, Shortcut,
-    SlotChange, SlotValue, Subject, Surface, Switch, Task, Text, Tier, UiKind, UiNode, View, When,
-    button, node, unknown_action, unknown_input, unreadable,
+    HttpCall, Job, JobResult, Manifest, Method, OF_SPEAKER, Request, Route, Row, RowKind, Select,
+    Shortcut, SlotChange, SlotValue, SpeakerVoice, Subject, Surface, Switch, Task, Text, Tier,
+    UiKind, UiNode, View, When, button, node, of_speaker, speaker_voice, unknown_action,
+    unknown_input, unreadable,
 };
 
 use prosody::{NAMESPACE as PROSODY_NAMESPACE, Prosody};
@@ -67,6 +68,7 @@ impl Guest for Voicevox {
                     name: ENGINE.into(),
                     origin: DEFAULT_ORIGIN.into(),
                     routes,
+                    has_login: false,
                 }),
             ],
             shortcuts: vec![
@@ -121,14 +123,14 @@ impl Guest for Voicevox {
             }
             Subject::None => return nodes,
         };
-        if row.kind == RowKind::Section {
+        let of_speaker = speaker_voice(&row, &context.settings, ID);
+        if row.kind == RowKind::Section || of_speaker == SpeakerVoice::Elsewhere {
             return nodes;
         }
         nodes.push(node("voice", Some("root"), UiKind::Stack(Direction::Row)));
         let voice = Voice::of(&row, &context.settings);
         if speakers.is_some() || voice.is_some() {
-            let style = voice.as_ref().map(Voice::style);
-            let select = select(&speakers.unwrap_or_default(), style);
+            let select = select(&speakers.unwrap_or_default(), voice.as_ref());
             nodes.push(node(STYLE, Some("voice"), select));
         }
         nodes.push(button(LIST_SPEAKERS, "voice", list_label));
@@ -243,13 +245,18 @@ fn mark(row: &Row, settings: &[Ext]) -> Option<UiNode> {
     Some(node("audio", Some("root"), audio))
 }
 
-fn select(speakers: &[Speaker], style: Option<u32>) -> UiKind {
+fn select(speakers: &[Speaker], voice: Option<&Voice>) -> UiKind {
+    let style = voice.map(Voice::style);
     let styles = styles(speakers).into_iter().take(MAX_STYLES);
     let styles = styles.map(|(id, label)| (id, Text::Plain(label)));
     let mut styles: Vec<_> = styles.collect();
     if let Some(style) = style.filter(|style| styles.iter().all(|(id, _)| id != style)) {
         styles.push((style, texts::unknown_voice(style)));
     }
+    let of_speaker = voice.filter(|voice| voice.has_own()).map(|_| Choice {
+        value: OF_SPEAKER.into(),
+        label: of_speaker(),
+    });
     let option = |(id, label): (u32, Text)| Choice {
         value: id.to_string(),
         label,
@@ -257,7 +264,10 @@ fn select(speakers: &[Speaker], style: Option<u32>) -> UiKind {
     UiKind::Select(Select {
         slot: STYLE.into(),
         value: style.map(|style| style.to_string()),
-        options: styles.into_iter().map(option).collect(),
+        options: of_speaker
+            .into_iter()
+            .chain(styles.into_iter().map(option))
+            .collect(),
     })
 }
 
@@ -305,6 +315,9 @@ fn show(reading: &Reading) -> Vec<UiNode> {
 fn assign(row: &Row, value: &SlotValue) -> Result<Vec<Request>, Text> {
     let style = match value {
         SlotValue::Unset => return Ok(vec![write(row, None)?]),
+        SlotValue::Text(style) if style == OF_SPEAKER => {
+            return Ok(vec![write(row, Some(&Voice::follow_speaker(row)))?]);
+        }
         SlotValue::Text(style) => style.parse().ok(),
         _ => None,
     };
@@ -388,8 +401,10 @@ fn list_speakers() -> Request {
     let call = HttpCall {
         endpoint: ENGINE.into(),
         route: route(Method::Get, "/speakers"),
+        values: Vec::new(),
         query: Vec::new(),
         body: None,
+        wait: None,
         save_as: None,
     };
     start(LIST_SPEAKERS, None, call)
@@ -399,11 +414,13 @@ fn read(id: &str, row: &Row, style: u32) -> Request {
     let call = HttpCall {
         endpoint: ENGINE.into(),
         route: route(Method::Post, "/audio_query"),
+        values: Vec::new(),
         query: vec![
             ("text".into(), row.text.clone()),
             ("speaker".into(), style.to_string()),
         ],
         body: None,
+        wait: None,
         save_as: None,
     };
     start(id, Some(row), call)
@@ -413,8 +430,10 @@ fn guide(id: &str, row: &Row, style: u32, prosody: &Prosody) -> Request {
     let call = HttpCall {
         endpoint: ENGINE.into(),
         route: route(Method::Post, "/mora_data"),
+        values: Vec::new(),
         query: vec![("speaker".into(), style.to_string())],
         body: Some(prosody.reading()),
+        wait: None,
         save_as: None,
     };
     start(id, Some(row), call)
@@ -424,8 +443,10 @@ fn synthesize(row: &Row, reading: &Reading) -> Request {
     let call = HttpCall {
         endpoint: ENGINE.into(),
         route: route(Method::Post, "/synthesis"),
+        values: Vec::new(),
         query: vec![("speaker".into(), reading.style().to_string())],
         body: Some(reading.query()),
+        wait: None,
         save_as: Some(reading.artifact()),
     };
     start(SYNTHESIZE, Some(row), call)

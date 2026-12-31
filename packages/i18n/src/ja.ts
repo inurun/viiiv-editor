@@ -174,6 +174,7 @@ export const ja: Catalog = {
     connectTo: (origin, paths) => `${origin} に接続する（${paths}）`,
     connectToChanged: (origin, declared, paths) =>
       `${origin} に接続する（元の接続先は ${declared}）（${paths}）`,
+    withLogin: (connection) => `${connection}。設定したユーザー名とパスワードも送る`,
     folders: {
       artifacts: "プロジェクト内にあるプラグイン専用フォルダーのファイル",
       "plugin-data": "この PC にあるプラグイン専用フォルダーのファイル",
@@ -212,6 +213,12 @@ export const ja: Catalog = {
     update: "更新",
     adds: "追加される機能",
     address: (name) => `接続先（${name}）`,
+    login: (name) => `サインイン（${name}）`,
+    user: "ユーザー名",
+    password: "パスワード",
+    loginNote: (origin) => `PC に保存し、${origin} にだけ暗号化せずに送ります。`,
+    loginSet: (user) => `${user} でサインインします。`,
+    forgetLogin: "サインイン情報を削除",
     options: "オプション",
     openScriptForOptions: "台本を開くと表示されます",
     openScriptForSettings: "台本を開くと設定が表示されます",
@@ -696,6 +703,7 @@ export const ja: Catalog = {
     enable: "有効にする",
     disable: "無効にする",
     changeAddress: "接続先を変更",
+    changeLogin: "サインイン情報を変更",
     sortBy: "並べ替え",
     exportedOnPc: "ファイルは PC の書き出し先フォルダーにあります",
     videoOnPc: "動画はここでは再生できません。PC で開いてください",

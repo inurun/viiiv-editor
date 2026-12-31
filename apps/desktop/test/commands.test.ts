@@ -25,6 +25,7 @@ const plugin = (
   description: "",
   category: "other",
   surfaces: ["export-target"],
+  keepsSpeakers: false,
   shortcuts: [shortcut(keys)],
   version: "1.0.0",
   tier,

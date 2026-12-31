@@ -105,7 +105,10 @@ function Picker({ workspace, isOnline, close, getPlugins }: Props) {
           ))}
         </ul>
         {casting.others.map((source) => (
-          <PluginBody key={source.plugin} shown={source} view={view} workspace={workspace} />
+          <section key={source.plugin}>
+            {casting.others.length > 1 && <h3>{names.get(source.plugin) ?? source.plugin}</h3>}
+            <PluginBody shown={source} view={view} workspace={workspace} />
+          </section>
         ))}
       </div>
       <ErrorText error={error} />

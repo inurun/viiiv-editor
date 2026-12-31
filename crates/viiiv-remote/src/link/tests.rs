@@ -981,6 +981,7 @@ fn a_guest_manages_nothing_and_never_sees_the_store_or_the_account() {
         json!({ "type": "sideload", "from": "/etc/passwd" }),
         json!({ "type": "revoke", "plugin": PLAIN }),
         json!({ "type": "setOrigin", "plugin": PLAIN, "endpoint": "engine", "origin": null }),
+        json!({ "type": "setLogin", "plugin": PLAIN, "endpoint": "engine", "login": null }),
         json!({ "type": "updateApp", "version": "1.0.0" }),
         json!({ "type": "startSignIn" }),
         json!({ "type": "startSignInOnDevice" }),

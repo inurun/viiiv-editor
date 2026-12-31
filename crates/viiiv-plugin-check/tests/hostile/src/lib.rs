@@ -45,6 +45,7 @@ impl Guest for Hostile {
                         method: Method::Get,
                         path: "/open".into(),
                     }],
+                    has_login: false,
                 }),
             ],
             shortcuts: vec![Shortcut {
@@ -72,6 +73,7 @@ impl Guest for Hostile {
                         method: Method::Get,
                         path: "/".into(),
                     }],
+                    has_login: false,
                 })),
             "cloud" => manifest
                 .capabilities
@@ -230,8 +232,10 @@ impl Guest for Hostile {
                         method: Method::Get,
                         path: path.into(),
                     },
+                    values: Vec::new(),
                     query: Vec::new(),
                     body: None,
+                    wait: None,
                     save_as: None,
                 }),
             })
@@ -387,6 +391,7 @@ fn export(step: ExportRows) -> Vec<Request> {
             row,
             offset: 0,
             length: u64::MAX,
+            convert: None,
         })),
         "early-head" => answer.head = vec![0],
         "two-parts" => {

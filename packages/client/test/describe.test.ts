@@ -46,16 +46,20 @@ test("a command is shown with every argument and stands out", () => {
 
 test("a server that a person changed is shown with the declared one", () => {
   const declared = "http://127.0.0.1:50021";
-  const http: Capability = {
+  const http = {
     "connect-http": { name: "engine", origin: declared, routes: [{ method: "GET", path: "/a" }] },
   };
-  const endpoint = { name: "engine", declared, origin: declared };
+  const endpoint = { name: "engine", declared, origin: declared, login: null };
   assert.equal(describe(t, http, [endpoint]), `Connect to ${declared} (GET /a)`);
   const origin = "http://192.0.2.1:50021";
   assert.equal(
     describe(t, http, [{ ...endpoint, origin }]),
     `Connect to ${origin} (was ${declared}) (GET /a)`,
   );
+  const guarded: Capability = {
+    "connect-http": { ...http["connect-http"], has_login: true },
+  };
+  assert.match(describe(t, guarded, [endpoint]), /\(GET \/a\)\. .*password/);
 });
 
 const offer = (tier: Tier): Offer => ({

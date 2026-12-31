@@ -77,13 +77,13 @@ const shortcut = (
 export const artifacts = new Map<string, ArrayBuffer>();
 let hasSpeakers = false;
 
-const stack = (id: string, parent: string | null, direction: "row" | "column"): UiNode => ({
+export const stack = (id: string, parent: string | null, direction: "row" | "column"): UiNode => ({
   id,
   parent,
   kind: "stack",
   direction,
 });
-const button = (action: string, parent: string, label: Text): UiNode => ({
+export const button = (action: string, parent: string, label: Text): UiNode => ({
   id: action,
   parent,
   kind: "button",
@@ -109,7 +109,7 @@ const field = (
   isMultiline,
 });
 
-const audio = (artifact: string, parent: string): UiNode => ({
+export const audio = (artifact: string, parent: string): UiNode => ({
   id: "audio",
   parent,
   kind: "audio",
@@ -119,7 +119,7 @@ const audio = (artifact: string, parent: string): UiNode => ({
   isReady: artifacts.has(artifact),
 });
 
-const caption = (id: string, parent: string, shown: Text): UiNode => ({
+export const caption = (id: string, parent: string, shown: Text): UiNode => ({
   id,
   parent,
   kind: "text",
@@ -234,7 +234,7 @@ function original({ style, text = "", prosody }: Voice) {
 
 const artifactOf = (voice: Voice) => `${encodeURIComponent(JSON.stringify(voice))}.wav`;
 
-function synthesize(pitches: readonly number[]) {
+export function synthesize(pitches: readonly number[]) {
   const perMora = SAMPLE_RATE * MORA_SECONDS;
   const samples = pitches.length * perMora;
   const wav = new DataView(new ArrayBuffer(44 + samples * 2));
@@ -262,11 +262,23 @@ function synthesize(pitches: readonly number[]) {
   return wav.buffer;
 }
 
+// The voice that the speaker of a line has, from the only plugin that speaks for them.
+export function voiceOfSpeaker(ext: Ext, settings: Ext) {
+  const speaking = castOf(settings)?.find(({ id }) => id === ext[SPEAKER]);
+  const voices = speaking?.voices ?? {};
+  const plugin = Object.keys(voices).reduce<string | undefined>(
+    (first, id) => (first !== undefined && first < id ? first : id),
+    undefined,
+  );
+  return plugin === undefined ? undefined : { plugin, value: voices[plugin]! };
+}
+
 function voiceOf(ext: Ext, settings: Ext): Voice | undefined {
   const voice = ext["viiiv.voicevox"] as Voice | undefined;
+  const speaking = voiceOfSpeaker(ext, settings);
+  if (speaking && speaking.plugin !== "viiiv.voicevox") return undefined;
   if (voice?.own) return voice;
-  const speaking = castOf(settings)?.find(({ id }) => id === ext[SPEAKER]);
-  const style = speaking?.voices?.["viiiv.voicevox"];
+  const style = speaking?.value;
   if (style === undefined) return undefined;
   // What was read in another voice does not count.
   return voice?.style === style ? voice : { style };
@@ -344,6 +356,8 @@ export const voicevox: DevPlugin = {
       if (!voice || line === "") return [root];
       return [root, audio(isRead(voice, row, settings) ? artifactOf(voice) : "unread", "root")];
     }
+    const speaking = voiceOfSpeaker(ext, settings);
+    if (speaking && speaking.plugin !== "viiiv.voicevox") return [root];
     const nodes = [root, stack("voice", "root", "row")];
     if (hasSpeakers) {
       const options = STYLES.map(({ value, label }) => ({ value, label }));
@@ -875,7 +889,11 @@ export const audioExport: DevPlugin = {
     ),
   ],
   render({ ext }) {
-    const { gap = 0.3, skip = false } = (ext["viiiv.audio-export"] ?? {}) as AudioExport;
+    const {
+      gap = 0.3,
+      rate = "same",
+      skip = false,
+    } = (ext["viiiv.audio-export"] ?? {}) as AudioExport;
     return [
       stack("root", null, "column"),
       caption(
@@ -892,6 +910,20 @@ export const audioExport: DevPlugin = {
         fallback: 0.3,
         min: 0,
         max: 5,
+      },
+      caption("rate-label", "root", both("Sampling rate", "サンプリングレート")),
+      {
+        id: "rate",
+        parent: "root",
+        kind: "select",
+        slot: "rate",
+        value: rate,
+        options: [
+          { value: "same", label: both("Same as the first audio", "最初の音声と同じ") },
+          { value: "24000", label: "24,000 Hz" },
+          { value: "44100", label: "44,100 Hz" },
+          { value: "48000", label: "48,000 Hz" },
+        ],
       },
       {
         id: "skip",
@@ -910,7 +942,7 @@ export const audioExport: DevPlugin = {
   }),
 };
 
-type AudioExport = { gap?: number; skip?: boolean };
+type AudioExport = { gap?: number; rate?: string; skip?: boolean };
 
 const saved = new Map<string, Ext>();
 

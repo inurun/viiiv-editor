@@ -54,6 +54,11 @@ export type PluginPanel<T = string> = {
   isBusy: boolean;
   export?: ExportView;
 };
+
+// Whether a plugin has nothing for this row, such as an engine that does not speak it.
+export const isBlank = ({ tree, error }: PluginPanel) =>
+  error === null && tree !== null && tree.every((node) => node.kind === "stack");
+
 // `row` is what the view is about, which is null if that is the Script.
 export type Panel<T = string> = {
   ver: number;

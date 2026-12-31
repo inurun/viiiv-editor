@@ -75,13 +75,6 @@ test("a plugin shows something at every one of the 14 surfaces", async () => {
     seen.add(surface);
   }
 
-  // Only one letter of a name fits where the speakers are.
-  async function seesShort(surface: Surface, place: string) {
-    const name = `${place} [aria-label="Example: ${SURFACES[surface]}"]`;
-    await act(() => vi.waitFor(() => expect(document.querySelector(name)).not.toBeNull()));
-    seen.add(surface);
-  }
-
   await press("Plugins2");
   await shows("Everywhere example");
   const row = find("li", "com.example.everywhere")!;
@@ -90,9 +83,9 @@ test("a plugin shows something at every one of the 14 surfaces", async () => {
 
   await press("Scripts");
   await press("default");
-  await seesShort("line-row", ".avatar");
+  await sees("line-row");
   await act(async () => field("row 3").focus());
-  await seesShort("line-form", ".speakers");
+  await sees("line-form");
   await sees("inspector");
   await press("Proposals 1");
   await sees("line-popover");
@@ -105,11 +98,13 @@ test("a plugin shows something at every one of the 14 surfaces", async () => {
   await sees("review-panel");
   await press("Timeline", undefined, "[role=tab]");
   await press("Script settings");
-  await sees("speaker-picker");
   await press("Everywhere example", dialog(), "[role=tab]");
   await sees("settings-page");
   await press("Dialog", dialog(), "[role=tab]");
   await sees("modal");
+  await press("Speakers", dialog(), "[role=tab]");
+  await press("Find voices");
+  await sees("speaker-picker");
   await close();
   await press("Export");
   await press("Everywhere exampleA test Plugin");

@@ -1,3 +1,5 @@
+mod dial;
+mod speaker;
 mod text;
 
 mod bindings {
@@ -13,7 +15,9 @@ mod bindings {
 pub use bindings::export;
 pub use bindings::exports;
 pub use bindings::exports::viiiv::plugin::api::*;
-pub use text::{unknown_action, unknown_input, unreadable};
+pub use dial::{Dial, DialValues, turn};
+pub use speaker::{OF_SPEAKER, SpeakerVoice, is_spoken, speaker_voice, voices_of_cast};
+pub use text::{of_speaker, unknown_action, unknown_input, unreadable};
 
 impl Time {
     pub const UNSET: Self = Self {

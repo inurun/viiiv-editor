@@ -1,4 +1,4 @@
-import type { AccountManager, Capability, Manager } from "@viiiv/client";
+import type { AccountManager, Capability, Login, Manager } from "@viiiv/client";
 import { everywhere, type Text } from "@viiiv/i18n";
 
 import { createWaiting } from "./waiting.ts";
@@ -11,6 +11,7 @@ type Action =
   | { type: "enable"; plugin: string; isEnabled: boolean }
   | { type: "approve"; plugin: string; shown: Capability[] }
   | { type: "setOrigin"; plugin: string; endpoint: string; origin: string | null }
+  | { type: "setLogin"; plugin: string; endpoint: string; login: Login | null }
   | { type: "updateApp"; version: string }
   | { type: "finishSignIn"; url: string }
   | {
@@ -38,6 +39,7 @@ export function createManager(send: (message: unknown) => void, isOnline: () => 
     approve: (plugin, shown) => run({ type: "approve", plugin, shown }),
     revoke: (plugin) => run({ type: "revoke", plugin }),
     setOrigin: (plugin, endpoint, origin) => run({ type: "setOrigin", plugin, endpoint, origin }),
+    setLogin: (plugin, endpoint, login) => run({ type: "setLogin", plugin, endpoint, login }),
     reload: (plugin) => run({ type: "reload", plugin }),
     updateApp: (version) => run({ type: "updateApp", version }),
   };

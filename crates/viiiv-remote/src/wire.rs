@@ -7,7 +7,9 @@ use viiiv_host::{
     ProjectId, Review, Role, RowView, ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange,
     Store, VoicesView,
 };
-use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, Text, View, WasmHash};
+use viiiv_plugin_host::{
+    Capability, Event, Login, PluginId, SlotValue, Surface, Text, View, WasmHash,
+};
 
 use crate::texts;
 
@@ -226,6 +228,11 @@ pub(crate) enum Manage {
         plugin: PluginId,
         endpoint: String,
         origin: Option<String>,
+    },
+    SetLogin {
+        plugin: PluginId,
+        endpoint: String,
+        login: Option<Login>,
     },
     Reload {
         plugin: PluginId,

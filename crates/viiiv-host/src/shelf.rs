@@ -16,6 +16,8 @@ use viiiv_plugin_host::{
 use crate::projects::ScriptKey;
 use crate::texts;
 
+const SPEAKER_NAMESPACE: &str = "speaker";
+
 macro_rules! embedded {
     ($name:literal) => {
         Wasm::Embedded(include_bytes!(concat!(
@@ -76,6 +78,7 @@ pub struct PluginView {
     category: Category,
     /// Where it shows something while it is enabled.
     surfaces: Vec<Surface>,
+    keeps_speakers: bool,
     shortcuts: Vec<Shortcut>,
     version: String,
     tier: Tier,
@@ -103,6 +106,15 @@ struct EndpointView {
     name: String,
     declared: Origin,
     origin: Origin,
+    /// Only if the server wants one.
+    login: Option<LoginView>,
+}
+
+/// The password stays in the settings.
+#[derive(Serialize)]
+struct LoginView {
+    /// Nothing until a person gives one for the server in use.
+    user: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -517,10 +529,18 @@ impl Shelf {
 
     /// The enabled plugins that show something at `surface`, with the namespaces that they write to.
     pub(crate) fn enabled(&self, surface: Surface) -> Vec<(PluginId, Namespace)> {
+        self.enabled_where(|manifest| manifest.surfaces.contains(&surface))
+    }
+
+    pub(crate) fn speaker_keepers(&self) -> Vec<(PluginId, Namespace)> {
+        self.enabled_where(keeps_speakers)
+    }
+
+    fn enabled_where(&self, is_meant: impl Fn(&Manifest) -> bool) -> Vec<(PluginId, Namespace)> {
         let state = self.state();
         let manifests = state.registry.iter().map(Installed::manifest);
         manifests
-            .filter(|manifest| manifest.surfaces.contains(&surface))
+            .filter(|manifest| is_meant(manifest))
             .filter(|manifest| state.settings.is_enabled(manifest))
             .map(|manifest| (manifest.id.clone(), manifest.namespace.clone()))
             .collect()
@@ -605,6 +625,7 @@ impl State {
             ),
             category: offer.map_or_else(|| Category::of(&surfaces), |offer| offer.category),
             surfaces,
+            keeps_speakers: keeps_speakers(manifest),
             shortcuts: manifest.shortcuts.clone(),
             version: manifest.version.to_string(),
             tier: manifest.tier,
@@ -612,14 +633,18 @@ impl State {
             is_enabled: self.settings.is_enabled(manifest),
             pending: self.settings.pending(manifest),
             endpoints: endpoints
-                .map(|endpoint| EndpointView {
-                    name: endpoint.name.clone(),
-                    declared: endpoint.origin.clone(),
-                    origin: grant
-                        .origins
-                        .get(&endpoint.name)
-                        .unwrap_or(&endpoint.origin)
-                        .clone(),
+                .map(|endpoint| {
+                    let origin = grant.origins.get(&endpoint.name);
+                    let origin = origin.unwrap_or(&endpoint.origin);
+                    let login = grant.login(&endpoint.name, origin);
+                    EndpointView {
+                        name: endpoint.name.clone(),
+                        declared: endpoint.origin.clone(),
+                        login: endpoint.has_login.then(|| LoginView {
+                            user: login.map(|login| login.user.clone()),
+                        }),
+                        origin: origin.clone(),
+                    }
                 })
                 .collect(),
             moved_to: offer
@@ -631,6 +656,13 @@ impl State {
             approved: grant.approved,
         }
     }
+}
+
+/// The others at the picker only have voices, even if they also have something for a line.
+fn keeps_speakers(manifest: &Manifest) -> bool {
+    let has = |surface| manifest.surfaces.contains(&surface);
+    let has_both = has(Surface::SpeakerPicker) && has(Surface::LineForm);
+    has_both && manifest.namespace.as_str() == SPEAKER_NAMESPACE
 }
 
 fn is_update(offer: &Entry, manifest: &Manifest) -> bool {

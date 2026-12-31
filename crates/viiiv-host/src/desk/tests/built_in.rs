@@ -32,7 +32,7 @@ impl Client {
         Self::at(&self.desk, &elsewhere).using(self.plugin.as_str())
     }
 
-    fn append(&self, text: &str) -> RowId {
+    pub(super) fn append(&self, text: &str) -> RowId {
         let after = self.lines().last().map(|(id, ..)| *id);
         let insert = |session: &mut Session| session.insert(&author(), after, Kind::Line, text);
         self.seat.with(insert).unwrap().unwrap()

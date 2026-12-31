@@ -272,9 +272,8 @@ const InsertButton = ({
 
 export function useSpeakers(): Speakers {
   const plugins = usePluginsAt("speaker-picker");
-  // The others only have voices.
   return useMemo(
-    () => plugins?.flatMap(({ id, surfaces }) => (surfaces.includes("line-form") ? [id] : [])),
+    () => plugins?.flatMap(({ id, keepsSpeakers }) => (keepsSpeakers ? [id] : [])),
     [plugins],
   );
 }

@@ -10,6 +10,7 @@ import {
   useValue,
   type AppStatus,
   type Endpoint,
+  type Login,
   type Manager,
   type Offer,
   type Plugin,
@@ -375,6 +376,72 @@ function Installed({
             set={(origin) => change.run(() => manager.setOrigin(id, endpoint.name, origin))}
           />
         ))}
+      {isEnabled &&
+        endpoints.map((endpoint) => (
+          <LoginFields
+            endpoint={endpoint}
+            key={`login ${endpoint.name} ${endpoint.origin}`}
+            set={(login) => manager.setLogin(id, endpoint.name, login)}
+          />
+        ))}
+      <Failure error={change.error} />
+    </View>
+  );
+}
+
+function LoginFields({
+  endpoint: { name, origin, login },
+  set,
+}: {
+  endpoint: Endpoint;
+  set: (login: Login | null) => Promise<void>;
+}) {
+  const t = useWords();
+  const change = useAction();
+  const [user, setUser] = useState(login?.user ?? "");
+  const [password, setPassword] = useState("");
+  if (!login) return null;
+  const field = {
+    autoCapitalize: "none",
+    autoCorrect: false,
+    style: styles.input,
+  } as const;
+  return (
+    <View>
+      <Text style={styles.detail}>{t.plugin.login(name)}</Text>
+      <Text style={styles.detail}>
+        {login.user !== null && `${t.plugin.loginSet(login.user)} `}
+        {t.plugin.loginNote(origin)}
+      </Text>
+      <TextInput
+        {...field}
+        accessibilityLabel={t.plugin.user}
+        onChangeText={setUser}
+        placeholder={t.plugin.user}
+        value={user}
+      />
+      <TextInput
+        {...field}
+        accessibilityLabel={t.plugin.password}
+        onChangeText={setPassword}
+        placeholder={t.plugin.password}
+        secureTextEntry
+        value={password}
+      />
+      <Button
+        disabled={change.isPending || user.trim() === "" || password === ""}
+        onPress={() =>
+          change.run(() => set({ user: user.trim(), password }).then(() => setPassword("")))
+        }
+        title={t.mobile.changeLogin}
+      />
+      {login.user !== null && (
+        <Button
+          disabled={change.isPending}
+          onPress={() => change.run(() => set(null))}
+          title={t.plugin.forgetLogin}
+        />
+      )}
       <Failure error={change.error} />
     </View>
   );

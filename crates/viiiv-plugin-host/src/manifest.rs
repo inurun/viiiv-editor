@@ -357,8 +357,12 @@ impl fmt::Display for Capability {
                 name,
                 origin,
                 routes,
+                has_login,
             }) => {
                 write!(f, "connect-http {name}: {origin}")?;
+                if *has_login {
+                    f.write_str(" with a login")?;
+                }
                 let mut routes = routes.iter();
                 routes.try_for_each(|Route { method, path }| write!(f, " {method:?} {path}"))
             }
@@ -490,6 +494,7 @@ impl TryFrom<Unchecked> for Manifest {
                 name,
                 origin,
                 routes,
+                has_login: _,
             } = endpoint;
             if !is_bare_name(name) || !names.insert(name) {
                 return Err(Error::InvalidManifest(format!("endpoint name {name:?}")));
@@ -604,6 +609,7 @@ impl TryFrom<api::Capability> for Capability {
                 origin: Origin::try_from(endpoint.origin)
                     .map_err(|error| Error::InvalidManifest(error.to_string()))?,
                 routes: endpoint.routes.into_iter().map(Route::from).collect(),
+                has_login: endpoint.has_login,
             }),
             api::Capability::CallCloud(paths) => Self::CallCloud(paths.into_iter().collect()),
         })
@@ -830,11 +836,13 @@ mod tests {
                     method: api::Method::Get,
                     path: path.into(),
                 }],
+                has_login: false,
             };
             manifest.capabilities = vec![api::Capability::ConnectHttp(endpoint)];
             Manifest::try_from(manifest)
         };
         assert!(declare("http://127.0.0.1:50021", "/speakers").is_ok());
+        assert!(declare("http://127.0.0.1:50021", "/jobs/{id}/wav").is_ok());
         for origin in [
             "http://192.168.0.2:50021",
             "http://169.254.169.254:80",
@@ -844,7 +852,10 @@ mod tests {
         ] {
             assert!(declare(origin, "/speakers").is_err(), "{origin}");
         }
-        for path in ["", "speakers", "/a/../b", "/a?b", "//a", "/a b", "/a%2f"] {
+        for path in [
+            "", "speakers", "/a/../b", "/a?b", "//a", "/a b", "/a%2f", "/{}", "/{a", "/a{b}",
+            "/{..}",
+        ] {
             assert!(declare("http://127.0.0.1:50021", path).is_err(), "{path}");
         }
         let long = |bytes: usize| format!("/{}", "a".repeat(bytes - 1));

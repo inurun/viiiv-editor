@@ -1,11 +1,12 @@
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use viiiv_core::RowId;
 
 use crate::folder::{Place, TEMPORARY, resolve};
+use crate::samples::Conversion;
 
 const EXPORTS: &str = "exports";
 /// As much as the WAV format can hold.
@@ -115,6 +116,7 @@ pub enum Piece {
         path: PathBuf,
         offset: u64,
         length: u64,
+        convert: Option<Conversion>,
     },
 }
 
@@ -122,7 +124,12 @@ impl Piece {
     fn len(&self) -> u64 {
         match self {
             Self::Text(text) => text.len() as u64,
-            Self::Zeros(length) | Self::File { length, .. } => *length,
+            Self::Zeros(length) => *length,
+            Self::File {
+                length, convert, ..
+            } => convert
+                .map_or(Some(*length), |it| it.length(*length))
+                .unwrap_or(u64::MAX),
         }
     }
 }
@@ -206,10 +213,14 @@ fn write_all(
                 path,
                 offset,
                 length,
+                convert,
             } => {
                 let mut from = File::open(path)?;
                 from.seek(SeekFrom::Start(*offset))?;
-                io::copy(&mut from.take(*length), &mut to)?
+                match convert {
+                    None => io::copy(&mut from.take(*length), &mut to)?,
+                    Some(convert) => convert.copy(BufReader::new(from), *length, &mut to)?,
+                }
             }
         };
         if copied != piece.len() {
@@ -234,6 +245,7 @@ mod tests {
             path: voice.clone(),
             offset,
             length,
+            convert: None,
         };
         let pieces = [Piece::Text("声".into()), Piece::Zeros(2), file(3, 4)];
         let mut parts = Vec::new();

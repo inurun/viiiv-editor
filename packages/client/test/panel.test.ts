@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { wordsOf, type Text } from "@viiiv/i18n";
 
 import {
+  isBlank,
   isPositionSlot,
   panelIn,
   pluginSlot,
@@ -154,4 +155,14 @@ test("a panel is written once for each language that it is shown in", () => {
   assert.equal(panelIn(ja, panel), first);
   assert.notEqual(panelIn(en, panel), first);
   assert.notEqual(panelIn(ja, { ...panel }), first);
+});
+
+test("a plugin that shows only empty stacks is blank, unless it failed", () => {
+  const root = { id: "root", parent: null, kind: "stack", direction: "column" } as const;
+  const text = { id: "text", parent: "root", kind: "text", text: "a" } as const;
+  const shown = { plugin: "a", tree: [root], error: null, isStopped: false, isBusy: false };
+  assert.equal(isBlank(shown), true);
+  assert.equal(isBlank({ ...shown, tree: [root, text] }), false);
+  assert.equal(isBlank({ ...shown, tree: null }), false);
+  assert.equal(isBlank({ ...shown, error: "failed" }), false);
 });

@@ -116,6 +116,22 @@ crate::texts! {
         format!("endpoint {name:?} is not declared"),
         format!("接続先 {name:?} はこのプラグインにありません"),
     ];
+    pub(crate) fn invalid_login() = [
+        "enter a user name without a colon and a password",
+        "コロンを含まないユーザー名と、パスワードを入力してください",
+    ];
+    pub(crate) fn no_login(name: &str) = [
+        format!("endpoint {name:?} takes no login"),
+        format!("接続先 {name:?} にログイン情報は要りません"),
+    ];
+    pub(crate) fn login_missing() = [
+        "the server needs a user name and a password. Set them in Plugins",
+        "サーバーにユーザー名とパスワードが必要です。プラグインの画面で設定してください",
+    ];
+    pub(crate) fn login_refused() = [
+        "the server refused the user name or the password. Check them in Plugins",
+        "ユーザー名かパスワードが違います。プラグインの画面で確認してください",
+    ];
     pub(crate) fn not_enabled(id: &str) = [
         format!("{id} is not enabled"),
         format!("{id} は無効になっています"),

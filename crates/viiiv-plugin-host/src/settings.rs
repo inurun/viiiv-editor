@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::folder::replace;
-use crate::http::{Endpoint, Origin};
+use crate::folder::replace_private;
+use crate::http::{Endpoint, Login, Origin};
 use crate::manifest::{Capability, Manifest, PluginId, Tier};
 use crate::texts;
 
@@ -20,9 +20,22 @@ pub struct Grant {
     pub approved: BTreeSet<Capability>,
     /// Servers that a person chose instead of the declared ones, by endpoint name.
     pub origins: BTreeMap<String, Origin>,
+    pub logins: BTreeMap<String, ServerLogin>,
+}
+
+/// A login is for one server only, so that no other one is ever told of it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ServerLogin {
+    pub origin: Origin,
+    pub login: Login,
 }
 
 impl Grant {
+    pub fn login(&self, endpoint: &str, origin: &Origin) -> Option<&Login> {
+        let kept = self.logins.get(endpoint)?;
+        (kept.origin == *origin).then_some(&kept.login)
+    }
+
     /// Names the servers in use, or nothing while all are the declared ones.
     pub(crate) fn scope(&self, manifest: &Manifest) -> Option<String> {
         let mut hasher = Sha256::new();
@@ -52,6 +65,8 @@ struct Choice {
     is_enabled: bool,
     approved: BTreeSet<Capability>,
     origins: BTreeMap<String, Origin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    logins: BTreeMap<String, ServerLogin>,
 }
 
 fn enabled() -> bool {
@@ -64,6 +79,24 @@ impl Choice {
         let is_allowed = |new: &&Capability| self.approved.iter().any(|old| old.covers(new));
         capabilities.iter().filter(is_allowed).cloned().collect()
     }
+
+    fn origin(&self, manifest: &Manifest, endpoint: &str) -> Option<Origin> {
+        let declared = declared(manifest, endpoint)?;
+        Some(
+            self.origins
+                .get(endpoint)
+                .unwrap_or(&declared.origin)
+                .clone(),
+        )
+    }
+}
+
+fn declared<'a>(manifest: &'a Manifest, endpoint: &str) -> Option<&'a Endpoint> {
+    let mut declared = manifest
+        .capabilities
+        .iter()
+        .filter_map(Capability::endpoint);
+    declared.find(|it| it.name == endpoint)
 }
 
 /// What a person decided about plugins on this PC. The file must be out of reach of plugins and jobs.
@@ -131,6 +164,37 @@ impl Settings {
         self.change(manifest, |choice| choice.approved.clear())
     }
 
+    /// The login for the server that is in use now, which it does not outlive. None forgets it.
+    pub fn set_login(
+        &mut self,
+        manifest: &Manifest,
+        endpoint: &str,
+        login: Option<Login>,
+    ) -> Result<()> {
+        if !self.can_reach(manifest, endpoint)?.has_login {
+            return Err(Error::Denied(texts::no_login(endpoint)));
+        }
+        if login.as_ref().is_some_and(|login| !login.is_valid()) {
+            return Err(Error::Denied(texts::invalid_login()));
+        }
+        self.change(manifest, |choice| {
+            let kept = login.zip(choice.origin(manifest, endpoint));
+            match kept.map(|(login, origin)| ServerLogin { origin, login }) {
+                Some(kept) => choice.logins.insert(endpoint.to_owned(), kept),
+                None => choice.logins.remove(endpoint),
+            };
+        })
+    }
+
+    fn can_reach<'a>(&self, manifest: &'a Manifest, endpoint: &str) -> Result<&'a Endpoint> {
+        let declared = declared(manifest, endpoint);
+        let declared = declared.ok_or_else(|| Error::Denied(texts::no_endpoint(endpoint)))?;
+        if !self.is_enabled(manifest) {
+            return Err(Error::Denied(texts::not_enabled(manifest.id.as_str())));
+        }
+        Ok(declared)
+    }
+
     /// No origin goes back to the declared one.
     pub fn set_origin(
         &mut self,
@@ -138,13 +202,7 @@ impl Settings {
         endpoint: &str,
         origin: Option<Origin>,
     ) -> Result<()> {
-        let mut declared = manifest.capabilities.iter();
-        if !declared.any(|c| c.endpoint().is_some_and(|e| e.name == endpoint)) {
-            return Err(Error::Denied(texts::no_endpoint(endpoint)));
-        }
-        if !self.is_enabled(manifest) {
-            return Err(Error::Denied(texts::not_enabled(manifest.id.as_str())));
-        }
+        self.can_reach(manifest, endpoint)?;
         self.change(manifest, |choice| {
             match origin {
                 Some(origin) => choice.origins.insert(endpoint.to_owned(), origin),
@@ -158,6 +216,7 @@ impl Settings {
         choice.map_or_else(Grant::default, |choice| Grant {
             approved: choice.allowed(&manifest.capabilities),
             origins: choice.origins.clone(),
+            logins: choice.logins.clone(),
         })
     }
 
@@ -177,8 +236,12 @@ impl Settings {
             is_enabled: true,
             approved: BTreeSet::new(),
             origins: BTreeMap::new(),
+            logins: BTreeMap::new(),
         });
         change(&mut choice);
+        let mut logins = std::mem::take(&mut choice.logins);
+        logins.retain(|name, kept| choice.origin(manifest, name).as_ref() == Some(&kept.origin));
+        choice.logins = logins;
         // An approval for an older declaration must not come back with an older version.
         choice.approved = choice.allowed(&manifest.capabilities);
         let mut choices = self.choices.clone();
@@ -189,7 +252,7 @@ impl Settings {
     fn save(&mut self, choices: BTreeMap<PluginId, Choice>) -> Result<()> {
         let json = serde_json::to_vec_pretty(&choices).map_err(io::Error::from)?;
         self.path.parent().map_or(Ok(()), fs::create_dir_all)?;
-        replace(&self.path, &[&json])?;
+        replace_private(&self.path, &[&json])?;
         self.choices = choices;
         Ok(())
     }
@@ -391,5 +454,56 @@ mod tests {
         fs::write(&path, "{").unwrap();
         let settings = Settings::open(path).unwrap();
         assert_eq!(settings.pending(&manifest).len(), 1);
+    }
+
+    #[test]
+    fn a_login_is_only_for_the_server_that_it_was_given_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::open(path.clone()).unwrap();
+        let login = |password: &str| Login {
+            user: "me".into(),
+            password: password.into(),
+        };
+        let mut manifest = manifest("official", "viiiv.test", &[]);
+        settings.approve(&manifest, &manifest.capabilities).unwrap();
+        let refused = settings.set_login(&manifest, "engine", Some(login("secret")));
+        assert!(refused.is_err(), "the server wants none");
+
+        let declared = manifest.capabilities.pop_first();
+        let Some(Capability::ConnectHttp(mut endpoint)) = declared else {
+            panic!("{declared:?}");
+        };
+        endpoint.has_login = true;
+        let there = endpoint.origin.clone();
+        manifest.capabilities = [Capability::ConnectHttp(endpoint)].into();
+        assert_eq!(settings.pending(&manifest).len(), 1, "it is asked for");
+        settings.approve(&manifest, &manifest.capabilities).unwrap();
+        for bad in [login(""), login("a\nb"), login(&"a".repeat(257))] {
+            assert!(settings.set_login(&manifest, "engine", Some(bad)).is_err());
+        }
+        settings
+            .set_login(&manifest, "engine", Some(login("secret")))
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        let settings_again = Settings::open(path).unwrap();
+        let grant = settings_again.grant(&manifest);
+        assert!(!format!("{grant:?}").contains("secret"));
+        let other = Origin::try_from("http://127.0.0.1:2".to_owned()).unwrap();
+        assert_eq!(grant.login("engine", &there), Some(&login("secret")));
+        assert_eq!(grant.login("engine", &other), None);
+
+        settings
+            .set_origin(&manifest, "engine", Some(other.clone()))
+            .unwrap();
+        settings.set_origin(&manifest, "engine", None).unwrap();
+        let grant = settings.grant(&manifest);
+        assert_eq!(grant.login("engine", &there), None, "it does not come back");
     }
 }

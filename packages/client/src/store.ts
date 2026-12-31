@@ -22,6 +22,7 @@ export type Capability =
         name: string;
         origin: string;
         routes: { method: string; path: string }[];
+        has_login?: boolean;
       };
     };
 
@@ -37,7 +38,15 @@ export type Shortcut = {
   action: string;
 };
 
-export type Endpoint = { name: string; declared: string; origin: string };
+export type Endpoint = {
+  name: string;
+  declared: string;
+  origin: string;
+  // Only if the server wants one. The password never leaves the Host.
+  login: { user: string | null } | null;
+};
+
+export type Login = { user: string; password: string };
 
 export type Tier = "built-in" | "official" | "verified" | "third-party";
 
@@ -61,6 +70,8 @@ export type Plugin = {
   description: Text;
   category: Category;
   surfaces: Surface[];
+  // The others at the picker only have voices.
+  keepsSpeakers: boolean;
   shortcuts: Shortcut[];
   version: string;
   tier: Tier;
@@ -106,6 +117,8 @@ export type Manager = {
   approve: (plugin: string, shown: Capability[]) => Promise<void>;
   revoke: (plugin: string) => Promise<void>;
   setOrigin: (plugin: string, endpoint: string, origin: string | null) => Promise<void>;
+  // For the server that is in use now. Null forgets it.
+  setLogin: (plugin: string, endpoint: string, login: Login | null) => Promise<void>;
   reload: (plugin: string) => Promise<void>;
   updateApp: (version: string) => Promise<void>;
 };

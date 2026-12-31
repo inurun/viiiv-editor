@@ -2,6 +2,7 @@ import { Accordion } from "@base-ui/react/accordion";
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import {
   isForOwners,
+  isBlank,
   isSameView,
   scoped,
   usePanel,
@@ -67,7 +68,10 @@ export function PluginPanels({
 
   const view = panel.view;
   const shown = panel.plugins.filter(
-    ({ plugin }) => (only?.includes(plugin) ?? true) && !except?.includes(plugin),
+    (found) =>
+      (only?.includes(found.plugin) ?? true) &&
+      !except?.includes(found.plugin) &&
+      !(surface === "inspector" && isBlank(found)),
   );
   const isStale = !isSameView(view, { surface, row: row === undefined ? selected : row });
   const bodies = shown.map((plugin) => ({

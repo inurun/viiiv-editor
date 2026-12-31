@@ -33,11 +33,18 @@ fn voice(file: &[u8]) -> Voice {
     })
 }
 
-fn exported(
-    skip: bool,
-    steps: Vec<Vec<ExportRow>>,
-) -> Result<(Vec<u8>, Vec<Piece>, Progress), Text> {
-    let options = Options { gap_ms: 100, skip };
+type Exported = Result<(Vec<u8>, Vec<Piece>, Progress), Text>;
+
+fn exported(skip: bool, steps: Vec<Vec<ExportRow>>) -> Exported {
+    exported_at(None, skip, steps)
+}
+
+fn exported_at(rate: Option<u32>, skip: bool, steps: Vec<Vec<ExportRow>>) -> Exported {
+    let options = Options {
+        gap_ms: 100,
+        skip,
+        rate,
+    };
     let script = "main".into();
     let options = serde_json::to_string(&ExportOptions { script, options }).unwrap();
     let (mut head, mut pieces, mut state) = (Vec::new(), Vec::new(), None);
@@ -88,6 +95,38 @@ fn voices_are_heard_at_their_start_or_one_after_the_other() {
     assert_eq!(progress.length, 1_220);
     assert_eq!(head.len(), 44);
     assert_eq!(head[40..], 1_220_u32.to_le_bytes());
+}
+
+#[test]
+fn voices_of_different_engines_come_into_one_format() {
+    let steps = || {
+        let voice = |id, rate, samples| line(id, None, voice(&wav(rate, samples)));
+        vec![
+            vec![voice(1, 24_000, 240), voice(2, 44_100, 441)],
+            vec![voice(3, 48_000, 481)],
+        ]
+    };
+    let sources = |pieces: &[Piece]| {
+        let voices = pieces.iter().filter_map(|piece| match piece {
+            Piece::Voice(voice) => Some(voice.convert.map(|it| (it.source.rate, it.target.rate))),
+            _ => None,
+        });
+        voices.collect::<Vec<_>>()
+    };
+    let (head, pieces, progress) = exported(false, steps()).unwrap();
+    let to = |from| Some((from, 24_000));
+    assert_eq!(sources(&pieces), [None, to(44_100), to(48_000)]);
+    // 100 ms between the lines, and an odd frame is rounded up.
+    let length = (240 + 2_400 + 240 + 2_400 + 241) * 2;
+    assert_eq!(progress.length, length);
+    assert_eq!(head[24..28], 24_000_u32.to_le_bytes());
+    assert_eq!(head[40..], u32::try_from(length).unwrap().to_le_bytes());
+
+    let (head, pieces, _) = exported_at(Some(48_000), false, steps()).unwrap();
+    let to = |from| Some((from, 48_000));
+    assert_eq!(sources(&pieces), [to(24_000), to(44_100), None]);
+    assert_eq!(head[24..28], 48_000_u32.to_le_bytes());
+    assert_eq!(head[28..32], 96_000_u32.to_le_bytes());
 }
 
 #[test]
@@ -176,5 +215,10 @@ fn the_options_are_kept_in_the_script() {
     assert_eq!(gap.unwrap(), r#"{"gap_ms":5000,"skip":false}"#);
     let skip = change(SKIP, SlotValue::Boolean(true));
     assert_eq!(skip.unwrap(), r#"{"gap_ms":300,"skip":true}"#);
+    let rate = |value: &str| change(RATE, SlotValue::Text(value.into()));
+    let kept = r#"{"gap_ms":300,"skip":false,"rate":48000}"#;
+    assert_eq!(rate("48000").unwrap(), kept);
+    assert_eq!(rate(SAME_RATE).unwrap(), r#"{"gap_ms":300,"skip":false}"#);
+    assert!(rate("1").is_err());
     assert!(change(GAP, SlotValue::Text(String::new())).is_err());
 }

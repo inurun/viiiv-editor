@@ -490,18 +490,13 @@ impl Desk {
         changed.map_err(Text::from)
     }
 
-    /// The namespaces of the plugins that keep who speaks. The others at the picker only have voices.
+    /// The namespaces of the plugins that keep who speaks.
     pub(crate) fn speaker_namespaces(&self) -> Reported<Vec<Namespace>> {
         Ok(self.speaker_keepers()?.into_iter().map(|it| it.1).collect())
     }
 
     pub(crate) fn speaker_keepers(&self) -> Reported<Vec<(PluginId, Namespace)>> {
-        let shelf = self.shelf()?;
-        let assigning = shelf.enabled(Surface::LineForm);
-        let plugins = shelf.enabled(Surface::SpeakerPicker).into_iter();
-        Ok(plugins
-            .filter(|plugin| assigning.contains(plugin))
-            .collect())
+        Ok(self.shelf()?.speaker_keepers())
     }
 
     pub(crate) fn list(&self) -> Reported<&Projects> {

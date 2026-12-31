@@ -1,5 +1,6 @@
 import {
   createManySlots,
+  isBlank,
   isSameView,
   MAX_COMPARED,
   MixedSlots,
@@ -49,7 +50,10 @@ export function PluginPanels({
   const isInline = shape === "inline";
   if (!panel) return isInline ? null : <Text style={styles.note}>{t.loading}</Text>;
   const shown = panel.plugins.filter(
-    ({ plugin }) => (only?.includes(plugin) ?? true) && !except?.includes(plugin),
+    (found) =>
+      (only?.includes(found.plugin) ?? true) &&
+      !except?.includes(found.plugin) &&
+      !(surface === "inspector" && isBlank(found)),
   );
   const isStale = !isSameView(panel.view, { surface, row: row === undefined ? selected : row });
   const isUsable = isOnline && !isStale;

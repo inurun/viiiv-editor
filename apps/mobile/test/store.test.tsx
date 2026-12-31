@@ -28,6 +28,7 @@ const plugin = (id: string, changed: Partial<Plugin>): Plugin => ({
   description: "",
   category: "other",
   surfaces: [],
+  keepsSpeakers: false,
   shortcuts: [],
   version: "0.1.0",
   tier: "verified",
@@ -64,6 +65,7 @@ const manager = {
   approve: done(),
   revoke: done(),
   setOrigin: done(),
+  setLogin: done(),
   reload: done(),
   updateApp: done(),
 };

@@ -1,4 +1,4 @@
-package viiiv:plugin@0.6.0;
+package viiiv:plugin@0.7.0;
 
 /// Plugins import nothing: they receive the script as data and return requests that the Host checks and performs.
 /// The Host may replace the instance between any two calls, so state belongs in ext, or in `data` if it can be made again.
@@ -83,8 +83,9 @@ interface api {
     /// The speakers to choose from. If the plugin keeps them in the ext of the script as `{"speakers": [{"name": …}]}`, the list of scripts shows their names. A name is a string, or an object from locales to strings for one that the plugin has given itself.
     /// The app adds speakers from here if a plugin follows these conventions:
     /// - A plugin that has voices shows each as a `text` with the id `voice:<value>`.
-    /// - The plugin that keeps the speakers also has a `line-form`, where the slot `speaker` takes the id of one. It keeps the id in the ext of the line as `{"speaker": …}`, which the Host reads and writes when a person edits the script as one text. Other keys there stay as they are. Here it has a `text-field` with the slot `name:<id>` for each, and a `button` with the action `add`.
+    /// - The plugin that keeps the speakers has the namespace `speaker` and also a `line-form`, where the slot `speaker` takes the id of one. It keeps the id in the ext of the line as `{"speaker": …}`, which the Host reads and writes when a person edits the script as one text. Other keys there stay as they are. Here it has a `text-field` with the slot `name:<id>` for each, and a `button` with the action `add`.
     ///   Its slot `add` takes texts of the form `{"id": …, "name": …, "voices": {"<plugin>": "<value>"}}`. It keeps `id` and `voices` in `speakers`, where the plugin of the voice reads them with `read-ext`.
+    /// - Only one plugin speaks the lines of a speaker: the one in `voices`, or the first of them in the order of their ids. The others give those lines no voice, even if they have kept one of their own.
     speaker-picker,
 
     // About a line.
@@ -149,17 +150,20 @@ interface api {
     origin: string,
     /// Everything that may be asked. The Host does not follow redirects.
     routes: list<route>,
+    /// Whether the server wants a user name and a password (HTTP Basic). A person gives them to the Host for one server, and the plugin does not learn of them.
+    has-login: bool,
   }
 
   record route {
     method: method,
-    /// An absolute path without a query, matched exactly.
+    /// An absolute path without a query, matched exactly. A segment such as `{id}` stands for one value of the call.
     path: string,
   }
 
   enum method {
     get,
     post,
+    delete,
   }
 
   /// The Host starts `program` without a shell, in a new and empty folder, with one argument per entry of `args`.
@@ -528,6 +532,31 @@ interface api {
     row: row-id,
     offset: u64,
     length: u64,
+    /// Writes the samples in another way than they are in the file.
+    convert: option<conversion>,
+  }
+
+  /// The slice holds whole frames of `source`. The Host writes them as `target`, whose number of frames is
+  /// that of the slice times `target.rate / source.rate`, rounded up. Either has one channel, or both have the same number.
+  record conversion {
+    source: samples,
+    target: samples,
+  }
+
+  /// Interleaved and little-endian, as in a WAV.
+  record samples {
+    encoding: encoding,
+    /// 16, 24 or 32 for `integer`, and 32 for `float`.
+    bits: u16,
+    /// 1 to 8.
+    channels: u16,
+    /// 8,000 to 192,000.
+    rate: u32,
+  }
+
+  enum encoding {
+    integer,
+    float,
   }
 
   record row-range {
@@ -589,13 +618,33 @@ interface api {
   record http-call {
     /// The `name` of a declared endpoint.
     endpoint: string,
+    /// As it was declared.
     route: route,
+    /// One for each segment of the route that stands for a value, in order. The Host encodes them. None is empty, `.` or `..`, or has a slash.
+    values: list<string>,
     /// Names and values, which the Host encodes.
     query: list<tuple<string, string>>,
     body: option<json>,
+    /// Asks again until the server is ready, as long as a job may take. The job is still one job.
+    wait: option<wait>,
     /// Stores the response in this file of the `artifacts` folder and returns an empty body.
     /// An empty response is an error. If the file exists, nothing is sent, so the name must depend on everything that the response depends on.
     save-as: option<string>,
+  }
+
+  /// What tells that a server is not ready yet.
+  variant wait {
+    /// It refuses with this status and does nothing: 409, 429 or 503.
+    status(u16),
+    /// The JSON object that it returns still says so. Only for a `get` without `save-as`.
+    state(pending),
+  }
+
+  record pending {
+    /// The name of the field, such as `state`.
+    field: string,
+    /// What it holds until the server is ready, such as `queued` and `running`.
+    values: list<string>,
   }
 
   /// Called once, when the plugin is installed.

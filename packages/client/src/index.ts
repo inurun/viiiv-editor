@@ -87,6 +87,7 @@ export {
   type Review,
 } from "./notes.ts";
 export {
+  isBlank,
   isEmptyView,
   isForOwners,
   isPositionSlot,
@@ -158,6 +159,7 @@ export {
   type Capability,
   type Category,
   type Endpoint,
+  type Login,
   type Manager,
   type Offer,
   type Plugin,

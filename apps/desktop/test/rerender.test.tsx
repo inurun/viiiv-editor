@@ -81,6 +81,7 @@ const plugin = {
   version: "0.1.0",
   tier: "built-in",
   surfaces: ["line-row", "line-popover", "line-form", "inspector", "bottom-panel"],
+  keepsSpeakers: false,
   shortcuts: [],
   isSideloaded: false,
   isEnabled: true,
