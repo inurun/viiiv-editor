@@ -35,7 +35,11 @@ export type Model = {
   // The files in the folder of the Project. Missing if this person may not see them.
   assets?: {
     assets: () => Promise<Assets>;
-    asset: (path: string) => Promise<ArrayBuffer | Uint8Array<ArrayBufferLike>>;
+    // Nobody waits for it anymore once `signal` is aborted.
+    asset: (
+      path: string,
+      signal?: AbortSignal,
+    ) => Promise<ArrayBuffer | Uint8Array<ArrayBufferLike>>;
     // Only on the PC of the Host.
     openProjectFolder?: () => Promise<void>;
   };

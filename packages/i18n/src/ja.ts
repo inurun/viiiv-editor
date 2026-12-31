@@ -279,6 +279,8 @@ export const ja: Catalog = {
     closed: (script, reason) => `「${script}」が閉じられました：${reason}`,
     tooLarge: "一度に送れる大きさ（約 1 MB）を超えています。小さく分けて追加してください",
     changedMeanwhile: "読み込み中にファイルが変更されました。もう一度お試しください",
+    assetTooLarge:
+      "このファイルは大きいため、ここでは開けません。ファイルのある PC で開いてください",
     noPage: "開くページを PC から受け取れませんでした",
     damagedCode: "コードが壊れています",
     unknownCode: "viiiv のコードではありません",
@@ -655,7 +657,6 @@ export const ja: Catalog = {
     changeAddress: "接続先を変更",
     sortBy: "並べ替え",
     exportedOnPc: "ファイルは PC の書き出し先フォルダーにあります",
-    assetTooLarge: "このファイルは大きいため、ここでは開けません。PC で開いてください",
     videoOnPc: "動画はここでは再生できません。PC で開いてください",
     ofPc: "接続先の PC",
     shareOnPc: "端末の追加や権限の変更は、PC の「共有」で行います",

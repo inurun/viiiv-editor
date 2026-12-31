@@ -1,6 +1,6 @@
 import { findAssets, formatSize, splitPath, type Asset, type Media } from "@viiiv/client";
 import { everywhere, useWords } from "@viiiv/i18n";
-import type { RemoteHost } from "@viiiv/remote";
+import { MAX_ASSET_BYTES, type RemoteHost } from "@viiiv/remote";
 import { File, Paths } from "expo-file-system";
 import { useEffect, useEffectEvent, useState } from "react";
 import {
@@ -19,8 +19,6 @@ import { play } from "./player";
 import { Sheet } from "./Sheet";
 import { Toggles } from "./TreeView";
 
-// The whole file is held in memory, and comes over the connection that also carries the edits.
-const MAX_BYTES = 32_000_000;
 const MARKS = { audio: "▶", image: "▣", video: "▤" };
 
 export type AssetAccess = Pick<RemoteHost, "assets" | "asset">;
@@ -56,9 +54,9 @@ function Assets({ host, project, isOnline }: Props) {
     { value: "video", label: t.files.video },
   ];
 
-  async function read({ path, bytes }: Asset) {
-    if (bytes > MAX_BYTES) throw everywhere((words) => words.mobile.assetTooLarge);
-    return host.asset(project, path);
+  async function read({ path, bytes }: Asset, signal?: AbortSignal) {
+    if (bytes > MAX_ASSET_BYTES) throw everywhere((words) => words.remote.assetTooLarge);
+    return host.asset(project, path, signal);
   }
 
   function open(asset: Asset) {
@@ -119,7 +117,7 @@ function Assets({ host, project, isOnline }: Props) {
         isOpen={shown !== null}
         title={shown ? splitPath(shown.path).name : ""}
       >
-        {shown && <Preview read={() => read(shown)} />}
+        {shown && <Preview read={(signal) => read(shown, signal)} />}
       </Sheet>
     </View>
   );
@@ -159,17 +157,18 @@ function Row({
 
 let previews = 0;
 
-function Preview({ read }: { read: () => Promise<Uint8Array> }) {
+function Preview({ read }: { read: (signal: AbortSignal) => Promise<Uint8Array> }) {
   const t = useWords();
   const [uri, setUri] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const load = useEffectEvent(read);
   useEffect(() => {
     let file: File | null = null;
-    let isWanted = true;
-    load().then(
+    const closing = new AbortController();
+    const { signal } = closing;
+    load(signal).then(
       (bytes) => {
-        if (!isWanted) return;
+        if (signal.aborted) return;
         // The name decides nothing here, and a new one is never mistaken for an old image.
         file = new File(Paths.cache, `asset-${++previews}`);
         file.create({ overwrite: true });
@@ -177,11 +176,11 @@ function Preview({ read }: { read: () => Promise<Uint8Array> }) {
         setUri(file.uri);
       },
       (reason: unknown) => {
-        if (isWanted) setError(reason);
+        if (!signal.aborted) setError(reason);
       },
     );
     return () => {
-      isWanted = false;
+      closing.abort();
       file?.delete();
     };
   }, []);

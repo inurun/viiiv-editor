@@ -72,7 +72,7 @@ const host = {
     ],
     isCut: false,
   })),
-  asset: vi.fn(async () => new Uint8Array([7])),
+  asset: vi.fn<RemoteHost["asset"]>(async () => new Uint8Array([7])),
 };
 
 const labelled = (label: string) =>
@@ -274,7 +274,7 @@ test("the files of a Project are heard and seen, unless they are too large", asy
   expect(labelled("「Rain.wav」を再生").textContent).toContain("assets/ · 2.0 KB");
   await act(async () => labelled("「Rain.wav」を再生").click());
   await settle();
-  expect(host.asset).toHaveBeenLastCalledWith("a", "assets/Rain.wav");
+  expect(host.asset).toHaveBeenLastCalledWith("a", "assets/Rain.wav", undefined);
   expect([...files.values()]).toEqual([new Uint8Array([7])]);
   await act(async () =>
     players.at(-1)!.report({ playing: true, didJustFinish: true, error: null }),
@@ -291,6 +291,15 @@ test("the files of a Project are heard and seen, unless they are too large", asy
   await act(async () => labelled("「Face.png」を表示").click());
   await settle();
   expect(container.querySelector("img")!.src).toContain("asset-");
+  const isAborted = () => host.asset.mock.lastCall![2]!.aborted;
+  expect(isAborted()).toBe(false);
+  await act(async () =>
+    [...container.querySelectorAll("button")]
+      .findLast((it) => it.textContent === "閉じる")!
+      .click(),
+  );
+  expect(container.querySelector("img")).toBeNull();
+  expect(isAborted()).toBe(true);
   await type("素材を検索", "film");
   expect(labelled("「Rain.wav」を再生")).toBeNull();
 });

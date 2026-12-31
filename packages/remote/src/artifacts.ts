@@ -1,6 +1,8 @@
 import type { ScriptKey } from "@viiiv/client";
 import { everywhere, type Text } from "@viiiv/i18n";
 
+// The whole file is held in memory, and comes over the connection that also carries the edits.
+export const MAX_ASSET_BYTES = 32_000_000;
 const HEADER_BYTES = 8;
 // Enough to fill a slow connection without holding up edits.
 const PARALLEL_PARTS = 4;
@@ -29,14 +31,16 @@ export function createArtifacts(send: (message: unknown) => void) {
     return found;
   }
 
-  async function load(what: What) {
+  async function load(what: What, maxBytes = Infinity, signal?: AbortSignal) {
     const first = await part(what, 0);
+    if (first.total > maxBytes) throw everywhere((t) => t.remote.assetTooLarge);
     const size = first.bytes.length;
     const whole = new Uint8Array(first.total);
     whole.set(first.bytes);
     let next = size;
     async function loadRest() {
       while (next < whole.length) {
+        if (signal?.aborted) throw new Error("aborted");
         const offset = next;
         next += size;
         // Each lane asks again only after its last part has arrived.
@@ -55,7 +59,9 @@ export function createArtifacts(send: (message: unknown) => void) {
   return {
     load: (at: ScriptKey, plugin: string, path: string) =>
       load({ type: "artifact", at, plugin, path }),
-    loadAsset: (project: string, path: string) => load({ type: "asset", project, path }),
+    // Asks for no more of it once `signal` is aborted.
+    loadAsset: (project: string, path: string, signal?: AbortSignal) =>
+      load({ type: "asset", project, path }, MAX_ASSET_BYTES, signal),
     receive(message: Uint8Array) {
       const view = new DataView(message.buffer, message.byteOffset, message.byteLength);
       const bytes = message.subarray(HEADER_BYTES);

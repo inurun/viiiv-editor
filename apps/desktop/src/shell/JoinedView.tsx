@@ -88,7 +88,8 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
               setChosen(null);
             },
           }),
-          describeScripts: (query) => host.describeScripts(project?.id ?? "", query),
+          describeScripts: async (query) =>
+            project ? host.describeScripts(project.id, query) : [],
           ...(project?.canOrganize && {
             manageScripts: {
               rename: (scriptId, to) => host.renameScript({ projectId: project.id, scriptId }, to),
@@ -98,7 +99,7 @@ function Connected({ host, name }: { host: RemoteHost; name: string }) {
             },
             assets: {
               assets: () => host.assets(project.id),
-              asset: (path) => host.asset(project.id, path),
+              asset: (path, signal) => host.asset(project.id, path, signal),
             },
           }),
           banner: (state !== "online" || notice) && (

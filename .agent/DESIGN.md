@@ -34,7 +34,7 @@
 | 話者              | Core に入れない。「プレーン話者」は Built-in Plugin にする。話者構成は Script ごとに持つ。Script の一覧は、話者の Plugin が Script の Ext に置いた `speakers` の `name` だけを読み、Plugin は動かさない。話者は声（声の Plugin とその値）を持てて、声の Plugin は `read-ext` でそれを読み、行に自分の声がなければ話者の声を使う。約束の形は `wit/plugin.wit` の `speaker-picker` に置く。複数行の貼り付けは、行頭の名前を話者に割り当ててから足す                                                          |
 | Script の設定      | 話者構成や Plugin の既定値は、Project ではなく Script に付く Ext に置く。テンプレートはその写しで、Plugin Data に置き、適用した後は Script とつながらない |
 | Built-in Plugin | プレーン話者、タイムライン、テンプレート、音声の書き出し、字幕の 5 つ |
-| 素材            | Project のフォルダに人が置いた音声・画像・動画をそのまま一覧にし、取り込みもコピーもしない。隠しファイル、`scripts/`・`artifacts/`・`exports/`、リンクは一覧にも読み取りにも出さない。Project 全体を共有された Owner の端末にも見せる。端末は開くときに中身を受け取り、保存しない |
+| 素材            | Project のフォルダに人が置いた音声・画像・動画をそのまま一覧にし、取り込みもコピーもしない。隠しファイル、`scripts/`・`artifacts/`・`exports/`、リンクは一覧にも読み取りにも出さない。Project 全体を共有された Owner の端末にも見せる。端末は開くときに中身を受け取り、保存しない。32 MB を超えるものは受け取らず、プレビューを閉じたら続きを求めない |
 | 保存形式          | 正本は JSONL。台本と名前空間ごとの Ext をファイルで分け、重い Ext は Pack に置く                                    |
 | 保存と検索         | Commit は Journal への追記。JSONL へは後でまとめて書き戻す。検索はメモリ内で行う                                    |
 | Ext           | Core は中身を解釈しない。知らないデータは消さない                                                            |

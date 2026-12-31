@@ -56,7 +56,8 @@ function AssetList({ project, query, assets }: { project: string; query: string;
     { value: "video", label: t.files.video },
   ];
   const found = data && findAssets(data.files, media, query);
-  const read = async (path: string) => new Uint8Array(await assets.asset(path));
+  const read = async (path: string, signal?: AbortSignal) =>
+    new Uint8Array(await assets.asset(path, signal));
 
   return (
     <>
@@ -124,24 +125,30 @@ function Preview({
   read,
 }: {
   asset: Asset;
-  read: (path: string) => Promise<Uint8Array<ArrayBuffer>>;
+  read: (path: string, signal: AbortSignal) => Promise<Uint8Array<ArrayBuffer>>;
 }) {
   const t = useWords();
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const show = useEffectEvent(() => read(path));
+  const show = useEffectEvent((signal: AbortSignal) => read(path, signal));
   useEffect(() => {
     let made: string | null = null;
-    let isWanted = true;
-    show().then((bytes) => {
-      if (!isWanted) return;
-      // An SVG is shown only if its type is known.
-      const type = path.toLowerCase().endsWith(".svg") ? "image/svg+xml" : "";
-      made = URL.createObjectURL(new Blob([bytes], { type }));
-      setUrl(made);
-    }, setError);
+    const closing = new AbortController();
+    const { signal } = closing;
+    show(signal).then(
+      (bytes) => {
+        if (signal.aborted) return;
+        // An SVG is shown only if its type is known.
+        const type = path.toLowerCase().endsWith(".svg") ? "image/svg+xml" : "";
+        made = URL.createObjectURL(new Blob([bytes], { type }));
+        setUrl(made);
+      },
+      (reason: unknown) => {
+        if (!signal.aborted) setError(reason);
+      },
+    );
     return () => {
-      isWanted = false;
+      closing.abort();
       if (made !== null) URL.revokeObjectURL(made);
     };
   }, [path]);

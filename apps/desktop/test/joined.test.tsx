@@ -79,6 +79,7 @@ const workspace: Workspace = {
   artifact: async () => new Uint8Array(),
 };
 
+const describeScripts = vi.fn(async () => []);
 const state = createValue("online");
 const shortcuts = createValue<readonly PluginShortcuts[] | null>(null);
 const notice = createValue<Text>("");
@@ -90,15 +91,16 @@ const project = {
   canOrganize: false,
   isMissing: false,
 };
+const access = createValue({ role: "guest", canCreateProjects: false, projects: [project] });
 connected.host = {
   state,
-  access: createValue({ role: "guest", canCreateProjects: false, projects: [project] }),
+  access,
   workspace: createValue(workspace),
   notice,
   store: createValue<Store | null>(null),
   account: createValue<Account | null>(null),
   shortcuts,
-  describeScripts: async () => [],
+  describeScripts,
   open: () => {},
   wake: () => {},
 };
@@ -212,4 +214,15 @@ test("what the Host says is read in the language of this device", async () => {
   expect(container.textContent).not.toContain(failure.en);
   expect(container.querySelector("header")!.textContent).toContain("書斎の PC · ゲスト");
   await act(async () => setLanguage("en"));
+});
+
+test("the Host is not asked about the Scripts of no Project", async () => {
+  const shared = access.get();
+  await press("借りた Project");
+  expect(describeScripts).toHaveBeenCalled();
+  describeScripts.mockClear();
+  await act(async () => access.set({ ...shared, projects: [] }));
+  expect(container.textContent).toContain("Scripts");
+  expect(describeScripts).not.toHaveBeenCalled();
+  await act(async () => access.set(shared));
 });
