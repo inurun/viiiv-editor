@@ -28,7 +28,12 @@ impl Accents {
                 continue;
             }
             let labels = moras(tag.value(tsml, "pronunciation"));
-            let place = tag.place("hl").unwrap_or_default();
+            let Some(place) = tag.place("hl") else {
+                if labels.is_empty() {
+                    continue;
+                }
+                return None;
+            };
             let highs = tsml[place.clone()].chars().map(|c| match c {
                 HIGH => Some(true),
                 LOW => Some(false),
@@ -142,6 +147,17 @@ mod tests {
         let written = accents.write(TSML);
         let expected = TSML.replace("\"lhh\"", "\"hll\"").replace("'hl'", "'lh'");
         assert_eq!(written, expected);
+    }
+
+    #[test]
+    fn a_word_without_moras_needs_no_accents() {
+        let tsml = r#"<word hl="lh" pronunciation="アイ"><word pronunciation="、"><word><word hl="h" pronunciation="ウ">"#;
+        let mut accents = Accents::of(tsml).unwrap();
+        assert_eq!(accents.labels, ["ア", "イ", "ウ"]);
+        assert_eq!(accents.write(tsml), tsml);
+        accents.highs = vec![true, false, false];
+        let expected = tsml.replace("\"lh\"", "\"hl\"").replace("\"h\"", "\"l\"");
+        assert_eq!(accents.write(tsml), expected);
     }
 
     #[test]
