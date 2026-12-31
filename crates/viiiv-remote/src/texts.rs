@@ -18,6 +18,10 @@ viiiv_plugin_host::texts! {
         "the Host restarted before it could tell the outcome",
         "結果が届く前にホストが再起動しました",
     ];
+    pub(crate) fn answer_too_large() = [
+        "that is too much for a device at once",
+        "一度に端末へ送れる量を超えています",
+    ];
     pub(crate) fn nothing_shared() = [
         "choose what to share first",
         "先に共有するものを選んでください",

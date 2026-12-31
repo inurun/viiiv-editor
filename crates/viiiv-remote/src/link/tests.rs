@@ -1008,7 +1008,8 @@ fn a_device_reaches_only_the_projects_or_scripts_that_are_shared_with_it() {
 
     let phone = host.pair(&guest(Scope::Scripts([other.clone()].into())));
     let shared = json!([{
-        "id": project, "name": "shared", "canCreateScripts": false, "scripts": ["other"],
+        "id": project, "name": "shared", "canCreateScripts": false, "canOrganize": false,
+        "isMissing": false, "scripts": ["other"],
     }]);
     assert_eq!(host.hear_a(&phone, "access")["projects"], shared);
     host.tell(&phone, &show(&other, None));
@@ -1805,4 +1806,163 @@ fn a_device_replaces_a_text_that_somebody_changed_after_it_loaded_its_rows() {
     host.tell(&phone, &request(&rows, 2, &replace));
     assert_eq!(host.hear_a(&phone, "reply")["error"], Value::Null);
     assert_eq!(host.text(300), "open news");
+}
+
+fn ask(id: u32, about: &Value) -> Value {
+    json!({ "type": "ask", "id": id, "about": about })
+}
+
+impl Host {
+    fn answer(&mut self, phone: &Phone, about: &Value) -> Value {
+        self.tell(phone, &ask(3, about));
+        let answer = self.hear_a(phone, "answer");
+        assert_eq!(answer["id"], 3);
+        answer
+    }
+}
+
+#[test]
+fn a_device_hears_a_script_and_loads_only_the_voices_that_are_heard() {
+    let mut host = Host::start(3);
+    let Shelves { default, .. } = Shelves::fill(&host);
+    host.seat
+        .edit(&desktop(), |session| {
+            session.set_text(&desktop(), RowId(2), "# not a line", Ver::MAX)?;
+            session.insert(&desktop(), None, Kind::Section, "secret line of a section")
+        })
+        .unwrap();
+    let phone = host.pair(&guest(Scope::Scripts([ScriptKey::default()].into())));
+    let at = ScriptKey::default();
+    let heard = json!({ "type": "heard", "at": at, "row": null, "ms": 0 });
+    let refused = host.answer(&phone, &heard);
+    assert_eq!(refused["error"], json!(no_script()), "it is not shown");
+
+    let rows = host.show(&phone, None);
+    let time = json!({ "type": "setTime", "row": 2, "time": { "startMs": 500, "endMs": 900 } });
+    host.tell(&phone, &request(&rows, 1, &time));
+    let line = host.answer(&phone, &heard)["answer"]["line"].clone();
+    let expected = json!({ "row": 2, "index": 1, "startMs": 500, "endMs": 900, "voice": null });
+    assert_eq!(line, expected);
+    let mut hearing = show(&at, None);
+    hearing["hears"] = json!(true);
+    for _ in 0..2 {
+        host.tell(&phone, &hearing);
+        let voices = host.hear_a(&phone, "voices");
+        assert_eq!(voices["voices"]["lengthMs"], 900);
+        assert_eq!(voices["voices"]["missing"], 0);
+        // A device that stops and starts again has forgotten what it had.
+        host.tell(&phone, &show(&at, None));
+    }
+    for about in [
+        json!({ "type": "updateVoices", "at": at, "client": "client" }),
+        json!({ "type": "stopVoices", "at": at }),
+    ] {
+        assert_eq!(host.answer(&phone, &about)["error"], Value::Null, "{about}");
+    }
+
+    let outline = host.answer(&phone, &json!({ "type": "outline", "at": at }));
+    let section = json!([{ "index": 3, "id": 4, "text": "secret line of a section" }]);
+    assert_eq!(outline["answer"], section);
+    let texts = host.answer(
+        &phone,
+        &json!({ "type": "texts", "at": at, "rows": [3, 1] }),
+    );
+    assert_eq!(texts["answer"], json!([text_of(0), text_of(2)]));
+
+    for about in [
+        json!({ "type": "outline", "at": default }),
+        json!({ "type": "texts", "at": default, "rows": [1] }),
+        json!({ "type": "heard", "at": default, "row": null, "ms": 0 }),
+        json!({ "type": "updateVoices", "at": default, "client": "client" }),
+        json!({ "type": "stopVoices", "at": default }),
+    ] {
+        let refused = host.answer(&phone, &about);
+        assert_eq!(refused["error"], json!(no_script()), "{about}");
+        assert_eq!(refused["answer"], Value::Null);
+    }
+}
+
+#[test]
+fn only_an_owner_of_the_whole_project_organizes_it_and_sees_its_files() {
+    let mut host = Host::start(1);
+    let Shelves {
+        project,
+        default,
+        other,
+    } = Shelves::fill(&host);
+    let folder = host.desk.project_folder(&project).unwrap();
+    std::fs::write(folder.join("bgm.wav"), "sound").unwrap();
+    let asset = |path: &str| json!({ "type": "asset", "id": 9, "project": project, "path": path, "offset": 0 });
+    let organize = |at: &ScriptKey| {
+        [
+            json!({ "type": "renameScript", "at": at, "to": "renamed" }),
+            json!({ "type": "deleteScript", "at": at }),
+            json!({ "type": "renameProject", "project": at.project, "name": "mine" }),
+            json!({ "type": "assets", "project": at.project }),
+        ]
+    };
+    let scripts = json!({ "type": "scripts", "project": project, "query": "SECRET" });
+
+    let single = Scope::Scripts([other.clone()].into());
+    for grant in [
+        guest(Scope::Projects([project.clone()].into())),
+        Grant {
+            role: Role::Owner,
+            scope: single.clone(),
+        },
+    ] {
+        let phone = host.pair(&grant);
+        for about in organize(&other) {
+            let refused = host.answer(&phone, &about);
+            assert_eq!(refused["error"], json!(texts::not_allowed()), "{about}");
+        }
+        host.tell(&phone, &asset("bgm.wav"));
+        let failed = host.hear_a(&phone, "artifactFailed");
+        assert_eq!(failed["error"], json!(texts::not_allowed()));
+        let hidden = host.answer(&phone, &organize(&ScriptKey::default())[1]);
+        assert_eq!(hidden["error"], json!(viiiv_host::no_project()));
+    }
+    let phone = host.pair(&guest(single));
+    let views = host.answer(&phone, &scripts)["answer"].clone();
+    assert_eq!(views.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&views[0]["id"], &views[0]["found"]),
+        (&json!("other"), &json!("secret line"))
+    );
+
+    let phone = host.pair(&Grant {
+        role: Role::Owner,
+        scope: Scope::Projects([project.clone()].into()),
+    });
+    assert_eq!(
+        host.answer(&phone, &scripts)["answer"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let assets = host.answer(&phone, &json!({ "type": "assets", "project": project }));
+    assert_eq!(assets["answer"]["files"][0]["path"], "bgm.wav");
+    assert!(!assets.to_string().contains(folder.to_str().unwrap()));
+    for path in ["../projects.json", "scripts/other/script.jsonl"] {
+        host.tell(&phone, &asset(path));
+        assert!(host.hear_a(&phone, "artifactFailed")["error"]["en"].is_string());
+    }
+    let renamed = host.answer(&phone, &organize(&other)[0]);
+    assert_eq!(
+        renamed["answer"],
+        json!({ "projectId": project, "scriptId": "renamed" })
+    );
+    for about in &organize(&default)[1..3] {
+        assert_eq!(host.answer(&phone, about)["error"], Value::Null, "{about}");
+    }
+    let projects = serde_json::to_value(host.desk.projects().unwrap()).unwrap();
+    let mut projects = projects.as_array().unwrap().iter();
+    let found = projects
+        .find(|found| found["id"] == json!(project))
+        .unwrap();
+    assert_eq!(
+        (&found["name"], &found["scripts"]),
+        (&json!("mine"), &json!(["renamed"]))
+    );
 }

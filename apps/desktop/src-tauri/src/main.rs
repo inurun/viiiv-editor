@@ -74,9 +74,8 @@ fn relocate_project(desk: Managed, project: ProjectId, path: String) -> Reported
 }
 
 #[tauri::command(async)]
-fn rename_project(app: AppHandle, desk: Managed, project: ProjectId, name: String) -> Reported<()> {
-    desk.rename_project(&project, &name)?;
-    windows::rename(&app, &windows::project_label(&project), name.trim())
+fn rename_project(desk: Managed, project: ProjectId, name: String) -> Reported<()> {
+    desk.rename_project(&project, &name)
 }
 
 /// What the scripts of the project of this window are about.
@@ -989,6 +988,7 @@ fn main() -> tauri::Result<()> {
             desk.use_account(account.clone());
             let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
             app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
+            windows::follow_names(app.handle(), &desk);
             app.manage(Joined::new(&dir));
             app.manage(Keybindings::new(&dir));
             app.manage(Windows::default());

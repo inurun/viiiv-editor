@@ -202,8 +202,8 @@ impl Cast {
 }
 
 impl ScriptView {
-    pub(crate) fn is(&self, id: &ScriptId) -> bool {
-        self.id == *id
+    pub fn id(&self) -> &ScriptId {
+        &self.id
     }
 
     /// Takes what `script` has instead of its files.

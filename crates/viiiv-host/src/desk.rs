@@ -182,7 +182,7 @@ impl Desk {
         // An open script knows more than its file does.
         for script in self.all_open() {
             let key = script.key();
-            let is_it = |view: &&mut ScriptView| key.project == *id && view.is(&key.script);
+            let is_it = |view: &&mut ScriptView| key.project == *id && *view.id() == key.script;
             if let Some(view) = views.iter_mut().find(is_it) {
                 script.review(view, &speakers, query);
             }

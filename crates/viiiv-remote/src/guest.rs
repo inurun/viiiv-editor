@@ -1,15 +1,18 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, Weak};
 
 use serde::Serialize;
+use serde_json::Value;
 use viiiv_core::{Body, ClientId, Commit, Edit, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
-    Account, Change, Desk, Match, NotesQuery, Permit, Place, ProjectId, Reported, Review, RowView,
-    ScriptId, ScriptKey, Seat, Session, conflict, describe, last_of, no_artifact, no_script,
+    Account, Change, Desk, ExportView, Match, NotesQuery, Permit, Place, ProjectId, Reported,
+    Review, RowView, ScriptId, ScriptKey, Seat, Session, conflict, describe, last_of, no_artifact,
+    no_project, no_script,
 };
 use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, Text, View};
 
@@ -20,22 +23,24 @@ use crate::remote::Remote;
 use crate::store::DeviceKey;
 use crate::texts;
 use crate::wire::{
-    FromDevice, Manage, NotesWork, PluginWork, Request, RowsWork, Shared, ToDevice, Work,
-    artifact_header,
+    Ask, AskLibrary, AskRows, AskVoices, FromDevice, Manage, NotesWork, PluginWork, Request,
+    RowsWork, Shared, ToDevice, Work, artifact_header,
 };
 
-const ARTIFACT_PART_BYTES: u64 = 48 << 10;
+const PART_BYTES: u64 = 48 << 10;
 const MAX_CLIENT_CHARS: usize = 64;
 /// A device that has more to say is cut off. It sends again what was not answered.
 const MAX_WAITING_INPUTS: usize = 256;
 const MAX_WAITING_TASKS: usize = 64;
 const MAX_WAITING_ERRANDS: usize = 32;
+const MAX_WAITING_INQUIRIES: usize = 32;
 /// A device has a new client for every script that it opens, and few of them wait for something.
 const MAX_LEDGERS: usize = 16;
 /// Enough for every surface and the marks of all rows that a device has loaded.
 const MAX_VIEWS: usize = 512;
 /// A device hangs up on 16 MiB, and JSON may take six bytes for one.
 const MAX_FOUND_BYTES: usize = 2 << 20;
+const MAX_ANSWER_BYTES: usize = 12 << 20;
 
 /// The first one is always there, so that a long text is not taken for no result.
 fn first_within(matches: Vec<Match>, max_bytes: usize) -> Vec<Match> {
@@ -72,6 +77,23 @@ impl Outlet {
             }
         }
     }
+}
+
+fn answer(answer: impl Serialize) -> Reported<Value> {
+    serde_json::to_value(answer).map_err(|error| io::Error::from(error).into())
+}
+
+/// One part of a file, and the size of the whole.
+fn read_part(file: &Path, offset: u64) -> Reported<(u32, Vec<u8>)> {
+    let read = || -> io::Result<_> {
+        let mut file = File::open(file)?;
+        let total = u32::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut part = Vec::new();
+        file.take(PART_BYTES).read_to_end(&mut part)?;
+        Ok((total, part))
+    };
+    read().map_err(Text::from)
 }
 
 type Finished = Arc<OnceLock<Reported<()>>>;
@@ -153,9 +175,11 @@ enum Input {
         held: Vec<RowId>,
         views: Vec<View>,
         notes: Option<NotesQuery>,
+        hears: bool,
     },
     Request(Request),
     Find(u32, ScriptKey, String),
+    Ask(u32, AskRows),
     Create(u32, Create),
     Task(Task),
     Wake,
@@ -164,6 +188,16 @@ enum Input {
 enum Create {
     Script(ProjectId, ScriptId),
     Project(String),
+}
+
+enum Inquiry {
+    Ask(u32, AskLibrary),
+    Asset {
+        id: u32,
+        project: ProjectId,
+        path: String,
+        offset: u64,
+    },
 }
 
 enum Errand {
@@ -227,6 +261,7 @@ pub(crate) struct Guest {
     has_stale_rows: Stale,
     errands: SyncSender<Errand>,
     has_stale_store: Stale,
+    inquiries: SyncSender<Inquiry>,
     /// Errands that wait or download are dropped with the guest, since a revoked device must not install anything.
     _presence: Arc<()>,
 }
@@ -238,6 +273,7 @@ impl Guest {
         let (tasks, queue) = mpsc::sync_channel(MAX_WAITING_TASKS);
         let presence = Arc::new(());
         let (errands, chores) = mpsc::sync_channel(MAX_WAITING_ERRANDS);
+        let (inquiries, asked) = mpsc::sync_channel(MAX_WAITING_INQUIRIES);
         let has_stale_rows = Stale::default();
         let has_stale_store = Stale::default();
         let has_stale_panel = Stale::default();
@@ -250,6 +286,7 @@ impl Guest {
             stage: stage.clone(),
             is_stale: has_stale_panel.clone(),
             shown: HashMap::new(),
+            voices: None,
             named: None,
         };
         let keeper = Keeper {
@@ -259,6 +296,7 @@ impl Guest {
             shown: None,
             shortcuts: None,
         };
+        let librarian = Librarian(stage.clone());
         let rows = Rows {
             stage,
             inputs: Arc::downgrade(&inputs),
@@ -281,11 +319,14 @@ impl Guest {
         std::thread::spawn(move || rows.run(&received));
         // A download takes longer than anything else.
         std::thread::spawn(move || keeper.run(&chores));
+        // It reads many files, which must hold up neither typing nor playing.
+        std::thread::spawn(move || librarian.run(&asked));
         Self {
             inputs,
             has_stale_rows,
             errands,
             has_stale_store,
+            inquiries,
             _presence: presence,
         }
     }
@@ -301,6 +342,7 @@ impl Guest {
                 held,
                 views,
                 notes,
+                hears,
             } => Input::Show {
                 at,
                 start,
@@ -310,6 +352,7 @@ impl Guest {
                 held,
                 views,
                 notes,
+                hears,
             },
             FromDevice::CreateScript {
                 id,
@@ -319,6 +362,25 @@ impl Guest {
             FromDevice::CreateProject { id, name } => Input::Create(id, Create::Project(name)),
             FromDevice::Request(request) => Input::Request(request),
             FromDevice::Find { id, at, query } => Input::Find(id, at, query),
+            FromDevice::Ask { id, about } => match about {
+                Ask::Rows(ask) => Input::Ask(id, ask),
+                // It comes after the edits that were sent before it.
+                Ask::Voices(ask) => Input::Task(Task::Ask(id, ask)),
+                Ask::Library(ask) => return self.inquire(Inquiry::Ask(id, ask)),
+            },
+            FromDevice::Asset {
+                id,
+                project,
+                path,
+                offset,
+            } => {
+                return self.inquire(Inquiry::Asset {
+                    id,
+                    project,
+                    path,
+                    offset,
+                });
+            }
             FromDevice::Artifact {
                 id,
                 at,
@@ -339,6 +401,10 @@ impl Guest {
             }
         };
         self.inputs.try_send(input).map_err(|_| Refused)
+    }
+
+    fn inquire(&self, inquiry: Inquiry) -> Result<(), Refused> {
+        self.inquiries.try_send(inquiry).map_err(|_| Refused)
     }
 
     fn run_errand(&self, errand: Errand) -> Result<(), Refused> {
@@ -370,6 +436,8 @@ struct Showing {
     /// In the order in which the device wants them, each with the show that asked for it first.
     /// A device forgets the panel of a view that it stops asking for.
     views: Arc<[(View, u64)]>,
+    /// The show since which the device plays the script.
+    hears: Option<u64>,
 }
 
 impl Stage {
@@ -417,6 +485,36 @@ impl Stage {
         self.visit.outlet.send(message);
     }
 
+    fn answer(&self, id: u32, answered: Reported<Value>) {
+        let (answer, error) = match answered {
+            Ok(answer) => (Some(answer), None),
+            Err(error) => (None, Some(error)),
+        };
+        let Ok(json) = serde_json::to_vec(&ToDevice::Answer { id, answer, error }) else {
+            return;
+        };
+        if json.len() > MAX_ANSWER_BYTES {
+            self.answer(id, Err(texts::answer_too_large()));
+        } else {
+            self.visit.outlet.send_all(Content::Json, &json);
+        }
+    }
+
+    fn send_part(&self, id: u32, part: Reported<(u32, Vec<u8>)>) {
+        match part {
+            Ok((total, part)) => {
+                let message = [artifact_header(id, total).as_slice(), &part].concat();
+                self.visit.outlet.send_all(Content::Bytes, &message);
+            }
+            Err(error) => self.send(&ToDevice::ArtifactFailed { id, error }),
+        }
+    }
+
+    fn author_of(&self, client: &str) -> Option<ClientId> {
+        let device = self.visit.device.id();
+        (client.len() <= MAX_CLIENT_CHARS).then(|| format!("{device}/{client}").into())
+    }
+
     fn showing(&self) -> MutexGuard<'_, Option<Showing>> {
         self.showing.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -438,6 +536,7 @@ struct Shown {
     gone: Vec<RowId>,
     history: History,
     review: Review,
+    export: Option<ExportView>,
 }
 
 /// Commits what the person does and keeps the rows of the device up to date.
@@ -481,12 +580,13 @@ impl Rows {
                     held,
                     views,
                     notes,
+                    hears,
                 } => {
                     self.query = notes;
                     self.range = (start, count);
                     self.held = held;
-                    self.author = self.author_of(&client);
-                    self.show(&at, row, views);
+                    self.author = self.stage.author_of(&client);
+                    self.show(&at, row, views, hears);
                 }
                 Input::Request(request) => self.handle(request),
                 Input::Find(id, at, query) => {
@@ -501,6 +601,7 @@ impl Rows {
                         error,
                     });
                 }
+                Input::Ask(id, ask) => self.stage.answer(id, self.ask(&ask)),
                 Input::Create(id, what) => self.create(id, what),
                 Input::Task(task) => {
                     let _ = self.tasks.send(task);
@@ -521,16 +622,11 @@ impl Rows {
         self.leave();
     }
 
-    fn author_of(&self, client: &str) -> Option<ClientId> {
-        let device = self.stage.visit.device.id();
-        (client.len() <= MAX_CLIENT_CHARS).then(|| format!("{device}/{client}").into())
-    }
-
     fn render(&self) {
         self.has_stale_panel.mark(CONTENT, &self.tasks, Task::Wake);
     }
 
-    fn show(&mut self, at: &ScriptKey, row: Option<RowId>, views: Vec<View>) {
+    fn show(&mut self, at: &ScriptKey, row: Option<RowId>, views: Vec<View>, hears: bool) {
         self.shows += 1;
         let place = self.place.take_if(|place| place.seat().key() == at);
         let is_new = place.is_none();
@@ -545,6 +641,8 @@ impl Rows {
         let mut showing = self.stage.showing();
         // A device that comes back to a script has forgotten what it had of it.
         let before = showing.as_ref().filter(|_| !is_new);
+        let heard_since = before.and_then(|before| before.hears);
+        let hears = hears.then(|| heard_since.unwrap_or(self.shows));
         let before: HashMap<_, _> = before
             .into_iter()
             .flat_map(|before| before.views.iter().copied())
@@ -555,11 +653,12 @@ impl Rows {
             .take(MAX_VIEWS)
             .map(|view| (view, before.get(&view).copied().unwrap_or(self.shows)))
             .collect();
-        let has_new = views.iter().any(|(_, since)| *since == self.shows);
+        let has_new = hears != heard_since || views.iter().any(|(_, since)| *since == self.shows);
         *showing = Some(Showing {
             seat: place.seat().clone(),
             row,
             views,
+            hears,
         });
         drop(showing);
         self.place = Some(place);
@@ -631,6 +730,8 @@ impl Rows {
             });
             Shared {
                 can_create_scripts: grant.may_create_script(&project.id),
+                can_organize: grant.may_organize(&project.id),
+                is_missing: project.is_missing,
                 id: project.id,
                 name: project.name,
                 scripts,
@@ -721,6 +822,7 @@ impl Rows {
             };
             (window, selected, session.gone(&self.held), history)
         });
+        let export = seat.last_export().ok().flatten();
         let query = self.query.as_ref().filter(|_| view.is_ok());
         let page = query.and_then(|query| Some((query, seat.notes(query).ok()?)));
         // The grant may have changed while this waited for the script.
@@ -751,6 +853,7 @@ impl Rows {
             && gone == self.shown.gone
             && history == self.shown.history
             && window.review == self.shown.review
+            && export == self.shown.export
             && (window.start, window.total) == (self.shown.start, self.shown.total);
         if let Some((query, page)) = page {
             let notes = ToDevice::Notes { at, query, page };
@@ -771,6 +874,7 @@ impl Rows {
             can_undo: history.can_undo,
             can_redo: history.can_redo,
             review: &window.review,
+            export: export.as_ref(),
         });
         self.shown = Shown {
             at: Some(at.clone()),
@@ -781,6 +885,7 @@ impl Rows {
             gone,
             history,
             review: window.review,
+            export,
         };
     }
 
@@ -803,6 +908,19 @@ impl Rows {
         Ok((ver, first_within(matches, MAX_FOUND_BYTES)))
     }
 
+    fn ask(&self, ask: &AskRows) -> Reported<Value> {
+        let (AskRows::Outline { at } | AskRows::Texts { at, .. }) = ask;
+        let answered = self.seat(at)?.with(|session| match ask {
+            AskRows::Outline { .. } => answer(session.outline()),
+            AskRows::Texts { rows, .. } => answer(session.texts(rows)),
+        })?;
+        // The grant may have changed while this waited for the script.
+        if !self.stage.may_show(at) {
+            return Err(texts::not_shared());
+        }
+        answered
+    }
+
     fn handle(&mut self, request: Request) {
         let Request {
             at,
@@ -812,7 +930,7 @@ impl Rows {
             base,
             action,
         } = request;
-        let Some(author) = self.author_of(&client) else {
+        let Some(author) = self.stage.author_of(&client) else {
             return;
         };
         let standing = &self.stage.visit.standing;
@@ -961,6 +1079,7 @@ enum Task {
         seq: u64,
     },
     Wake,
+    Ask(u32, AskVoices),
     Artifact {
         id: u32,
         at: ScriptKey,
@@ -976,6 +1095,8 @@ struct Plugins {
     is_stale: Stale,
     /// What the device has of each view, with the show that asked for it first.
     shown: HashMap<View, (u64, Vec<u8>)>,
+    /// The same of the voices.
+    voices: Option<(u64, Vec<u8>)>,
     /// The artifacts that the panels of one script have named. The device gets no others.
     named: Option<(ScriptKey, HashSet<(PluginId, String)>)>,
 }
@@ -1038,14 +1159,14 @@ impl Plugins {
                 plugin,
                 path,
                 offset,
-            } => match self.artifact(&at, plugin, path, offset) {
-                Ok((total, part)) => {
-                    let message = [artifact_header(id, total).as_slice(), &part].concat();
-                    let outlet = &self.stage.visit.outlet;
-                    outlet.send_all(Content::Bytes, &message);
-                }
-                Err(error) => self.stage.send(&ToDevice::ArtifactFailed { id, error }),
-            },
+            } => {
+                let part = self.artifact(&at, plugin, path, offset);
+                self.stage.send_part(id, part);
+            }
+            Task::Ask(id, ask) => {
+                let answered = self.ask(ask);
+                self.stage.answer(id, answered);
+            }
         }
     }
 
@@ -1062,8 +1183,13 @@ impl Plugins {
 
     fn render(&mut self) {
         self.is_stale.take();
-        let Some(Showing { seat, views, .. }) = self.stage.showing().clone() else {
+        let showing = self.stage.showing().clone();
+        let Some(Showing {
+            seat, views, hears, ..
+        }) = showing
+        else {
             self.shown.clear();
+            self.voices = None;
             return;
         };
         let asked: HashMap<_, _> = views.iter().copied().collect();
@@ -1074,6 +1200,15 @@ impl Plugins {
         if let Some(ver) = current.min() {
             let at = seat.key();
             self.stage.send(&ToDevice::Current { at, ver });
+        }
+        self.voices.take_if(|(since, _)| hears != Some(*since));
+        if let Some(since) = hears
+            && let Ok(voices) = seat.voices()
+            && self.stage.may_show(seat.key())
+        {
+            let (_, shown) = self.voices.get_or_insert((since, Vec::new()));
+            let at = seat.key();
+            self.stage.send_new(shown, &ToDevice::Voices { at, voices });
         }
     }
 
@@ -1090,12 +1225,10 @@ impl Plugins {
         if !self.stage.may_show(at) {
             return None;
         }
-        if self.named.as_ref().is_none_or(|(named, _)| named != at) {
-            self.named = Some((at.clone(), HashSet::new()));
-        }
-        if let (Some((_, named)), Some(panel)) = (&mut self.named, &panel) {
+        if let Some(panel) = &panel {
             let artifacts = panel.artifacts();
-            named.extend(artifacts.map(|(plugin, path)| (plugin.clone(), path.to_owned())));
+            let artifacts = artifacts.map(|(plugin, path)| (plugin.clone(), path.to_owned()));
+            self.name(at, artifacts);
         }
         let ver = panel.as_mut().map(|panel| std::mem::take(&mut panel.ver));
         let content = serde_json::to_vec(&panel).ok()?;
@@ -1114,6 +1247,54 @@ impl Plugins {
         None
     }
 
+    /// Lets the device load them.
+    fn name(&mut self, at: &ScriptKey, artifacts: impl Iterator<Item = (PluginId, String)>) {
+        if self.named.as_ref().is_none_or(|(named, _)| named != at) {
+            self.named = Some((at.clone(), HashSet::new()));
+        }
+        if let Some((_, named)) = &mut self.named {
+            named.extend(artifacts);
+        }
+    }
+
+    /// The device hears only the script that it shows.
+    fn shown_seat(&self, at: &ScriptKey) -> Reported<Seat> {
+        let showing = self.stage.showing().clone();
+        let seat = showing.map(|now| now.seat);
+        let seat = seat.filter(|seat| seat.key() == at && self.stage.may_show(at));
+        seat.ok_or_else(no_script)
+    }
+
+    fn ask(&mut self, ask: AskVoices) -> Reported<Value> {
+        let (AskVoices::Heard { at, .. }
+        | AskVoices::UpdateVoices { at, .. }
+        | AskVoices::StopVoices { at }) = &ask;
+        let seat = self.shown_seat(at)?;
+        let at = seat.key();
+        let answered = match &ask {
+            AskVoices::Heard { row, ms, .. } => {
+                let heard = seat.heard(*row, *ms)?;
+                let voice = heard.line.iter().flat_map(|line| &line.voice);
+                let voice = voice.map(|voice| (voice.plugin.clone(), voice.artifact.clone()));
+                self.name(at, voice);
+                answer(heard)
+            }
+            AskVoices::UpdateVoices { client, .. } => {
+                let author = self
+                    .stage
+                    .author_of(client)
+                    .ok_or_else(texts::not_allowed)?;
+                answer(seat.update_voices(&author, self.stage.permit(at))?)
+            }
+            AskVoices::StopVoices { .. } => answer(seat.stop_voices()?),
+        };
+        // The grant may have changed while this waited for a plugin.
+        if !self.stage.may_show(at) {
+            return Err(texts::not_shared());
+        }
+        answered
+    }
+
     /// One part of the artifact, and the size of the whole.
     fn artifact(
         &self,
@@ -1122,10 +1303,7 @@ impl Plugins {
         path: String,
         offset: u64,
     ) -> Reported<(u32, Vec<u8>)> {
-        let showing = self.stage.showing().clone();
-        let seat = showing.map(|now| now.seat);
-        let seat = seat.filter(|seat| seat.key() == at && self.stage.may_show(at));
-        let seat = seat.ok_or_else(no_script)?;
+        let seat = self.shown_seat(at)?;
         // Scripts of one project share a folder, and the device may not know all of them.
         let named = (self.named.as_ref()).filter(|(named, _)| named == at);
         let artifact = (plugin, path);
@@ -1134,18 +1312,95 @@ impl Plugins {
         }
         let (plugin, path) = artifact;
         let path = seat.artifact(&plugin, &path)?;
-        let read = || -> io::Result<_> {
-            let mut file = File::open(path)?;
-            let total = u32::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
-            file.seek(SeekFrom::Start(offset))?;
-            let mut part = Vec::new();
-            file.take(ARTIFACT_PART_BYTES).read_to_end(&mut part)?;
-            Ok((total, part))
-        };
-        let part = read().map_err(Text::from)?;
+        let part = read_part(&path, offset)?;
         if !self.stage.may_show(at) {
             return Err(no_script());
         }
+        Ok(part)
+    }
+}
+
+/// Answers what is about projects and their files.
+struct Librarian(Arc<Stage>);
+
+impl Librarian {
+    fn run(self, inquiries: &Receiver<Inquiry>) {
+        while let Ok(inquiry) = inquiries.recv() {
+            if self.0.visit.standing.is_revoked() {
+                return;
+            }
+            match inquiry {
+                Inquiry::Ask(id, ask) => self.0.answer(id, self.ask(ask)),
+                Inquiry::Asset {
+                    id,
+                    project,
+                    path,
+                    offset,
+                } => self.0.send_part(id, self.asset(&project, &path, offset)),
+            }
+        }
+    }
+
+    /// Tells a device nothing about projects that it may not know.
+    fn check(&self, project: &ProjectId) -> Reported<()> {
+        let grant = self.0.visit.standing.grant();
+        match grant.as_ref() {
+            Some(grant) if grant.may_organize(project) => Ok(()),
+            Some(grant) if grant.sees(project) => Err(texts::not_allowed()),
+            _ => Err(no_project()),
+        }
+    }
+
+    fn ask(&self, ask: AskLibrary) -> Reported<Value> {
+        let Visit { desk, remote, .. } = &self.0.visit;
+        let remote = || {
+            let remote = remote.upgrade();
+            remote.ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
+        };
+        match ask {
+            AskLibrary::Scripts { project, query } => self.scripts(&project, &query),
+            AskLibrary::RenameScript { at, to } => {
+                self.check(&at.project)?;
+                answer(remote()?.rename_script(&at, to)?)
+            }
+            AskLibrary::DeleteScript { at } => {
+                self.check(&at.project)?;
+                answer(remote()?.delete_script(&at)?)
+            }
+            AskLibrary::RenameProject { project, name } => {
+                self.check(&project)?;
+                answer(desk.rename_project(&project, &name)?)
+            }
+            AskLibrary::Assets { project } => {
+                self.check(&project)?;
+                let assets = desk.assets(&project)?;
+                // Reading the folders takes a while, and the grant may change meanwhile.
+                self.check(&project)?;
+                answer(assets)
+            }
+        }
+    }
+
+    fn scripts(&self, project: &ProjectId, query: &str) -> Reported<Value> {
+        let standing = &self.0.visit.standing;
+        if !standing.is(|grant| grant.sees(project)) {
+            return Err(no_project());
+        }
+        let mut views = self.0.visit.desk.script_views(project, query)?;
+        let grant = standing.grant().clone().ok_or_else(no_project)?;
+        views.retain(|view| {
+            grant.allows(&ScriptKey {
+                project: project.clone(),
+                script: view.id().clone(),
+            })
+        });
+        answer(views)
+    }
+
+    fn asset(&self, project: &ProjectId, path: &str, offset: u64) -> Reported<(u32, Vec<u8>)> {
+        self.check(project)?;
+        let part = read_part(&self.0.visit.desk.asset(project, path)?, offset)?;
+        self.check(project)?;
         Ok(part)
     }
 }

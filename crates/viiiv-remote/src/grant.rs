@@ -72,6 +72,11 @@ impl Grant {
         self.role == Role::Owner && !matches!(self.scope, Scope::Scripts(_))
     }
 
+    /// Whether the device renames and deletes what is in the project, and sees the files that a person has put there.
+    pub(crate) fn may_organize(&self, project: &ProjectId) -> bool {
+        self.role == Role::Owner && self.may_create_script(project)
+    }
+
     /// The plugins, the app and the account of the PC.
     pub(crate) fn may_manage(&self) -> bool {
         self.role == Role::Owner

@@ -32,4 +32,4 @@ pub use seat::{
 };
 pub use session::{Match, RowView, Session, Window, describe, last_of};
 pub use shelf::{CatalogState, OfferView, PluginView, ShortcutsView, StoreView};
-pub use texts::{conflict, no_artifact, no_script};
+pub use texts::{conflict, no_artifact, no_project, no_script};

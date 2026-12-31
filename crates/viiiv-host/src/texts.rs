@@ -41,7 +41,7 @@ viiiv_plugin_host::texts! {
         "this folder is not a Project yet",
         "このフォルダーはまだプロジェクトではありません",
     ];
-    pub(crate) fn no_project() = [
+    pub fn no_project() = [
         "this Project does not exist",
         "このプロジェクトはありません",
     ];

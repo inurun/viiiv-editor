@@ -114,11 +114,23 @@ pub(crate) fn close<R: Runtime>(app: &AppHandle<R>, label: &str) -> Reported<()>
     closed.map_err(|error| texts::failed(&error.to_string()))
 }
 
-pub(crate) fn rename<R: Runtime>(app: &AppHandle<R>, label: &str, title: &str) -> Reported<()> {
-    // The main window has the name of the app.
-    let window = app.get_webview_window(label).filter(|_| label != MAIN);
-    let renamed = window.map_or(Ok(()), |window| window.set_title(title));
-    renamed.map_err(|error| texts::failed(&error.to_string()))
+/// Keeps the titles of the windows, since a device may rename a project too.
+pub(crate) fn follow_names<R: Runtime>(app: &AppHandle<R>, desk: &Arc<Desk>) {
+    let (app, watched) = (app.clone(), Arc::downgrade(desk));
+    desk.watch_projects("titles", move || {
+        let (app, desk) = (app.clone(), watched.clone());
+        // A watcher must not wait for the desk.
+        std::thread::spawn(move || {
+            let projects = desk.upgrade().and_then(|desk| desk.projects().ok());
+            for project in projects.into_iter().flatten() {
+                let label = project_label(&project.id);
+                // The main window has the name of the app.
+                if let Some(window) = app.get_webview_window(&label).filter(|_| label != MAIN) {
+                    let _ = window.set_title(&project.name.to_string());
+                }
+            }
+        });
+    });
 }
 
 pub(crate) fn reload<R: Runtime>(app: &AppHandle<R>, label: &str) -> Reported<()> {

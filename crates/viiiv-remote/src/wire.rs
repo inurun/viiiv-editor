@@ -3,8 +3,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, Namespace, NewRow, RowId, Time, Ver};
 use viiiv_host::{
-    AccountView, Chosen, Match, NotesPage, NotesQuery, Panel, Person, ProjectId, Review, Role,
-    RowView, ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange, Store,
+    AccountView, Chosen, ExportView, Match, NotesPage, NotesQuery, Panel, Person, ProjectId,
+    Review, Role, RowView, ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange, Store,
+    VoicesView,
 };
 use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, Text, View, WasmHash};
 
@@ -40,6 +41,9 @@ pub(crate) enum FromDevice {
         /// What it wants to list, which `ToDevice::Notes` answers now and after every change.
         #[serde(default)]
         notes: Option<NotesQuery>,
+        /// Whether it plays the script, so that `ToDevice::Voices` tells now and after every change what can be heard.
+        #[serde(default)]
+        hears: bool,
     },
     Request(Request),
     /// It is answered with `ToDevice::Found`. The device never sends it again by itself.
@@ -53,6 +57,18 @@ pub(crate) enum FromDevice {
         at: ScriptKey,
         plugin: PluginId,
         /// One that a panel of this script has named to this device.
+        path: String,
+        offset: u64,
+    },
+    /// It is answered with `ToDevice::Answer`. The device never sends it again by itself.
+    Ask {
+        id: u32,
+        about: Ask,
+    },
+    /// One part of a file that `Ask::Assets` lists, which comes like that of an artifact.
+    Asset {
+        id: u32,
+        project: ProjectId,
         path: String,
         offset: u64,
     },
@@ -76,6 +92,80 @@ pub(crate) enum FromDevice {
     Manage {
         id: u32,
         action: Manage,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Ask {
+    Rows(AskRows),
+    Voices(AskVoices),
+    Library(AskLibrary),
+}
+
+/// What the rows of a script answer alone.
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum AskRows {
+    /// The sections.
+    Outline { at: ScriptKey },
+    /// In the order of the script.
+    Texts { at: ScriptKey, rows: Vec<RowId> },
+}
+
+/// What may wait for the plugins that speak. The device must show the script.
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum AskVoices {
+    /// What is heard at `ms` or next, or from `row` on. The device may load the artifact of the answer.
+    Heard {
+        at: ScriptKey,
+        row: Option<RowId>,
+        ms: u64,
+    },
+    UpdateVoices {
+        at: ScriptKey,
+        client: String,
+    },
+    StopVoices {
+        at: ScriptKey,
+    },
+}
+
+/// What is about projects and their files. It opens no script.
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum AskLibrary {
+    /// What the scripts are about, and where `query` is in them.
+    Scripts {
+        project: ProjectId,
+        query: String,
+    },
+    RenameScript {
+        at: ScriptKey,
+        to: ScriptId,
+    },
+    DeleteScript {
+        at: ScriptKey,
+    },
+    RenameProject {
+        project: ProjectId,
+        name: String,
+    },
+    Assets {
+        project: ProjectId,
     },
 }
 
@@ -433,6 +523,12 @@ pub(crate) enum ToDevice<'a> {
         can_undo: bool,
         can_redo: bool,
         review: &'a Review,
+        /// The one that was started last.
+        export: Option<&'a ExportView>,
+    },
+    Voices {
+        at: &'a ScriptKey,
+        voices: VoicesView,
     },
     /// The page that the device lists.
     Notes {
@@ -464,6 +560,12 @@ pub(crate) enum ToDevice<'a> {
         /// The matches are the ones of this version.
         ver: Ver,
         matches: Vec<Match>,
+        error: Option<Text>,
+    },
+    /// `answer` is what the question asks for, and nothing after a change or a failure.
+    Answer {
+        id: u32,
+        answer: Option<serde_json::Value>,
         error: Option<Text>,
     },
     ArtifactFailed {
@@ -501,6 +603,10 @@ pub(crate) struct Shared {
     pub(crate) id: ProjectId,
     pub(crate) name: Text,
     pub(crate) can_create_scripts: bool,
+    /// Whether it may rename and delete there, and see the files of the project.
+    pub(crate) can_organize: bool,
+    /// The folder is not there now.
+    pub(crate) is_missing: bool,
     pub(crate) scripts: Vec<ScriptId>,
 }
 
