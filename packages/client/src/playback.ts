@@ -151,7 +151,8 @@ export function createPlayback({ heard, load, save, report, startSound, onNothin
     isPlaying.set(true);
     let at = ms;
     let last: number | null = null;
-    let found = await heard(row, ms);
+    // The Host knows whole milliseconds only, and a sound or a slider stops in between.
+    let found = await heard(row, Math.round(ms));
     if (isOver()) return;
     // After the end it starts again.
     if (!found.line && row === null && ms > 0) {

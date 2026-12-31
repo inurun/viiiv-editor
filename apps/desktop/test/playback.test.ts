@@ -54,6 +54,8 @@ function start(lines: HeardLine[]) {
     ...calls,
     startSound,
     heard: async (row, ms) => {
+      // As the Host does.
+      if (!Number.isInteger(ms)) throw new Error(`invalid ${ms}`);
       const isNext = (line: HeardLine) => (row === null ? line.endMs > ms : line.row >= row);
       return { lengthMs: lines.at(-1)?.endMs ?? 0, line: lines.find(isNext) ?? null };
     },
@@ -104,14 +106,14 @@ test("it starts at a row, pauses and goes on where it was", async () => {
   playback.playFrom(2);
   await pass();
   expect([sounding(), playback.position.get()]).toEqual([["2@0"], 5_000]);
-  for (const audio of heard) audio.currentTime = 1.5;
+  for (const audio of heard) audio.currentTime = 1.50025;
   await pass(100);
   playback.pause();
   await pass();
-  expect([sounding(), playback.position.get()]).toEqual([[], 6_500]);
+  expect([sounding(), playback.position.get()]).toEqual([[], 6_500.25]);
   playback.play();
   await pass();
-  expect(sounding()).toEqual(["2@1.5"]);
+  expect(sounding()).toEqual(["2@1.50025"]);
 });
 
 test("the Timeline moves the playback, which goes on only if it did before", async () => {
