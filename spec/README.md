@@ -3,6 +3,7 @@
 状態遷移仕様の正本（[Quint](https://quint.sh/)）。
 
 - `storage.qnt`: 保存、書き戻し、Pack の掃除、Undo・Redo、異常終了からの復旧
+- `outside.qnt`: JSONL を直接書き換えるほかのプログラムとの共存
 - `sync.qnt`: 楽観的 UI、版番号、切断と再接続、自動処理の書き込み
 
 ## Scripts

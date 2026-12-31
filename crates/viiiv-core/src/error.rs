@@ -14,6 +14,8 @@ pub enum Error {
         reason: String,
     },
     InUse(PathBuf),
+    /// Something else has written the file, and what it wrote has to be taken in first.
+    Changed(PathBuf),
     InvalidNamespace(String),
     InvalidTime {
         start: u32,
@@ -40,6 +42,7 @@ impl fmt::Display for Error {
             Self::Io(error) => error.fmt(f),
             Self::Corrupt { path, reason } => write!(f, "{}: {reason}", path.display()),
             Self::InUse(path) => write!(f, "{}: in use by another process", path.display()),
+            Self::Changed(path) => write!(f, "{}: changed by another program", path.display()),
             Self::InvalidNamespace(name) => write!(f, "invalid namespace: {name:?}"),
             Self::InvalidTime { start, end } => {
                 write!(f, "a line that starts at {start} ms cannot end at {end} ms")

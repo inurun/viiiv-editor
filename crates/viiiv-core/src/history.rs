@@ -270,6 +270,16 @@ impl Touches {
         }
     }
 
+    pub(crate) fn opened_ver(&self) -> Ver {
+        self.opened_ver
+    }
+
+    /// The last one who changed it on purpose.
+    pub(crate) fn author(&self, (id, field): &Key) -> Option<&ClientId> {
+        let human = self.find(*id, field)?.human.as_ref();
+        human.map(|human| &human.by)
+    }
+
     pub(crate) fn untouched_ver(&self, cell: Option<&Cell>) -> Ver {
         match cell {
             Some(Cell { auto: true, .. }) => 0,

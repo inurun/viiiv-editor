@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, TryLockError};
-use std::io::BufReader;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -9,14 +9,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::cells::{self, Cell, Cells, Compaction, Frozen};
 use crate::error::{Error, Result};
-use crate::files::{self, Durability, Format};
+use crate::files::{self, Durability, Format, Stamp, Sum};
 use crate::history::{Change, Direction, Entry, History, Touches};
 use crate::journal::{Journal, JournalCommit, Outcome, Receipt, Seen};
 use crate::model::{
     ClientId, Edit, Ext, ExtValue, Field, FieldEdit, Key, Kind, Namespace, NewRow, Op, Row, RowId,
     Ver,
 };
+use crate::outside::{Bases, Outside, TroubleKind};
 use crate::rows::Rows;
+
+mod outside;
 
 const SCRIPT_FILE: &str = "script.jsonl";
 const JOURNAL_FILE: &str = "journal.jsonl";
@@ -36,6 +39,18 @@ struct Header {
     format: Format,
     ver: Ver,
     next_id: RowId,
+    /// Of everything after this line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sum: Option<Sum>,
+}
+
+/// `script.jsonl` as it is on the disk.
+struct ReadScript {
+    stamp: Stamp,
+    header: Header,
+    rows: Rows,
+    /// Nothing else has written it.
+    is_own: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,12 +104,17 @@ pub struct Script {
     next_id: RowId,
     rows: Rows,
     has_unwritten_rows: bool,
+    bases: Bases,
     namespaces: BTreeMap<Namespace, Cells>,
     journal: Journal,
     touches: Touches,
     histories: HashMap<ClientId, History>,
     task: Task,
+    outside: Outside,
 }
+
+/// A program may write a file again and again while it is taken in.
+const MAX_ATTEMPTS: usize = 5;
 
 impl Script {
     pub fn create(dir: &Path, durability: Durability) -> Result<Self> {
@@ -109,16 +129,7 @@ impl Script {
         if path.try_exists()? {
             return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
         }
-        write_script(
-            &path,
-            durability,
-            Header {
-                format: Format,
-                ver: 0,
-                next_id: RowId::FIRST,
-            },
-            &Rows::default(),
-        )?;
+        write_script(&path, durability, None, (0, RowId::FIRST), &Rows::default())?;
         Self::open_locked(dir, durability, lock)
     }
 
@@ -130,8 +141,14 @@ impl Script {
     }
 
     fn open_locked(dir: &Path, durability: Durability, lock: File) -> Result<Self> {
-        let (header, mut rows) = read_script(&dir.join(SCRIPT_FILE))?;
-        let mut namespaces = open_namespaces(dir)?;
+        let ReadScript {
+            stamp,
+            header,
+            mut rows,
+            is_own,
+        } = read_script(&dir.join(SCRIPT_FILE))?;
+        let mut bases = Bases::new(stamp, header.ver, &rows);
+        let (mut namespaces, damaged) = open_namespaces(dir)?;
         let (journal, commits) = Journal::open(dir.join(JOURNAL_FILE), durability)?;
 
         let mut ver = namespaces
@@ -141,6 +158,23 @@ impl Script {
         let last_id = rows.iter().map(|row| row.id.0).max().unwrap_or(0);
         let mut next_id = header.next_id.max(RowId(last_id + 1));
         let mut has_unwritten_rows = false;
+        let pending = || commits.iter().filter(|commit| commit.ver > header.ver);
+        let added: Vec<_> = pending()
+            .flat_map(|commit| &commit.ops)
+            .filter_map(|op| match op {
+                Op::Insert { row, .. } => Some(row),
+                _ => None,
+            })
+            .collect();
+        if !is_own {
+            next_id = added
+                .iter()
+                .map(|row| RowId(row.id.0 + 1))
+                .fold(next_id, RowId::max);
+            outside::make_room(&mut rows, &added, &mut next_id);
+        }
+        let mut replayed = BTreeSet::new();
+        let mut changed = Vec::new();
         for commit in commits {
             ver = ver.max(commit.ver);
             for op in commit.ops {
@@ -161,6 +195,11 @@ impl Script {
                     | Op::SetText { .. }
                     | Op::SetTime { .. } => {
                         if commit.ver > header.ver {
+                            let (id, field) = op.key();
+                            match field {
+                                Field::Place => bases.remember_move(id),
+                                _ => bases.remember(id, &rows),
+                            }
                             rows.apply(op);
                             has_unwritten_rows = true;
                         }
@@ -169,11 +208,27 @@ impl Script {
                 };
                 let cells = namespace(&mut namespaces, dir, &ns);
                 if commit.ver > cells.ver() {
+                    if !cells.is_blocked() && !cells.is_loaded() && replayed.insert(ns.clone()) {
+                        match cells.hold() {
+                            Ok(true) => {}
+                            Ok(false) => changed.push(cells.path().to_owned()),
+                            Err(Error::Corrupt { .. }) => {
+                                cells.give_up(cells.stamp());
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
                     cells.set(id, commit.ver, cell);
                 }
             }
         }
-        Ok(Self {
+        for ns in replayed {
+            namespace(&mut namespaces, dir, &ns).unload();
+        }
+        if has_unwritten_rows && !is_own {
+            changed.push(dir.join(SCRIPT_FILE));
+        }
+        let mut script = Self {
             dir: dir.to_owned(),
             durability,
             _lock: lock,
@@ -186,7 +241,17 @@ impl Script {
             touches: Touches::new(ver),
             histories: HashMap::new(),
             task: Task::Idle,
-        })
+            bases,
+            outside: Outside::default(),
+        };
+        for (path, reason) in damaged {
+            script.report_damage(&path, reason);
+        }
+        // Nobody knows anymore what the file was made from, so what the journal overrides is kept apart.
+        for path in changed {
+            script.report(&path, TroubleKind::Conflict)?;
+        }
+        Ok(script)
     }
 
     pub fn dir(&self) -> &Path {
@@ -451,13 +516,14 @@ impl Script {
     }
 
     pub fn begin_write_back(&mut self) -> bool {
-        if !matches!(self.task, Task::Idle) || !self.journal.has_records() {
+        let has_work = self.journal.has_records() || self.is_unwritten();
+        if !matches!(self.task, Task::Idle) || !has_work {
             return false;
         }
         let unwritten = self
             .namespaces
             .iter()
-            .filter(|(_, cells)| cells.is_unwritten());
+            .filter(|(_, cells)| cells.is_unwritten() && !cells.is_blocked());
         self.task = Task::WriteBack(WriteBack {
             journal_end: self.journal.len(),
             is_script_pending: self.has_unwritten_rows,
@@ -490,6 +556,15 @@ impl Script {
     /// Performs one durable step of the running task. Edits may be committed between steps.
     /// Returns whether the task is still running.
     pub fn step(&mut self) -> Result<bool> {
+        let stepped = self.run_step();
+        // What something else has written comes first.
+        if matches!(stepped, Err(Error::Changed(_))) {
+            self.task = Task::Idle;
+        }
+        stepped
+    }
+
+    fn run_step(&mut self) -> Result<bool> {
         match &mut self.task {
             Task::Idle => return Ok(false),
             Task::WriteBack(task) => {
@@ -505,22 +580,20 @@ impl Script {
                     return Ok(true);
                 }
                 if task.is_script_pending {
-                    let header = Header {
-                        format: Format,
-                        ver: self.ver,
-                        next_id: self.next_id,
-                    };
-                    write_script(
-                        &self.dir.join(SCRIPT_FILE),
-                        self.durability,
-                        header,
-                        &self.rows,
-                    )?;
-                    self.has_unwritten_rows = false;
                     task.is_script_pending = false;
+                    if let Err(error) = self.write_rows() {
+                        if let Task::WriteBack(task) = &mut self.task {
+                            task.is_script_pending = true;
+                        }
+                        return Err(error);
+                    }
                     return Ok(true);
                 }
-                self.journal.discard_until(task.journal_end)?;
+                let mut cells = self.namespaces.values();
+                // The journal is the only place that has the edits of a damaged file.
+                if !cells.any(|cells| cells.is_blocked() && cells.is_unwritten()) {
+                    self.journal.discard_until(task.journal_end)?;
+                }
             }
             Task::Compaction(ns, compaction) => {
                 let cells = namespace(&mut self.namespaces, &self.dir, ns);
@@ -550,8 +623,20 @@ impl Script {
         Ok(false)
     }
 
+    /// Takes in what something else has written, and then writes everything to the files.
     pub fn flush(&mut self) -> Result<()> {
+        let mut attempt = 1;
+        loop {
+            match self.write_all() {
+                Err(Error::Changed(_)) if attempt < MAX_ATTEMPTS => attempt += 1,
+                result => return result,
+            }
+        }
+    }
+
+    fn write_all(&mut self) -> Result<()> {
         while self.step()? {}
+        self.take_in(true)?;
         self.begin_write_back();
         while self.step()? {}
         Ok(())
@@ -736,6 +821,11 @@ impl Script {
 
     fn apply(&mut self, change: &Change) -> bool {
         match change {
+            Change::Ext { .. } => {}
+            Change::Move { id, .. } => self.bases.remember_move(*id),
+            change => self.bases.remember(change.row_id(), &self.rows),
+        }
+        match change {
             Change::Insert { after, row } => self.rows.insert(*after, row.clone()),
             Change::Delete { row, .. } => self.rows.remove(row.id),
             Change::Move { id, after, .. } => self.rows.place(*id, *after),
@@ -862,8 +952,11 @@ fn lock(dir: &Path) -> Result<File> {
     }
 }
 
-fn open_namespaces(dir: &Path) -> Result<BTreeMap<Namespace, Cells>> {
+type Damaged = Vec<(PathBuf, String)>;
+
+fn open_namespaces(dir: &Path) -> Result<(BTreeMap<Namespace, Cells>, Damaged)> {
     let mut namespaces = BTreeMap::new();
+    let mut damaged = Vec::new();
     let mut packs = Vec::new();
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
@@ -871,50 +964,87 @@ fn open_namespaces(dir: &Path) -> Result<BTreeMap<Namespace, Cells>> {
             fs::remove_file(path)?;
         } else if let Some(ns) = cells::pack_namespace(&path) {
             packs.push((ns, path));
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == "jsonl")
-        {
-            let name = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or_default();
-            if let Ok(ns) = Namespace::try_from(name.to_owned()) {
-                namespaces.insert(ns, Cells::open(path)?);
-            }
+        } else if let Some(ns) = Cells::namespace_of(&path) {
+            let cells = match Cells::open(path.clone()) {
+                Err(Error::Corrupt { reason, .. }) => {
+                    damaged.push((path.clone(), reason));
+                    Cells::blocked(path)
+                }
+                cells => cells?,
+            };
+            namespaces.insert(ns, cells);
         }
     }
     for (ns, pack) in packs {
         if let Some(cells) = namespaces.get(&ns)
+            && !cells.is_blocked()
             && cells.pack_path() != pack
         {
             fs::remove_file(pack)?;
         }
     }
-    Ok(namespaces)
+    Ok((namespaces, damaged))
 }
 
-fn read_script(path: &Path) -> Result<(Header, Rows)> {
-    let mut reader = BufReader::new(File::open(path)?);
-    let header: Header = files::read_header(path, &mut reader)?;
+fn read_script(path: &Path) -> Result<ReadScript> {
+    let mut file = File::open(path)?;
+    let stamp = Stamp::of(&file)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let mut body = bytes.as_slice();
+    let header: Header = files::read_header(path, &mut body)?;
+    let is_own = header.sum.as_ref().is_some_and(|sum| *sum == Sum::of(body));
+    let body = files::complete(body.to_vec());
     let mut rows = Rows::default();
-    for line in files::lines(&files::read_body(&mut reader)?) {
-        let row: Row = files::parse(path, line)?;
+    for (index, line) in files::lines(&body).enumerate() {
+        let row: Row =
+            serde_json::from_slice(line).map_err(|error| files::in_line(path, index, error))?;
         let id = row.id;
         if !row.is_valid() {
-            return Err(Error::corrupt(path, format!("row {id} is not valid")));
+            return Err(files::in_line(
+                path,
+                index,
+                format!("row {id} is not valid"),
+            ));
         }
         if !rows.insert(rows.last(), row) {
-            return Err(Error::corrupt(path, format!("row {id} appears twice")));
+            return Err(files::in_line(
+                path,
+                index,
+                format!("row {id} appears twice"),
+            ));
         }
     }
-    Ok((header, rows))
+    Ok(ReadScript {
+        stamp,
+        header,
+        rows,
+        is_own,
+    })
 }
 
-fn write_script(path: &Path, durability: Durability, header: Header, rows: &Rows) -> Result<()> {
-    Ok(durability.replace(path, |writer| {
+/// Replaces the file only if it is still the one that `known` tells.
+fn write_script(
+    path: &Path,
+    durability: Durability,
+    known: Option<Stamp>,
+    (ver, next_id): (Ver, RowId),
+    rows: &Rows,
+) -> Result<Stamp> {
+    let mut body = Vec::new();
+    for row in rows.iter() {
+        files::write_line(&mut body, row)?;
+    }
+    let header = Header {
+        format: Format,
+        ver,
+        next_id,
+        sum: Some(Sum::of(&body)),
+    };
+    let stamp = durability.swap_known(path, known, |writer| {
         files::write_line(writer, &header)?;
-        rows.iter()
-            .try_for_each(|row| files::write_line(writer, row))
-    })?)
+        writer.write_all(&body)
+    })?;
+    durability.sync_parent(path)?;
+    Ok(stamp)
 }

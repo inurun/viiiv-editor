@@ -16,6 +16,8 @@ impl RowId {
     /// Stands for the script itself where ext is attached. No row has this id.
     pub const SCRIPT: Self = Self(0);
     pub(crate) const FIRST: Self = Self(1);
+    /// JavaScript counts further than this without gaps, so a script never runs out of ids.
+    const MAX: Self = Self(1 << 52);
 }
 
 impl fmt::Display for RowId {
@@ -94,7 +96,8 @@ pub struct Row {
 
 impl Row {
     pub(crate) fn is_valid(&self) -> bool {
-        self.id != RowId::SCRIPT && (self.kind == Kind::Line || self.time.is_unset())
+        (RowId::FIRST..=RowId::MAX).contains(&self.id)
+            && (self.kind == Kind::Line || self.time.is_unset())
     }
 }
 

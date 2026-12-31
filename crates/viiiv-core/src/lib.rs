@@ -6,6 +6,7 @@ mod host;
 mod journal;
 mod message;
 mod model;
+mod outside;
 mod replica;
 mod request;
 mod rows;
@@ -20,6 +21,7 @@ pub use model::{
     ClientId, Edit, Ext, ExtValue, Field, FieldEdit, Key, Kind, Namespace, NewRow, Op, Row, RowId,
     Time, Ver,
 };
+pub use outside::{ChangedFiles, Outside, Trouble, TroubleKind};
 pub use replica::{Replica, Slot};
 pub use request::Handled;
 pub use rows::Rows;

@@ -127,6 +127,10 @@ crate::texts! {
         status,
         format!("コマンドが失敗しました（{status}）"),
     ];
+    fn changed_outside() = [
+        "another program keeps changing the files of this Script. Try again",
+        "ほかのプログラムが台本のファイルを変更し続けています。もう一度お試しください",
+    ];
     fn not_connected(error: &str) = [error, "サーバーに接続できません"];
     fn not_answered_in_time(error: &str) = [error, "サーバーが制限時間内に応答しませんでした"];
     fn not_answered(error: &str) = [
@@ -173,6 +177,7 @@ impl From<&viiiv_core::Error> for Text {
             Error::Corrupt { path, reason } => {
                 corrupt(&english, &path.display().to_string(), reason)
             }
+            Error::Changed(_) => changed_outside(),
             Error::InUse(path) => in_use(&english, &path.display().to_string()),
             Error::InvalidNamespace(name) => invalid_namespace(&english, name),
             Error::InvalidTime { .. } => invalid_time(&english),

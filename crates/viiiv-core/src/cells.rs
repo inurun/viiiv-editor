@@ -1,17 +1,19 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::error::{Error, Result};
-use crate::files::{self, Durability, Format};
+use crate::files::{self, Durability, Format, Stamp, Sum};
 use crate::model::{Ext, ExtValue, Namespace, RowId, Ver};
+use crate::outside::{MAX_BASES, TroubleKind};
 
 const PACK_MIN_BYTES: usize = 1024;
 const COPY_BYTES_PER_STEP: u64 = 8 << 20;
@@ -57,6 +59,9 @@ struct Header {
     format: Format,
     ver: Ver,
     r#gen: u64,
+    /// Of everything after this line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sum: Option<Sum>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,6 +90,39 @@ fn present<'de, D: Deserializer<'de>>(
 struct Unwritten {
     ver: Ver,
     cell: Option<Cell>,
+    /// What the file has.
+    base: Option<Cell>,
+}
+
+/// What one write changed in the file of version `ver`.
+struct Written {
+    ver: Ver,
+    cells: HashMap<RowId, Replaced>,
+}
+
+struct Replaced {
+    before: Option<Cell>,
+    after: Option<Cell>,
+}
+
+/// The whole file, with its rows in ascending order of id.
+struct Content {
+    stamp: Stamp,
+    ver: Ver,
+    r#gen: u64,
+    body: Vec<u8>,
+    /// Nothing else has written it.
+    is_own: bool,
+    /// The file has the same rows in the same order.
+    is_sorted: bool,
+}
+
+/// What came of a file that something else has written.
+#[derive(Default)]
+pub(crate) struct TakenIn {
+    /// The values before and after.
+    pub(crate) changes: Vec<(RowId, Option<Cell>, Option<Cell>)>,
+    pub(crate) trouble: Option<TroubleKind>,
 }
 
 pub(crate) struct Frozen {
@@ -155,8 +193,17 @@ pub(crate) struct Cells {
     path: PathBuf,
     ver: Ver,
     r#gen: u64,
+    /// The file as it was read or written last. Nothing if there was none.
+    stamp: Option<Stamp>,
     loaded: Option<Vec<u8>>,
+    /// Whether the file has its rows in order. Known once somebody has asked for one of them.
+    is_sorted: OnceLock<bool>,
     unwritten: BTreeMap<RowId, Unwritten>,
+    /// Tells what something else saw that read the file before the last writes. The newest is the last.
+    written: VecDeque<Written>,
+    must_write: bool,
+    /// The file is damaged and nothing in memory can take its place.
+    is_blocked: bool,
 }
 
 impl Cells {
@@ -164,25 +211,46 @@ impl Cells {
         format!("{}.jsonl", ns.as_str())
     }
 
+    pub(crate) fn namespace_of(path: &Path) -> Option<Namespace> {
+        let name = path.file_name()?.to_str()?.strip_suffix(".jsonl")?;
+        Namespace::try_from(name.to_owned()).ok()
+    }
+
     pub(crate) fn create(path: PathBuf) -> Self {
         Self {
             path,
             ver: 0,
             r#gen: 0,
+            stamp: None,
             loaded: Some(Vec::new()),
+            is_sorted: OnceLock::new(),
             unwritten: BTreeMap::new(),
+            written: VecDeque::new(),
+            must_write: false,
+            is_blocked: false,
+        }
+    }
+
+    /// Stands for a file that cannot be read. It is left alone until something else has repaired it.
+    pub(crate) fn blocked(path: PathBuf) -> Self {
+        Self {
+            stamp: Stamp::at(&path).ok().flatten(),
+            loaded: None,
+            is_blocked: true,
+            ..Self::create(path)
         }
     }
 
     pub(crate) fn open(path: PathBuf) -> Result<Self> {
-        let Header { ver, r#gen, .. } =
-            files::read_header(&path, &mut BufReader::new(File::open(&path)?))?;
+        let file = File::open(&path)?;
+        let stamp = Some(Stamp::of(&file)?);
+        let Header { ver, r#gen, .. } = files::read_header(&path, &mut BufReader::new(file))?;
         Ok(Self {
-            path,
             ver,
             r#gen,
+            stamp,
             loaded: None,
-            unwritten: BTreeMap::new(),
+            ..Self::create(path)
         })
     }
 
@@ -218,7 +286,31 @@ impl Cells {
     }
 
     pub(crate) fn is_unwritten(&self) -> bool {
-        !self.unwritten.is_empty()
+        self.must_write || !self.unwritten.is_empty()
+    }
+
+    pub(crate) fn must_write(&self) -> bool {
+        self.must_write
+    }
+
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.is_blocked
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn stamp(&self) -> Option<Stamp> {
+        self.stamp
+    }
+
+    /// Has the file at hand while the journal is applied. Returns whether nothing else has written it.
+    pub(crate) fn hold(&mut self) -> Result<bool> {
+        let content = self.read()?;
+        let is_own = content.as_ref().is_none_or(|content| content.is_own);
+        self.loaded = Some(content.map(|content| content.body).unwrap_or_default());
+        Ok(is_own)
     }
 
     pub(crate) fn get(&self, id: RowId) -> Result<Option<Cell>> {
@@ -230,7 +322,17 @@ impl Cells {
     }
 
     pub(crate) fn set(&mut self, id: RowId, ver: Ver, cell: Option<Cell>) {
-        self.unwritten.insert(id, Unwritten { ver, cell });
+        let base = match self.unwritten.get(&id) {
+            Some(unwritten) => unwritten.base.clone(),
+            // What something else wrote since is not what the edit was made on.
+            None if self.loaded.is_none() && !self.is_known() => None,
+            None => self.get(id).ok().flatten(),
+        };
+        self.unwritten.insert(id, Unwritten { ver, cell, base });
+    }
+
+    fn is_known(&self) -> bool {
+        matches!(Stamp::at(&self.path), Ok(stamp) if stamp == self.stamp)
     }
 
     pub(crate) fn resolve(&self, cell: &Cell) -> Result<Ext> {
@@ -245,12 +347,7 @@ impl Cells {
     }
 
     pub(crate) fn all(&self) -> Result<BTreeMap<RowId, Cell>> {
-        let body = self.body()?;
-        let mut cells = BTreeMap::new();
-        for line in self.cell_lines(&body) {
-            let (_, line) = line?;
-            cells.insert(line.id, self.cell_of(&line)?);
-        }
+        let mut cells = self.cells_in(&self.body()?)?;
         for (id, unwritten) in &self.unwritten {
             match &unwritten.cell {
                 Some(cell) => cells.insert(*id, cell.clone()),
@@ -258,6 +355,172 @@ impl Cells {
             };
         }
         Ok(cells)
+    }
+
+    fn cells_in(&self, body: &[u8]) -> Result<BTreeMap<RowId, Cell>> {
+        let lines = self.cell_lines(body).enumerate();
+        lines
+            .map(|(index, line)| {
+                let (_, line) = line?;
+                let cell = self.cell_of(&line);
+                Ok((line.id, cell.map_err(|error| self.in_line(index, &error))?))
+            })
+            .collect()
+    }
+
+    /// Takes what something else has put into the file, except where the script changed the same value.
+    /// That file may come from any version that is still known. `renamed` are rows that got other ids.
+    /// `is_outside` tells whether the last change of a row came from there too.
+    pub(crate) fn take_in(
+        &mut self,
+        now: Ver,
+        renamed: &HashMap<RowId, RowId>,
+        is_outside: impl Fn(RowId) -> bool,
+    ) -> Result<TakenIn> {
+        let Some(content) = self.read()? else {
+            // An empty file could say that there is nothing, but none says nothing.
+            self.stamp = None;
+            self.must_write = self.loaded.is_some() && self.ver > 0;
+            return Ok(TakenIn {
+                trouble: self.must_write.then_some(TroubleKind::Missing),
+                ..TakenIn::default()
+            });
+        };
+        let mut theirs = self.cells_in(&content.body)?;
+        let is_packed = |cell: &Cell| cell.pack_ref().is_some();
+        if self.is_blocked {
+            self.r#gen = content.r#gen;
+        } else if content.r#gen != self.r#gen && theirs.values().any(is_packed) {
+            let reason = "it is older than the file of its packed values";
+            return Err(Error::corrupt(&self.path, reason));
+        }
+        let file = self.loaded.as_deref();
+        let file = file.map(|body| self.cells_in(body)).transpose()?;
+        let from = self.known(content.ver);
+        if from.is_none() && file.is_some() {
+            self.stamp = Some(content.stamp);
+            self.must_write = true;
+            return Ok(TakenIn {
+                trouble: Some(TroubleKind::Outdated),
+                ..TakenIn::default()
+            });
+        }
+        let from = from.unwrap_or(0);
+        let mut reader = self.reader();
+        let mut is_renamed = false;
+        for (id, new) in renamed {
+            let before = file.as_ref().and_then(|file| file.get(id));
+            if self.is_same(&mut reader, theirs.get(id), before)? {
+                continue;
+            }
+            is_renamed = true;
+            if let Some(cell) = theirs.remove(id) {
+                theirs.insert(*new, cell);
+            }
+            theirs.extend(before.map(|cell| (*id, cell.clone())));
+        }
+
+        let mut ids: BTreeSet<RowId> = self.unwritten.keys().copied().collect();
+        ids.extend(self.written.iter().flat_map(|written| written.cells.keys()));
+        if let Some(file) = &file {
+            ids.extend(file.keys().chain(theirs.keys()));
+        }
+        let mut taken = TakenIn::default();
+        let mut kept = Vec::new();
+        for id in ids {
+            let unwritten = self.unwritten.get(&id);
+            let mut writes = self.written.range(from..);
+            let last = self.written.iter().rev();
+            let mut last = last.filter_map(|written| written.cells.get(&id));
+            let in_file = match &file {
+                Some(file) => file.get(&id),
+                None => last.next().and_then(|replaced| replaced.after.as_ref()),
+            };
+            let ours = unwritten.map_or(in_file, |unwritten| unwritten.cell.as_ref());
+            let their = theirs.get(&id);
+            if self.is_same(&mut reader, their, ours)? {
+                continue;
+            }
+            let base = match writes.find_map(|written| written.cells.get(&id)) {
+                Some(replaced) => replaced.before.as_ref(),
+                None => unwritten.map_or(in_file, |unwritten| unwritten.base.as_ref()),
+            };
+            if !self.is_same(&mut reader, their, base)? {
+                if self.is_same(&mut reader, ours, base)? || is_outside(id) {
+                    taken.changes.push((id, ours.cloned(), their.cloned()));
+                    continue;
+                }
+                taken.trouble = Some(TroubleKind::Conflict);
+            }
+            kept.push((id, ours.cloned()));
+        }
+
+        for (id, _, _) in &taken.changes {
+            self.unwritten.remove(id);
+        }
+        for (id, cell) in kept {
+            let unwritten = Unwritten {
+                ver: now,
+                cell,
+                base: None,
+            };
+            self.unwritten.insert(id, unwritten);
+        }
+        for (id, unwritten) in &mut self.unwritten {
+            unwritten.base = theirs.get(id).cloned();
+        }
+        self.must_write = !content.is_own || content.ver != self.ver || is_renamed;
+        self.loaded = match (is_renamed, file) {
+            (true, _) => {
+                let mut body = Vec::new();
+                for (id, cell) in &theirs {
+                    write_cell(&mut body, *id, Some(cell))?;
+                }
+                Some(body)
+            }
+            (false, file) => file.map(|_| content.body),
+        };
+        self.stamp = Some(content.stamp);
+        self.is_sorted = OnceLock::new();
+        self.is_blocked = false;
+        Ok(taken)
+    }
+
+    /// Goes on without the file, which nobody can read. Returns whether it is written again from memory.
+    pub(crate) fn give_up(&mut self, stamp: Option<Stamp>) -> bool {
+        self.stamp = stamp;
+        self.must_write = self.loaded.is_some() && (self.ver > 0 || !self.unwritten.is_empty());
+        self.is_blocked = !self.must_write;
+        if self.is_blocked {
+            self.loaded = None;
+        }
+        self.must_write
+    }
+
+    /// Where the changes to version `ver` of the file begin in `written`.
+    fn known(&self, ver: Ver) -> Option<usize> {
+        if ver >= self.ver {
+            return Some(self.written.len());
+        }
+        self.written.iter().position(|written| written.ver == ver)
+    }
+
+    fn is_same(&self, reader: &mut CellReader, a: Option<&Cell>, b: Option<&Cell>) -> Result<bool> {
+        let (Some(a), Some(b)) = (a, b) else {
+            return Ok(a.is_none() && b.is_none());
+        };
+        if a.auto != b.auto {
+            return Ok(false);
+        }
+        if let (Data::Packed(a), Data::Packed(b)) = (&a.data, &b.data)
+            && a == b
+        {
+            return Ok(true);
+        }
+        let (a, b) = (reader.read(a)?.value, reader.read(b)?.value);
+        let parsed = |value: &ExtValue| serde_json::from_str::<serde_json::Value>(value.as_json());
+        // Programs that write JSON again may put spaces and keys elsewhere.
+        Ok(a == b || matches!((parsed(&a), parsed(&b)), (Ok(a), Ok(b)) if a == b))
     }
 
     pub(crate) fn write_pack(&self, ver: Ver, durability: Durability) -> Result<Frozen> {
@@ -295,10 +558,32 @@ impl Cells {
 
     pub(crate) fn write_file(&mut self, frozen: &Frozen, durability: Durability) -> Result<()> {
         let body = self.merge(&self.body()?, &frozen.cells)?;
+        let before = self.ver;
         self.swap(frozen.ver, self.r#gen, body, durability)?;
-        durability.sync_parent(&self.path)?;
+        let replaced = |(id, after): (&RowId, &Option<Cell>)| {
+            let unwritten = self.unwritten.get(id);
+            let replaced = Replaced {
+                before: unwritten.and_then(|unwritten| unwritten.base.clone()),
+                after: after.clone(),
+            };
+            (*id, replaced)
+        };
+        self.written.push_back(Written {
+            ver: before,
+            cells: frozen.cells.iter().map(replaced).collect(),
+        });
+        if self.written.len() > MAX_BASES {
+            self.written.pop_front();
+        }
         self.unwritten
             .retain(|_, unwritten| unwritten.ver > frozen.ver);
+        for (id, unwritten) in &mut self.unwritten {
+            if let Some(cell) = frozen.cells.get(id) {
+                unwritten.base = cell.clone();
+            }
+        }
+        self.must_write = false;
+        durability.sync_parent(&self.path)?;
         Ok(())
     }
 
@@ -407,6 +692,15 @@ impl Cells {
         {
             compaction.relocate(cell);
         }
+        // They point into the old pack.
+        self.written.clear();
+        let ids: Vec<_> = self.unwritten.keys().copied().collect();
+        for id in ids {
+            let base = self.find(&compaction.body, id)?;
+            if let Some(unwritten) = self.unwritten.get_mut(&id) {
+                unwritten.base = base;
+            }
+        }
         if durability.sync_parent(&self.path).is_ok() {
             let _ = fs::remove_file(old_pack);
         }
@@ -414,17 +708,18 @@ impl Cells {
     }
 
     fn swap(&mut self, ver: Ver, r#gen: u64, body: Vec<u8>, durability: Durability) -> Result<()> {
-        durability.swap(&self.path, |writer| {
-            files::write_line(
-                writer,
-                &Header {
-                    format: Format,
-                    ver,
-                    r#gen,
-                },
-            )?;
+        let header = Header {
+            format: Format,
+            ver,
+            r#gen,
+            sum: Some(Sum::of(&body)),
+        };
+        let stamp = durability.swap_known(&self.path, self.stamp, |writer| {
+            files::write_line(writer, &header)?;
             writer.write_all(&body)
         })?;
+        self.stamp = Some(stamp);
+        self.is_sorted = OnceLock::from(true);
         self.ver = ver;
         self.r#gen = r#gen;
         self.loaded = self.loaded.is_some().then_some(body);
@@ -458,12 +753,53 @@ impl Cells {
     }
 
     fn read_body(&self) -> Result<Vec<u8>> {
+        Ok(self.read()?.map(|content| content.body).unwrap_or_default())
+    }
+
+    fn read(&self) -> Result<Option<Content>> {
         let Some(file) = files::open_if_exists(&self.path)? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
+        let stamp = Stamp::of(&file)?;
         let mut reader = BufReader::new(file);
-        files::read_header::<Header>(&self.path, &mut reader)?;
-        Ok(files::read_body(&mut reader)?)
+        let header: Header = files::read_header(&self.path, &mut reader)?;
+        let mut body = Vec::new();
+        reader.read_to_end(&mut body)?;
+        let is_own = header.sum.is_some_and(|sum| sum == Sum::of(&body));
+        let len = body.len();
+        let body = if is_own { body } else { files::complete(body) };
+        let sorted = if is_own { None } else { self.sorted(&body)? };
+        Ok(Some(Content {
+            stamp,
+            ver: header.ver,
+            r#gen: header.r#gen,
+            is_own,
+            is_sorted: sorted.is_none() && body.len() == len,
+            body: sorted.unwrap_or(body),
+        }))
+    }
+
+    /// Something else may have added rows at the end. Nothing if they are in order.
+    fn sorted(&self, body: &[u8]) -> Result<Option<Vec<u8>>> {
+        let mut lines = Vec::new();
+        for (index, line) in files::lines(body).enumerate() {
+            let cell: CellLine<'_> = serde_json::from_slice(line)
+                .map_err(|error| files::in_line(&self.path, index, error))?;
+            lines.push((cell.id, line));
+        }
+        if lines.is_sorted_by_key(|(id, _)| *id) {
+            return Ok(None);
+        }
+        lines.sort_by_key(|(id, _)| *id);
+        let lines = lines.into_iter().flat_map(|(_, line)| line);
+        Ok(Some(lines.copied().collect()))
+    }
+
+    fn in_line(&self, index: usize, error: &Error) -> Error {
+        match error {
+            Error::Corrupt { reason, .. } => files::in_line(&self.path, index, reason),
+            error => Error::corrupt(&self.path, error),
+        }
     }
 
     fn cell_lines<'a>(
@@ -472,15 +808,14 @@ impl Cells {
     ) -> impl Iterator<Item = Result<(Range<usize>, CellLine<'a>)>> {
         let mut end = 0;
         let mut previous = None;
-        files::lines(body).map(move |bytes| {
+        files::lines(body).enumerate().map(move |(index, bytes)| {
             let range = end..end + bytes.len();
             end = range.end;
-            let line: CellLine<'_> = files::parse(&self.path, bytes)?;
+            let line: CellLine<'_> = serde_json::from_slice(bytes)
+                .map_err(|error| files::in_line(&self.path, index, error))?;
             if previous.replace(line.id) >= Some(line.id) {
-                return Err(Error::corrupt(
-                    &self.path,
-                    "rows are not in ascending order of id",
-                ));
+                let reason = format!("row {} appears twice", line.id);
+                return Err(Error::corrupt(&self.path, reason));
             }
             Ok((range, line))
         })
@@ -507,6 +842,15 @@ impl Cells {
     }
 
     fn find_in_file(&self, id: RowId) -> Result<Option<Cell>> {
+        let is_known = self.is_known();
+        if !is_known || self.is_sorted.get() != Some(&true) {
+            let Some(content) = self.read()? else {
+                return Ok(None);
+            };
+            if !is_known || !*self.is_sorted.get_or_init(|| content.is_sorted) {
+                return self.find(&content.body, id);
+            }
+        }
         let Some(mut file) = files::open_if_exists(&self.path)? else {
             return Ok(None);
         };
