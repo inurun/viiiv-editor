@@ -104,7 +104,7 @@ viiiv export episode-1 viiiv.subtitle
 - It works on the data of the app, or on the folder in `--data` or `VIIIV_DATA_DIR`. `--project` takes the name or the ID of a Project
 - While the app runs, the app does the work, so its windows show the change at once. Otherwise the command does it alone, and other commands and the app wait for it
 - `--json` prints one line of JSON. A failure is `{"error","reason"}` on the standard error, with `lines` if lines of a text are wrong
-- `apply` reads a [text](#script-text) from a file, or from the standard input for `-`
+- `apply` reads a [text](#script-text) from a file, or from the standard input for `-`. It refuses a text without rows, unless `--allow-empty` says that all rows shall go
 - With `--base <ver>`, taken from the answer of `rows` or `text`, an edit fails if somebody has changed the same value since
 - What a plugin is allowed to do is decided in the app, and so is installing one, and renaming or deleting a Script
 

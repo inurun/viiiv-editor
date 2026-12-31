@@ -242,6 +242,19 @@ fn a_whole_script_is_written_as_one_text() {
     child.stdin.take().unwrap().write_all(b"last\r\n").unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(cli.rows(&[]), ["2 last"]);
+
+    for empty in ["", "\u{feff}\r\n \n"] {
+        fs::write(&file, empty).unwrap();
+        for options in [&["--dry-run"][..], &[]] {
+            let (code, told) = cli.fail(&[&again[..3], options].concat());
+            assert_eq!((code, &told["error"]), (2, &json!("usage")));
+        }
+    }
+    // Nothing comes through the pipe.
+    assert_eq!(cli.code(&["apply", "default", "-"]), 2);
+    assert_eq!(cli.rows(&[]), ["2 last"]);
+    cli.ok(&["apply", "default", path, "--allow-empty"]);
+    assert!(cli.rows(&[]).is_empty());
 }
 
 #[test]

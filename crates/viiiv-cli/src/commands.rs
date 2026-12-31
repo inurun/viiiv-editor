@@ -115,8 +115,8 @@ pub(crate) const COMMANDS: &[Spec] = &[
     Spec {
         name: "apply",
         arguments: "<script> <file|->",
-        options: &["--dry-run", "--base="],
-        about: "Change the script into what a text says, all of it or nothing. --dry-run only tells what would change",
+        options: &["--dry-run", "--allow-empty", "--base="],
+        about: "Change the script into what a text says, all of it or nothing. --dry-run only tells what would change. A text without rows needs --allow-empty, since it deletes them all",
     },
     Spec {
         name: "ext",
@@ -294,7 +294,7 @@ fn work(name: &str, args: &mut Args) -> Result<Work> {
         },
         "text" => Work::Text,
         "apply" => Work::ApplyText {
-            text: read_text(&args.next("the file")?)?,
+            text: read_text(&args.next("the file")?, args.has("--allow-empty"))?,
             is_dry_run: args.has("--dry-run"),
         },
         "ext" => {
@@ -433,7 +433,7 @@ fn text(given: String) -> Result<String> {
 }
 
 /// One byte more than the Host takes is enough for it to refuse the text.
-fn read_text(file: &str) -> Result<String> {
+fn read_text(file: &str, can_be_empty: bool) -> Result<String> {
     let wrong = |error| Misuse(format!("{file}: {error}"));
     let mut text = String::new();
     let max = MAX_TEXT_BYTES as u64 + 1;
@@ -444,6 +444,11 @@ fn read_text(file: &str) -> Result<String> {
         opened.take(max).read_to_string(&mut text)
     }
     .map_err(wrong)?;
+    // Such as from a program that failed in front of a pipe.
+    if !can_be_empty && text.trim_start_matches('\u{feff}').trim().is_empty() {
+        let reason = "the text has no rows. Add --allow-empty to delete all rows of the script";
+        return Err(Misuse(reason.to_owned()));
+    }
     Ok(text)
 }
 
