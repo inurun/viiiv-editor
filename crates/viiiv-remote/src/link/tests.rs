@@ -12,7 +12,8 @@ use crate::channel::{Content, fragments};
 use crate::grant::{Grant, Scope};
 use crate::store::KeyPair;
 
-const WAIT: Duration = Duration::from_secs(20);
+/// A slow PC takes long to compile all bundled plugins without a cache.
+const WAIT: Duration = Duration::from_secs(60);
 
 /// Nothing answers there.
 const NOWHERE: &str = "ws://127.0.0.1:1";
