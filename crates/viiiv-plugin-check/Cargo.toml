@@ -6,12 +6,15 @@ publish = false
 license.workspace = true
 
 [dependencies]
+base64 = "0.23"
+minisign = "0.7.9"
 tempfile = "3"
 viiiv-core = { path = "../viiiv-core" }
 viiiv-plugin-host = { path = "../viiiv-plugin-host" }
 wit-component = "0.254"
 
 [dev-dependencies]
+serde_json = "1"
 wasmprinter = "0.254"
 wat = "~1.254"
 

@@ -50,6 +50,10 @@ crate::texts! {
         format!("invalid catalog: {reason}"),
         format!("ストアのプラグイン一覧が正しくありません（{reason}）"),
     ];
+    fn unsigned() = [
+        "the list of plugins has no valid signature of viiiv",
+        "プラグイン一覧に viiiv の正しい署名がありません",
+    ];
     fn download_failed(reason: &Text) = [
         format!("download failed: {reason}"),
         format!("ダウンロードできませんでした（{}）", reason.get("ja")),
@@ -198,6 +202,7 @@ impl From<&Error> for Text {
             Error::Taken(name) => taken(name),
             Error::InvalidOrigin(origin) => invalid_origin(origin),
             Error::InvalidCatalog(reason) => invalid_catalog(reason),
+            Error::Unsigned => unsigned(),
             Error::Download(reason) => download_failed(reason),
             Error::Changed => changed(),
             Error::InvalidUi { flaw, node } => invalid_ui(&format!("{flaw:?} at {node:?}")),

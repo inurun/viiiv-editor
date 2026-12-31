@@ -67,6 +67,13 @@ impl Address {
         self.0.as_str()
     }
 
+    /// Where the signature of the file at this address is.
+    pub(crate) fn signature(&self) -> Result<Self> {
+        let mut url = self.0.clone();
+        url.set_path(&format!("{}.sig", url.path()));
+        Self::check(url, self.is_for_development())
+    }
+
     pub(crate) fn names_wasm(&self) -> bool {
         self.0.path().ends_with(".wasm")
     }

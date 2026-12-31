@@ -1,3 +1,5 @@
+mod signer;
+
 use std::fmt;
 use std::path::Path;
 
@@ -10,6 +12,8 @@ use viiiv_plugin_host::{
     Tier, ToggleGroup, UiKind, UiTree, View, Voice,
 };
 use wit_component::ComponentEncoder;
+
+pub use signer::Signer;
 
 const TEXT_SAMPLES: [&str; 5] = [
     "",

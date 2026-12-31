@@ -1010,11 +1010,12 @@ fn start(app: &AppHandle, dir: &Path, claim: Option<Claim>) -> Result<(), Box<dy
     let version = app.package_info().version.to_string();
     let updates = update::updates(app);
     let mut desk = Desk::new(dir.to_owned()).with_app(App::new(&version, updates));
-    // A release must not follow it, because a catalog can make any plugin look official.
+    // A release must not follow them, because a catalog can make any plugin look official.
     if cfg!(debug_assertions)
         && let Ok(catalog) = std::env::var("VIIIV_CATALOG_URL")
     {
-        desk = desk.with_catalog(catalog);
+        let key = std::env::var("VIIIV_CATALOG_PUBKEY").unwrap_or_default();
+        desk = desk.with_catalog(catalog, key);
     }
     let desk = Arc::new(desk);
     let servers = Servers {

@@ -18,6 +18,7 @@ mod registry;
 mod runtime;
 mod sandbox;
 mod settings;
+mod signature;
 mod surface;
 mod text;
 mod texts;
@@ -33,7 +34,7 @@ mod bindings {
 
 pub use address::{Address, agent};
 pub use cache::WasmHash;
-pub use catalog::{Catalog, Category, Entry, download};
+pub use catalog::{Catalog, Category, Entry, OFFICIAL_CATALOG, OFFICIAL_CATALOG_KEY, download};
 pub use error::{Error, Failure, Result};
 pub use export::{Export, ExportPart, ExportStep, LineVoice, Piece, Voice, VoiceFile};
 pub use folder::{Folders, is_portable_name};
@@ -50,6 +51,7 @@ pub use plugin::{Answer, Plugin};
 pub use registry::Registry;
 pub use runtime::{Installed, Limits, Runtime, Wasm, read_wasm};
 pub use settings::{Grant, Settings};
+pub use signature::CatalogKey;
 pub use surface::{Scope, Surface, View};
 pub use text::{FALLBACK, Text, is_shown};
 pub use ui::{

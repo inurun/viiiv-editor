@@ -42,7 +42,7 @@ refresh               ask for the current plan
 sign-out              forget the account
 
 The relay may be `official`, which needs an account.
-VIIIV_CATALOG_URL names another catalog than the one of the last release.
+VIIIV_CATALOG_URL names another catalog than the one of the last release, and VIIIV_CATALOG_PUBKEY its key.
 VIIIV_AUTH_URL, VIIIV_API_URL and VIIIV_RELAY_URL name other servers than the official ones.";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -61,7 +61,8 @@ fn main() -> Result<()> {
     fill(&default_script(dir), rows)?;
     let mut desk = Desk::new(dir.to_owned());
     if let Ok(catalog) = std::env::var("VIIIV_CATALOG_URL") {
-        desk = desk.with_catalog(catalog);
+        let key = std::env::var("VIIIV_CATALOG_PUBKEY").unwrap_or_default();
+        desk = desk.with_catalog(catalog, key);
     }
     let desk = Arc::new(desk);
     let mut place = sit(&desk, &ScriptKey::default())?;

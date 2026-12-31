@@ -26,6 +26,8 @@ pub enum Error {
     Taken(String),
     InvalidOrigin(String),
     InvalidCatalog(String),
+    /// The catalog has no signature, or one that does not belong to it or to the key of this app.
+    Unsigned,
     Download(Text),
     /// The downloaded file is not the one that the catalog names.
     Changed,
@@ -66,6 +68,7 @@ impl Error {
             Self::Taken(_) => "taken",
             Self::InvalidOrigin(_) => "invalid-origin",
             Self::InvalidCatalog(_) => "invalid-catalog",
+            Self::Unsigned => "unsigned",
             Self::Download(_) => "download",
             Self::Changed => "changed",
             Self::InvalidUi { .. } => "invalid-ui",

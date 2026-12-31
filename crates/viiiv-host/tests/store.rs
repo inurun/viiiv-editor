@@ -13,6 +13,7 @@ use tempfile::TempDir;
 use tracing_subscriber::fmt::MakeWriter;
 use viiiv_core::{ClientId, Kind, RowId, Ver};
 use viiiv_host::{Desk, Permit, ScriptKey, Seat, Session, default_script};
+use viiiv_plugin_check::Signer;
 use viiiv_plugin_host::{Event, PluginId, SlotValue, Text, WasmHash};
 
 const PLUGIN: &str = "com.example.hostile";
@@ -64,6 +65,7 @@ type Files = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
 struct Server {
     origin: String,
     files: Files,
+    signer: Signer,
 }
 
 impl Server {
@@ -94,7 +96,12 @@ impl Server {
                 let _ = stream.write_all(&[head.as_bytes(), &body].concat());
             }
         });
-        Self { origin, files }
+        let signer = Signer::generate().unwrap();
+        Self {
+            origin,
+            files,
+            signer,
+        }
     }
 
     fn put(&self, path: &str, body: Vec<u8>) {
@@ -103,7 +110,17 @@ impl Server {
 
     fn publish(&self, entry: &Value) {
         let catalog = json!({ "format": 1, "plugins": [entry] });
-        self.put("/plugins.json", catalog.to_string().into_bytes());
+        let catalog = catalog.to_string().into_bytes();
+        self.put("/plugins.json.sig", self.sign(&catalog));
+        self.put("/plugins.json", catalog);
+    }
+
+    fn sign(&self, catalog: &[u8]) -> Vec<u8> {
+        self.signer.sign(catalog).unwrap().into_bytes()
+    }
+
+    fn body(&self, path: &str) -> Vec<u8> {
+        self.files.lock().unwrap()[path].clone()
     }
 
     /// Offers one release of the test plugin.
@@ -131,7 +148,7 @@ fn id(id: &str) -> PluginId {
 
 fn open(dir: &Path, server: &Server) -> Arc<Desk> {
     let catalog = format!("{}/plugins.json", server.origin);
-    Arc::new(Desk::new(dir.to_owned()).with_catalog(catalog))
+    Arc::new(Desk::new(dir.to_owned()).with_catalog(catalog, server.signer.public().unwrap()))
 }
 
 impl Host {
@@ -385,6 +402,71 @@ fn a_changed_or_mislabelled_file_is_refused_and_leaves_the_old_version() {
     assert_eq!(after, before);
     assert_eq!(host.packages().len(), 1);
     assert_eq!(host.restart().plugin()["version"], "0.1.0");
+}
+
+#[test]
+fn a_catalog_that_is_changed_unsigned_or_signed_by_somebody_else_is_refused() {
+    let host = Host::start();
+    let server = &host.server;
+    let stranger = Signer::generate().unwrap();
+    server.release("verified", "verified", "0.1.0");
+    let (catalog, signature) = (
+        server.body("/plugins.json"),
+        server.body("/plugins.json.sig"),
+    );
+    let other = wasm("verified-same");
+    let changed = json!({ "format": 1, "plugins": [entry(PLUGIN, "verified", "0.1.0", &other)] });
+    let changed = changed.to_string().into_bytes();
+    let refused = |catalog: &[u8], signature: Option<Vec<u8>>, reason: &str| {
+        server.put("/plugins.json", catalog.to_vec());
+        match signature {
+            Some(signature) => server.put("/plugins.json.sig", signature),
+            None => drop(server.files.lock().unwrap().remove("/plugins.json.sig")),
+        }
+        host.desk.refresh_store().unwrap();
+        let state = host.store()["catalog"].clone();
+        assert_eq!(state["state"], "failed", "{reason}");
+        let told = state["reason"]["en"].as_str().unwrap();
+        assert!(told.contains("no valid signature"), "{reason}: {told}");
+    };
+    let attacks = || {
+        refused(&catalog, None, "no signature");
+        refused(&changed, Some(signature.clone()), "another hash");
+        refused(&catalog, Some(b"bm9uZQ==".to_vec()), "no such format");
+        refused(&catalog, Some(Vec::new()), "empty");
+        let by_stranger = stranger.sign(&catalog).unwrap().into_bytes();
+        refused(&catalog, Some(by_stranger), "another key");
+        let one_more = [&catalog[..], b" "].concat();
+        refused(&one_more, Some(signature.clone()), "one more byte");
+    };
+    attacks();
+    assert_eq!(host.find("offers", PLUGIN), Value::Null);
+
+    server.put("/plugins.json", catalog.clone());
+    server.put("/plugins.json.sig", signature.clone());
+    let offer = host.offer();
+    assert_eq!(host.store()["catalog"]["state"], "read");
+    attacks();
+    assert_eq!(host.find("offers", PLUGIN), offer, "the last one stays");
+    server.put("/0.1.0.wasm", other);
+    let error = host.install(&offer).unwrap_err();
+    assert!(error.get("en").contains("SHA-256"), "{error}");
+    assert_eq!(host.plugin(), Value::Null);
+}
+
+#[test]
+fn a_build_without_a_key_asks_for_no_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/plugins.json", listener.local_addr().unwrap());
+    let desk = Desk::new(dir.path().to_owned()).with_catalog(url, String::new());
+    desk.refresh_store().unwrap();
+    let store = serde_json::to_value(desk.store().unwrap()).unwrap();
+    assert_eq!(store["catalog"], json!({ "state": "unconfigured" }));
+    assert!(!store["offers"].as_array().unwrap().is_empty());
+    let asked = listener.accept().unwrap_err();
+    assert_eq!(asked.kind(), std::io::ErrorKind::WouldBlock);
 }
 
 #[test]

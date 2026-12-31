@@ -8,9 +8,9 @@ use serde::Serialize;
 use tracing::{info, warn};
 use viiiv_core::Namespace;
 use viiiv_plugin_host::{
-    Address, Capability, Catalog, Category, Entry, Error, Folders, Installed, Limits, Manifest,
-    Origin, Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings, Shortcut,
-    Source, Surface, Text, Tier, Wasm, WasmHash, download, read_wasm, stage,
+    Address, Capability, Catalog, CatalogKey, Category, Entry, Error, Folders, Installed, Limits,
+    Manifest, Origin, Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings,
+    Shortcut, Source, Surface, Text, Tier, Wasm, WasmHash, download, read_wasm, stage,
 };
 
 use crate::projects::ScriptKey;
@@ -37,6 +37,8 @@ struct Bundled {
 pub(crate) struct Shelf {
     dir: PathBuf,
     address: Address,
+    /// No catalog can be verified without it, so none is asked for.
+    key: Option<CatalogKey>,
     runtime: Runtime,
     bundled: Vec<Bundled>,
     /// Held while a file is on its way into the index.
@@ -55,9 +57,13 @@ pub(crate) struct State {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum CatalogState {
+    /// This build has no key to verify a catalog with.
+    Unconfigured,
     Unread,
     Read,
-    Failed { reason: Text },
+    Failed {
+        reason: Text,
+    },
 }
 
 #[derive(Serialize)]
@@ -137,7 +143,7 @@ pub struct StoreView {
 }
 
 impl Shelf {
-    pub(crate) fn open(dir: PathBuf, address: Address) -> Result<Self> {
+    pub(crate) fn open(dir: PathBuf, address: Address, key: Option<CatalogKey>) -> Result<Self> {
         let runtime = Runtime::open(&dir.join("cache"), Limits::default())?;
         let bundled = [
             (
@@ -248,11 +254,15 @@ impl Shelf {
             settings: Settings::open(dir.join("settings.json"))?,
             packages,
             catalog: None,
-            catalog_state: CatalogState::Unread,
+            catalog_state: match key {
+                Some(_) => CatalogState::Unread,
+                None => CatalogState::Unconfigured,
+            },
         };
         let shelf = Self {
             dir,
             address,
+            key,
             runtime,
             bundled,
             installing: Mutex::default(),
@@ -317,7 +327,10 @@ impl Shelf {
 
     /// Asks the source for its catalog. The last one stays if that fails.
     pub(crate) fn refresh(&self) {
-        let fetched = Catalog::fetch(&self.address);
+        let Some(key) = &self.key else {
+            return;
+        };
+        let fetched = Catalog::fetch(&self.address, key);
         let mut state = self.state();
         state.catalog_state = match fetched {
             Ok(catalog) => {

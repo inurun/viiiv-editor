@@ -144,16 +144,33 @@ Debug builds of the desktop client read `VIIIV_AUTH_URL`, `VIIIV_API_URL` and `V
 
 ## Releases
 
-The app reads two assets of the latest release on GitHub. Without them, everything except the store and the updates works.
+The app reads three assets of the latest release on GitHub. Without them, everything except the store and the updates works.
 
 | Asset | Contents |
 | --- | --- |
 | `plugins.json` | Catalog: `{ "format": 1, "plugins": [{ "id", "version", "tier", "name", "description", "category", "surfaces", "url", "sha256" }] }`. `category` is `speakers`, `visuals`, `writing`, `export` or `other`. `surfaces` must be those of the manifest, and the store shows them before anything is downloaded. Both may be missing. `url` is the packed `.wasm`, absolute or relative to the catalog |
+| `plugins.json.sig` | Signature of `plugins.json`, and so of the SHA-256 of every plugin in it. An app refuses a catalog without a valid one |
 | `latest.json` | [Manifest of the Tauri updater](https://v2.tauri.app/plugin/updater/#static-json-file) |
 
-App updates stay off until `plugins.updater.pubkey` in [`tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) is set. The private key never goes into this repository. A release with updates also needs `bundle.createUpdaterArtifacts`, which stays off until the key exists.
+The private keys never go into this repository. Until the public ones are set, the store shows only the plugins that come with the app, and the app does not look for updates.
 
-Debug builds of the desktop client read `VIIIV_CATALOG_URL`, `VIIIV_UPDATE_URL` and `VIIIV_UPDATE_PUBKEY` to try other sources, such as `http://127.0.0.1:8000/plugins.json`. Plugins are sideloaded from `http` on this PC only while the catalog is there too.
+### Catalog key
+
+1. `pnpm --filter @viiiv/desktop tauri signer generate -w <file outside the repository>` makes the key. Take another one than for the app updates
+2. Put the public key into `OFFICIAL_CATALOG_KEY` in [`catalog.rs`](crates/viiiv-plugin-host/src/catalog.rs)
+3. For each release, put `plugins.json` and every `.wasm` that it names into one folder, and sign it:
+
+```sh
+VIIIV_CATALOG_PRIVATE_KEY="$(cat <file>)" VIIIV_CATALOG_PRIVATE_KEY_PASSWORD=... viiiv plugin sign <folder>
+```
+
+It writes `plugins.json.sig` only if every plugin is what the catalog says and an app with the public key would take it. Upload the whole folder at once.
+
+### App update key
+
+App updates stay off until `plugins.updater.pubkey` in [`tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) is set. A release with updates also needs `bundle.createUpdaterArtifacts`, which stays off until the key exists.
+
+Debug builds of the desktop client read `VIIIV_CATALOG_URL`, `VIIIV_CATALOG_PUBKEY`, `VIIIV_UPDATE_URL` and `VIIIV_UPDATE_PUBKEY` to try other sources, such as `http://127.0.0.1:8000/plugins.json`. Plugins are sideloaded from `http` on this PC only while the catalog is there too.
 
 ## License
 

@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use viiiv_core::Namespace;
 use viiiv_plugin_host::{
-    Address, CloudCall, Manifest, PluginId, Settings, Surface, Text, WasmHash,
+    Address, CatalogKey, CloudCall, Manifest, OFFICIAL_CATALOG, OFFICIAL_CATALOG_KEY, PluginId,
+    Settings, Surface, Text, WasmHash,
 };
 
 use crate::account::{Account, NoToken};
@@ -20,9 +21,6 @@ use crate::seat::{Opened, Seat};
 use crate::shelf::{PluginView, Shelf, ShortcutsView, StoreView};
 use crate::texts;
 
-/// The catalog of the last release. Whoever can publish one there decides about the tiers of plugins.
-const CATALOG: &str =
-    "https://github.com/viiiv-app/viiiv-editor/releases/latest/download/plugins.json";
 /// Each open script holds all of its rows and an instance of every plugin that it uses.
 pub const MAX_OPEN_SCRIPTS: usize = 8;
 /// Long enough to come back from another script or a lost connection without loading again.
@@ -63,6 +61,7 @@ pub struct Desk {
     numbers: AtomicU64,
     shelf: OnceLock<Reported<Shelf>>,
     catalog: String,
+    catalog_key: String,
     app: App,
     account: OnceLock<Arc<Account>>,
     store_watchers: Watchers,
@@ -98,7 +97,8 @@ impl Desk {
             idle_limit: IDLE_LIMIT,
             numbers: AtomicU64::default(),
             shelf: OnceLock::new(),
-            catalog: CATALOG.to_owned(),
+            catalog: OFFICIAL_CATALOG.to_owned(),
+            catalog_key: OFFICIAL_CATALOG_KEY.to_owned(),
             app: App::default(),
             account: OnceLock::new(),
             store_watchers: Watchers::default(),
@@ -107,9 +107,14 @@ impl Desk {
     }
 
     /// Reads another catalog, for development and tests. It can make any plugin look official.
+    /// It has to be signed too. Without a key it is never asked for.
     #[must_use]
-    pub fn with_catalog(self, catalog: String) -> Self {
-        Self { catalog, ..self }
+    pub fn with_catalog(self, catalog: String, catalog_key: String) -> Self {
+        Self {
+            catalog,
+            catalog_key,
+            ..self
+        }
     }
 
     #[must_use]
@@ -507,9 +512,10 @@ impl Desk {
 
     pub(crate) fn shelf(&self) -> Reported<&Shelf> {
         let open = || {
-            let address = Address::parse_for_development(&self.catalog);
-            let shelf = address.and_then(|address| Shelf::open(self.dir.join("plugins"), address));
-            shelf.map_err(Text::from)
+            let address = Address::parse_for_development(&self.catalog)?;
+            let key = Some(&self.catalog_key).filter(|key| !key.is_empty());
+            let key = key.map(|key| CatalogKey::parse(key)).transpose()?;
+            Ok(Shelf::open(self.dir.join("plugins"), address, key)?)
         };
         self.shelf.get_or_init(open).as_ref().map_err(Clone::clone)
     }

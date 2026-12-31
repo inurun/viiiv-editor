@@ -157,7 +157,7 @@ mod tests {
         let source = Source { url, key: None };
         let updates = from(app.handle(), source).map(|u| Box::new(u) as Box<dyn Updates>);
         let desk = Desk::new(dir.path().to_owned())
-            .with_catalog("http://127.0.0.1:1/plugins.json".to_owned())
+            .with_catalog("http://127.0.0.1:1/plugins.json".to_owned(), String::new())
             .with_app(App::new("1.0.0", updates));
         (dir, desk)
     }

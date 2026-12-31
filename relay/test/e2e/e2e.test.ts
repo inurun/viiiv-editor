@@ -30,9 +30,9 @@ async function withHost(
     host: Host,
     start: (wire?: Wire, grant?: Grant, name?: string) => Promise<Phone>,
   ) => Promise<void>,
-  catalog?: string,
+  env?: NodeJS.ProcessEnv,
 ) {
-  const host = await startHost(relay.url, rows, catalog ? { VIIIV_CATALOG_URL: catalog } : {});
+  const host = await startHost(relay.url, rows, env);
   const phones: Phone[] = [];
   try {
     await run(host, async (wire, grant, name) => {
@@ -319,6 +319,13 @@ describe("one Host", { concurrency: false }, () => {
       await until(() => store.get()!.catalog.state === "failed");
 
       await catalog.release("verified", "0.1.0");
+      catalog.unsign();
+      await manager.refresh();
+      const { catalog: unsigned } = store.get()!;
+      assert.match(JSON.stringify(unsigned), /no valid signature/);
+      assert.equal(offer(), undefined);
+
+      await catalog.release("verified", "0.1.0");
       await manager.refresh();
       await until(() => offer() !== undefined);
       const first = offer()!;
@@ -375,7 +382,7 @@ describe("one Host", { concurrency: false }, () => {
       await fails(manager.remove(id), /Not connected/);
     };
     try {
-      await withHost(2, manage, catalog.url);
+      await withHost(2, manage, catalog.env);
     } finally {
       catalog.close();
     }
@@ -409,7 +416,7 @@ describe("one Host", { concurrency: false }, () => {
       assert.deepEqual(added, [VOICEVOX]);
     };
     try {
-      await withHost(1, manage, catalog.url);
+      await withHost(1, manage, catalog.env);
     } finally {
       catalog.close();
     }

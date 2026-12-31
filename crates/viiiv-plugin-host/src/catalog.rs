@@ -9,11 +9,20 @@ use crate::cache::WasmHash;
 use crate::error::{Error, Result};
 use crate::manifest::{Manifest, PluginId, Tier};
 use crate::runtime::MAX_WASM_BYTES;
+use crate::signature::CatalogKey;
 use crate::surface::Surface;
 use crate::text::Text;
+use crate::texts;
+
+/// The catalog of the last release.
+pub const OFFICIAL_CATALOG: &str =
+    "https://github.com/viiiv-app/viiiv-editor/releases/latest/download/plugins.json";
+/// Whoever has the private half decides about the tiers of plugins. Empty until that key exists.
+pub const OFFICIAL_CATALOG_KEY: &str = "";
 
 const FORMAT: u32 = 1;
 const MAX_CATALOG_BYTES: u64 = 1 << 20;
+const MAX_SIGNATURE_BYTES: u64 = 4 << 10;
 const MAX_NAME_CHARS: usize = 100;
 const MAX_DESCRIPTION_CHARS: usize = 500;
 const CATALOG_LIMIT: Duration = Duration::from_secs(20);
@@ -149,7 +158,7 @@ struct File {
     plugins: Vec<Entry>,
 }
 
-/// The plugins that a source offers. Whoever controls the address decides about the tiers.
+/// The plugins that a source offers. Its signature covers the SHA-256 of every plugin too.
 #[derive(Clone, Debug)]
 pub struct Catalog {
     address: Address,
@@ -157,9 +166,23 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    pub fn fetch(address: &Address) -> Result<Self> {
+    /// The signature is next to the catalog, in a file whose name ends with `.sig`.
+    pub fn fetch(address: &Address, key: &CatalogKey) -> Result<Self> {
         let json = address.fetch(MAX_CATALOG_BYTES, CATALOG_LIMIT)?;
-        Self::parse(address.clone(), &json)
+        let signature = address
+            .signature()?
+            .fetch(MAX_SIGNATURE_BYTES, CATALOG_LIMIT);
+        let signature = signature.map_err(|error| match error {
+            Error::Download(reason) if reason == texts::not_published() => Error::Unsigned,
+            error => error,
+        })?;
+        Self::open(address.clone(), &json, &signature, key)
+    }
+
+    /// Nothing is read of a catalog that is not signed.
+    pub fn open(address: Address, json: &[u8], signature: &[u8], key: &CatalogKey) -> Result<Self> {
+        key.verify(json, signature)?;
+        Self::parse(address, json)
     }
 
     fn parse(address: Address, json: &[u8]) -> Result<Self> {

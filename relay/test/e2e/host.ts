@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -132,9 +132,34 @@ export async function startEngine() {
   return { origin: `http://127.0.0.1:${port}`, sound: SOUND, close: () => server.close() };
 }
 
+const base64 = (...parts: Uint8Array[]) => Buffer.concat(parts).toString("base64");
+
+// Signs like `tauri signer`, which puts what minisign writes into Base64.
+function createSigner() {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const id = randomBytes(8);
+  const key = Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url");
+  const wrap = (...lines: string[]) => base64(Buffer.from(`${lines.join("\n")}\n`));
+  return {
+    publicKey: wrap("untrusted comment: test", base64(Buffer.from("Ed"), id, key)),
+    sign(text: string) {
+      const comment = "test";
+      const signature = sign(null, createHash("blake2b512").update(text).digest(), privateKey);
+      const whole = sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey);
+      return wrap(
+        "untrusted comment: test",
+        base64(Buffer.from("ED"), id, signature),
+        `trusted comment: ${comment}`,
+        base64(whole),
+      );
+    },
+  };
+}
+
 // Offers one release of the test plugin, which is in crates/viiiv-plugin-check/tests/hostile.
 export async function startCatalog() {
   const files = new Map<string, string | Buffer>();
+  const signer = createSigner();
   let asked: (() => void) | undefined;
   let released: Promise<void> = Promise.resolve();
   const server = createServer(async ({ url }, response) => {
@@ -149,7 +174,10 @@ export async function startCatalog() {
   const { port } = server.address() as AddressInfo;
   const origin = `http://127.0.0.1:${port}`;
   return {
-    url: `${origin}/plugins.json`,
+    env: {
+      VIIIV_CATALOG_URL: `${origin}/plugins.json`,
+      VIIIV_CATALOG_PUBKEY: signer.publicKey,
+    },
     async release(release: string, version: string) {
       const dir = await mkdtemp(join(tmpdir(), "viiiv-pack-"));
       const [module, packed] = [join(dir, "module.wasm"), join(dir, "plugin.wasm")];
@@ -169,9 +197,12 @@ export async function startCatalog() {
         sha256: createHash("sha256").update(wasm).digest("hex"),
       };
       files.set(`/${version}.wasm`, wasm);
-      files.set("/plugins.json", JSON.stringify({ format: 1, plugins: [plugin] }));
+      const catalog = JSON.stringify({ format: 1, plugins: [plugin] });
+      files.set("/plugins.json", catalog);
+      files.set("/plugins.json.sig", signer.sign(catalog));
       return `${origin}/${version}.wasm`;
     },
+    unsign: () => files.delete("/plugins.json.sig"),
     // Holds plugins back from now on. `isAsked` ends when the Host wants one.
     hold() {
       const { promise, resolve } = Promise.withResolvers<void>();

@@ -14,7 +14,8 @@ use viiiv_core::{ClientId, Durability, Namespace, Script};
 use viiiv_host::{
     Account, Desk, Failure, FailureKind, LineError, Reported, Servers, describe, perform,
 };
-use viiiv_plugin_host::{Text, Tier};
+use viiiv_plugin_check::Signer;
+use viiiv_plugin_host::{OFFICIAL_CATALOG_KEY, Text, Tier};
 
 use args::{Args, Misuse};
 use commands::{COMMANDS, COMMON};
@@ -28,7 +29,11 @@ Files, while no app has them open:
   gc <script-dir>
   bench <new-script-dir> <rows>
   plugin pack <module.wasm> <plugin.wasm>
-  plugin check <plugin.wasm> [built-in|official|verified|third-party]";
+  plugin check <plugin.wasm> [built-in|official|verified|third-party]
+  plugin sign <folder>
+      Sign the plugins.json of a release after a look at every plugin that it names.
+      VIIIV_CATALOG_PRIVATE_KEY and VIIIV_CATALOG_PRIVATE_KEY_PASSWORD are from `tauri signer generate`.
+      VIIIV_CATALOG_PUBKEY names another public key than the one of the app";
 
 const NOTES: &str = "\
 Options of every command on scripts:
@@ -167,8 +172,21 @@ fn run(args: Vec<String>) -> Result<()> {
         ["plugin", "check", plugin, "official"] => check_plugin(plugin, Tier::Official),
         ["plugin", "check", plugin, "verified"] => check_plugin(plugin, Tier::Verified),
         ["plugin", "check", plugin, "third-party"] => check_plugin(plugin, Tier::ThirdParty),
+        ["plugin", "sign", folder] => sign_catalog(Path::new(folder)),
         _ => run_command(args),
     }
+}
+
+fn sign_catalog(folder: &Path) -> Result<()> {
+    let read = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let secret = read("VIIIV_CATALOG_PRIVATE_KEY").ok_or("VIIIV_CATALOG_PRIVATE_KEY is not set")?;
+    let password = read("VIIIV_CATALOG_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+    let key = read("VIIIV_CATALOG_PUBKEY").unwrap_or(OFFICIAL_CATALOG_KEY.to_owned());
+    if key.is_empty() {
+        return Err("the app has no public key yet, so it would refuse the catalog".into());
+    }
+    let count = Signer::open(&secret, &password)?.release(folder, &key)?;
+    print(&format!("signed {count} plugins"))
 }
 
 fn run_command(args: Vec<String>) -> Result<()> {
