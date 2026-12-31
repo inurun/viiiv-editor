@@ -969,13 +969,18 @@ fn a_guest_manages_nothing_and_never_sees_the_store_or_the_account() {
     assert_eq!(access["role"], "guest");
     assert_eq!(access["canCreateProjects"], false);
     host.tell(&phone, &json!({ "type": "watchStore" }));
+    let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
+    let offer = find_offer(&store);
     let actions = [
         json!({ "type": "refresh" }),
         json!({ "type": "enable", "plugin": PLAIN, "isEnabled": false }),
         json!({ "type": "remove", "plugin": PLAIN }),
         json!({ "type": "approve", "plugin": PLAIN, "shown": [] }),
         json!({ "type": "reload", "plugin": PLAIN }),
+        json!({ "type": "install", "plugin": offer["id"], "sha256": offer["sha256"] }),
         json!({ "type": "sideload", "from": "/etc/passwd" }),
+        json!({ "type": "revoke", "plugin": PLAIN }),
+        json!({ "type": "setOrigin", "plugin": PLAIN, "endpoint": "engine", "origin": null }),
         json!({ "type": "updateApp", "version": "1.0.0" }),
         json!({ "type": "startSignIn" }),
         json!({ "type": "startSignInOnDevice" }),
@@ -990,6 +995,7 @@ fn a_guest_manages_nothing_and_never_sees_the_store_or_the_account() {
     }
     let store = serde_json::to_value(host.desk.store().unwrap()).unwrap();
     assert_eq!(store["plugins"][0]["isEnabled"], true);
+    assert_eq!(find_offer(&store), offer, "nothing was installed");
     assert_eq!(
         serde_json::to_value(host.account.view()).unwrap()["plan"],
         "pro"

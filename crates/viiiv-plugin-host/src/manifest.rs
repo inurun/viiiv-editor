@@ -230,6 +230,15 @@ pub struct Command {
 }
 
 impl Command {
+    fn covers(&self, other: &Self) -> bool {
+        let is_same = self.name == other.name
+            && self.program == other.program
+            && self.folder == other.folder
+            && self.args.len() == other.args.len();
+        let mut args = self.args.iter().zip(&other.args);
+        is_same && args.all(|(old, new)| old.covers(new))
+    }
+
     fn check(&self) -> Result<()> {
         let Self {
             name,
@@ -256,6 +265,14 @@ impl Command {
 }
 
 impl Argument {
+    fn covers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Choice(old), Self::Choice(new)) => new.iter().all(|text| old.contains(text)),
+            (Self::Choice(old), Self::Literal(new)) => old.contains(new),
+            _ => self == other,
+        }
+    }
+
     fn is_readable(&self) -> bool {
         let is_shown = |text: &String| is_shown(text, MAX_ARGUMENT_CHARS);
         match self {
@@ -266,7 +283,7 @@ impl Argument {
     }
 }
 
-/// An approval covers exactly one declaration, so a plugin that changes it must be approved again.
+/// A person approves each declaration as a whole, so a plugin that asks for more must be approved again.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Capability {
@@ -280,6 +297,16 @@ pub enum Capability {
 }
 
 impl Capability {
+    /// Whether whoever allowed this has allowed all of `other` too.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::RunCommand(old), Self::RunCommand(new)) => old.covers(new),
+            (Self::ConnectHttp(old), Self::ConnectHttp(new)) => old.covers(new),
+            (Self::CallCloud(old), Self::CallCloud(new)) => old.is_superset(new),
+            _ => self == other,
+        }
+    }
+
     pub(crate) fn command(&self) -> Option<&Command> {
         match self {
             Self::RunCommand(command) => Some(command),

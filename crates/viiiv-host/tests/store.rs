@@ -388,6 +388,69 @@ fn a_changed_or_mislabelled_file_is_refused_and_leaves_the_old_version() {
 }
 
 #[test]
+fn an_update_keeps_the_data_and_every_decision_and_asks_nothing_if_it_needs_no_more() {
+    let host = Host::start();
+    host.server.release("verified", "verified", "0.1.0");
+    host.install(&host.offer()).unwrap();
+    host.approve();
+    let origin = "http://127.0.0.1:10";
+    let decided = host.desk.decide(&id(PLUGIN), |settings, manifest| {
+        let origin = origin.to_owned().try_into()?;
+        settings.set_origin(manifest, "server", Some(origin))?;
+        settings.set_enabled(manifest, false)
+    });
+    decided.unwrap();
+    let data = host.dir.path().join("plugins/data").join(PLUGIN);
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("kept"), "a").unwrap();
+    let before = host.plugin();
+
+    host.server.release("verified-same", "verified", "0.2.0");
+    host.install(&host.offer()).unwrap();
+    let host = host.restart();
+    let mut after = host.plugin();
+    assert_eq!(after["version"], "0.2.0");
+    assert_eq!(after["endpoints"][0]["origin"], origin);
+    assert_eq!(fs::read_to_string(data.join("kept")).unwrap(), "a");
+    // The catalog is not read yet after the start, and only it knows these.
+    for key in ["version", "name", "description", "category"] {
+        after[key] = before[key].clone();
+    }
+    assert_eq!(after, before);
+}
+
+#[test]
+fn an_update_that_cannot_be_saved_leaves_the_old_version_and_what_it_may_do() {
+    let host = Host::start();
+    host.server.release("verified", "verified", "0.1.0");
+    host.install(&host.offer()).unwrap();
+    host.approve();
+    let row = host.insert("a");
+    host.insert("b");
+    // This one changes what it connects to, so the old approval does not fit it.
+    host.server.release("verified-v3", "verified", "0.3.0");
+    let update = host.offer();
+    let before = host.plugin();
+    // Nothing can replace a folder with a file.
+    let index = host.dir.path().join("plugins/packages/installed.json");
+    let saved = fs::read(&index).unwrap();
+    fs::remove_file(&index).unwrap();
+    fs::create_dir(&index).unwrap();
+    assert!(host.install(&update).is_err());
+    assert_eq!(host.plugin(), before);
+    assert_eq!(host.packages().len(), 1);
+    host.write(row).unwrap();
+
+    fs::remove_dir(&index).unwrap();
+    fs::write(&index, saved).unwrap();
+    let host = host.restart();
+    assert_eq!(host.plugin()["version"], "0.1.0");
+    assert_eq!(host.pending(), json!([]));
+    host.install(&host.offer()).unwrap();
+    assert_eq!(host.plugin()["version"], "0.3.0");
+}
+
+#[test]
 fn an_official_name_needs_an_official_source() {
     let host = Host::start();
     for release in ["official-id", "extra", "claims-built-in", "verified"] {

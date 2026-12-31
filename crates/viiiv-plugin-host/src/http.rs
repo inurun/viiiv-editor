@@ -118,6 +118,13 @@ pub struct Endpoint {
     pub routes: Vec<Route>,
 }
 
+impl Endpoint {
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        let is_same = self.name == other.name && self.origin == other.origin;
+        is_same && other.routes.iter().all(|route| self.routes.contains(route))
+    }
+}
+
 /// A request that fits the approved declaration.
 #[derive(Debug)]
 pub(crate) struct HttpCall {

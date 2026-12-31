@@ -421,6 +421,7 @@ impl Shelf {
                 return Err(Error::Denied(texts::already_installed()));
             }
             let is_update = old.is_some() && is_vouched && !state.is_sideloaded(&id);
+            let earlier = state.settings.clone();
             // Comes first, so that an interrupted update has too few approvals rather than too many.
             if is_update {
                 state.settings.carry_over(&manifest)?;
@@ -437,7 +438,13 @@ impl Shelf {
                 source,
                 sha256,
             };
-            state.packages.put(id.clone(), package)?;
+            if let Err(error) = state.packages.put(id.clone(), package) {
+                // The old version stays, and so does what it may do.
+                if is_update {
+                    state.settings.restore(earlier)?;
+                }
+                return Err(error);
+            }
             state.registry.put(installed)?;
             if !is_update {
                 state.settings.set_enabled(&manifest, true)?;

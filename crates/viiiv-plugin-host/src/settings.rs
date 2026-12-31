@@ -58,7 +58,16 @@ fn enabled() -> bool {
     true
 }
 
+impl Choice {
+    /// What of `capabilities` is no more than the person has allowed.
+    fn allowed(&self, capabilities: &BTreeSet<Capability>) -> BTreeSet<Capability> {
+        let is_allowed = |new: &&Capability| self.approved.iter().any(|old| old.covers(new));
+        capabilities.iter().filter(is_allowed).cloned().collect()
+    }
+}
+
 /// What a person decided about plugins on this PC. The file must be out of reach of plugins and jobs.
+#[derive(Clone)]
 pub struct Settings {
     path: PathBuf,
     choices: BTreeMap<PluginId, Choice>,
@@ -85,12 +94,17 @@ impl Settings {
         self.change(manifest, |choice| choice.is_enabled = is_enabled)
     }
 
-    /// Takes the decisions over to another version. What it declares anew has to be approved.
+    /// Takes the decisions over to another version. What it asks for beyond them has to be approved.
     pub fn carry_over(&mut self, manifest: &Manifest) -> Result<()> {
         if self.choice(manifest).is_none() {
             return Ok(());
         }
         self.change(manifest, |_| {})
+    }
+
+    /// Goes back to the decisions of an earlier clone.
+    pub fn restore(&mut self, earlier: Self) -> Result<()> {
+        self.save(earlier.choices)
     }
 
     /// Forgets every decision about the plugin.
@@ -142,7 +156,7 @@ impl Settings {
     pub fn grant(&self, manifest: &Manifest) -> Grant {
         let choice = self.choice(manifest);
         choice.map_or_else(Grant::default, |choice| Grant {
-            approved: &manifest.capabilities & &choice.approved,
+            approved: choice.allowed(&manifest.capabilities),
             origins: choice.origins.clone(),
         })
     }
@@ -166,7 +180,7 @@ impl Settings {
         });
         change(&mut choice);
         // An approval for an older declaration must not come back with an older version.
-        choice.approved = &choice.approved & &manifest.capabilities;
+        choice.approved = choice.allowed(&manifest.capabilities);
         let mut choices = self.choices.clone();
         choices.insert(manifest.id.clone(), choice);
         self.save(choices)
@@ -231,6 +245,70 @@ mod tests {
         let pending = settings.pending(&old);
         let pending: Vec<_> = pending.iter().map(ToString::to_string).collect();
         assert_eq!(pending, ["read-ext pitch"], "an older version asks again");
+    }
+
+    #[test]
+    fn only_what_goes_beyond_an_approval_is_asked_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::open(dir.path().join("settings.json")).unwrap();
+        let command = |args: &str| {
+            format!(
+                r#"{{"run-command":{{"name":"a","program":"ffmpeg","args":[{args}],"folder":"artifacts"}}}}"#
+            )
+        };
+        let http = |port: u16, routes: &str| {
+            format!(
+                r#"{{"connect-http":{{"name":"a","origin":"http://127.0.0.1:{port}","routes":[{routes}]}}}}"#
+            )
+        };
+        let (a, b) = (
+            r#"{"method":"GET","path":"/a"}"#,
+            r#"{"method":"GET","path":"/b"}"#,
+        );
+        let post = r#"{"method":"POST","path":"/a"}"#;
+        let asks = |capability: &str| {
+            let mut manifest = manifest("official", "viiiv.test", &[]);
+            manifest.capabilities = [serde_json::from_str(capability).unwrap()].into();
+            manifest
+        };
+        for (allowed, asked, is_more) in [
+            (http(1, &format!("{a},{b}")), http(1, b), false),
+            (http(1, a), http(1, &format!("{a},{b}")), true),
+            (http(1, a), http(1, post), true),
+            (http(1, a), http(2, a), true),
+            (
+                r#"{"call-cloud":["/a","/b"]}"#.into(),
+                r#"{"call-cloud":["/b"]}"#.into(),
+                false,
+            ),
+            (
+                r#"{"call-cloud":["/a"]}"#.into(),
+                r#"{"call-cloud":["/a","/b"]}"#.into(),
+                true,
+            ),
+            (
+                command(r#"{"choice":["x","y"]},"path""#),
+                command(r#"{"literal":"x"},"path""#),
+                false,
+            ),
+            (
+                command(r#"{"choice":["x"]}"#),
+                command(r#"{"choice":["x","y"]}"#),
+                true,
+            ),
+            (command(r#"{"literal":"x"}"#), command(r#""path""#), true),
+            (command(r#"{"literal":"x"}"#), command(""), true),
+        ] {
+            let old = asks(&allowed);
+            settings.forget(&old.id).unwrap();
+            settings.approve(&old, &old.capabilities).unwrap();
+            let new = asks(&asked);
+            settings.carry_over(&new).unwrap();
+            assert_eq!(!settings.pending(&new).is_empty(), is_more, "{asked}");
+            if !is_more {
+                assert!(!settings.pending(&old).is_empty(), "the rest is gone");
+            }
+        }
     }
 
     #[test]

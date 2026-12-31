@@ -417,6 +417,9 @@ fn release(manifest: &mut Manifest, name: &str) {
             .capabilities
             .push(Capability::ReadExt("speed".into()));
     }
+    if name.ends_with("-same") {
+        manifest.version = "0.2.0".into();
+    }
     if name.ends_with("-v3") {
         manifest.version = "0.3.0".into();
         for capability in &mut manifest.capabilities {

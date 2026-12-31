@@ -58,14 +58,14 @@
 | 韻律 | 声の Plugin から分ける。抽出する Plugin（`cloud-prosody`）が自分の Ext に置き、声の Plugin が `read-ext` で読んで合成に使う。読めないとき、オフのとき、本文が変わったときは、声の Plugin の元の読みで合成する。抽出した Plugin がなくなっても Ext は残るので、声の Plugin の Script 設定からもまとめてオフにできる。クラウドが読めなかった行は本文と辞書の語と一緒に覚え、どちらかが変わるまで一括では送らない。声の Plugin は元の読みと韻律を当てた読みの両方を持ち、切り替えても人の編集を失わない |
 | Plugin の配布     | 区分は Built-in / Official / Verified / Third-party。Plugin ストアは GitHub Releases に置いた Catalog を読み、Wasm の SHA-256・ID・区分・版・Surface が Catalog と一致するときだけ入れる。Catalog にない Plugin のカテゴリは Surface から決める。Catalog は署名せず、HTTPS と GitHub を信頼する。取得できなくても、入っている Plugin はそのまま使える |
 | ストア外の Plugin  | URL かファイルから入れる。いつも Third-party として扱い、入れる前に警告する |
-| 更新            | アプリ本体と Plugin は、人が選んだときだけ PC とモバイルの両方から更新する。本体は署名を検証し、公開鍵がないビルドは更新を確認しない。更新しても Project と、PC ごとの設定・承認は変えない |
+| 更新            | アプリ本体と Plugin は、人が選んだときだけ PC とモバイルの両方から更新する。本体は署名を検証し、公開鍵がないビルドは更新を確認しない。更新しても Project と、PC ごとの設定・承認は変えない。Plugin の更新に失敗したら、旧版とその承認を残す |
 | Plugin の無効化と削除 | 無効にしても承認は残す。削除すると承認・設定・Plugin Data を消す。どちらも Persisted には触れない。Built-in Plugin は無効にはできるが、削除はできない |
 | Plugin の実行    | Rust で書く Wasm（Component Model / WIT）。開発テンプレートと Conformance Test を提供する                  |
 | Plugin の隔離   | Plugin は何も import しない。行を受け取り、要求をデータで返し、Host が検査して実行する。失敗した Plugin だけを止める |
 | Capability    | 外部アクセスは承認した範囲だけ。外部プログラムは既定で禁止し、Manifest で固定宣言して承認された Plugin だけ Host が代理実行する（シェルは経由しない）。Plugin が渡せるパスは Artifact などを置く Plugin 専用のフォルダの中だけで、Persisted は指せない。外部プログラムには起動に必要な環境変数だけを渡し、毎回新しい空のフォルダで始め、ファイルは絶対パスで渡す。シェルと、`env` のように別のプログラムを起動するものは宣言できず、インタープリタにはパスを渡せない（一覧にないものもあるので、承認の画面でも警告する）。承認する文字列には、見えない文字や並びを変える文字と、読み切れない量を許さない。すべての Plugin の Script の設定を扱うことと、ほかの Plugin の音声を読むことにも承認が要る |
 | HTTP 通信       | 接続先・メソッド・パスを Manifest で宣言し、Host が代理で送る。宣言できる接続先はこの PC の中だけで、ほかの PC へは人だけが変えられる。リダイレクトとプロキシには従わない。`https` は必要になったときに加える。Plugin の取得は Host 自身の通信で、ほかの PC への `https` だけを使う。開発用に Catalog をこの PC に置いたときだけ、この PC の `http` も使える |
 | クラウドの呼び出し | `call-cloud` で、公式のクラウドのパスを Manifest で宣言する。使えるのは Built-in と Official の Plugin だけで、台本の本文を送ることを承認の画面で伝える。Host がトークンを付けて代理で送り、Plugin にはトークンも接続先も見せない |
-| Plugin の承認    | Capability の宣言 1 つごとに承認し、PC ごとに保存する。聞き直すのは、宣言が増えたか変わったときだけ。ID と配布元の区分が一致しない Plugin と、ストア外から入れた Plugin には引き継がない |
+| Plugin の承認    | Capability の宣言 1 つごとに承認し、PC ごとに保存する。聞き直すのは、承認した範囲を超えるときだけで、狭くなった宣言は聞かない。更新で増えたときは、更新の直後に、増えた分と承認済みの分を分けて見せる。ID と配布元の区分が一致しない Plugin と、ストア外から入れた Plugin には引き継がない |
 | Plugin の識別    | ID と名前空間は、入っている Plugin の間で重ならない。`viiiv.` で始まる ID は公式の Plugin だけが使える |
 | Plugin の設定と一覧 | 接続先は人の設定として Host が承認と一緒に持つ。話者一覧など取り直せるものは Plugin Data に置く。どちらも Project に含めない。Plugin Data は PC の全 Project で共有するので、Script ごとのものは、Host が Project と Script から作る ID を鍵にする。Script の名前は別の Project と重なるので、表示とファイル名だけに使う |
 | Job の結果      | 始めたときから行が変わっていれば捨てる。同じ行の同じ Job は新しいほうだけを使う。Artifact の名前は入力から決め、同じ名前があれば作り直さない。接続先を変えたら Artifact と Plugin Data を分ける |
