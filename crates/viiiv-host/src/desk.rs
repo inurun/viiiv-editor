@@ -373,6 +373,14 @@ impl Desk {
     /// Closes every script, with all edits in its files.
     pub fn close(&self) {
         self.all_open().iter().for_each(|script| script.close());
+        self.stop_programs();
+    }
+
+    /// Ends the programs of the plugins, which would go on without the Host. Nothing can start one afterwards.
+    pub fn stop_programs(&self) {
+        if let Some(Ok(shelf)) = self.shelf.get() {
+            shelf.stop_programs();
+        }
     }
 
     /// The scripts that are in memory.

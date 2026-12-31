@@ -270,6 +270,7 @@ export const manager: Manager = {
     write<void>("approve_plugin", { plugin, shown }),
   revoke: (plugin) => write<void>("revoke_plugin", { plugin }),
   setOrigin: (plugin, endpoint, origin) => write<void>("set_origin", { plugin, endpoint, origin }),
+  setProgram: (plugin, program, path) => write<void>("set_program", { plugin, program, path }),
   setLogin: (plugin, endpoint, login) => write<void>("set_login", { plugin, endpoint, login }),
   reload: (plugin) => write<void>("reload_plugin", { plugin }),
 };

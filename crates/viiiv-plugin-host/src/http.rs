@@ -1,5 +1,4 @@
 use std::fmt;
-use std::fs;
 use std::net::{IpAddr, Ipv6Addr};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -13,13 +12,12 @@ use viiiv_core::ExtValue;
 
 use crate::bindings::exports::viiiv::plugin::api;
 use crate::error::{Error, Result};
-use crate::folder::{Place, is_inner_path, is_made, replace, resolve};
+use crate::folder::{MAX_SAVED_BYTES, Place, is_inner_path};
 use crate::text::Text;
 use crate::texts;
 
 const MAX_PATH_BYTES: usize = 256;
 const MAX_BODY_BYTES: u64 = 4 << 20;
-const MAX_SAVED_BYTES: u64 = 64 << 20;
 const MAX_REASON_CHARS: usize = 300;
 const MAX_VALUE_BYTES: usize = 256;
 const MAX_LOGIN_BYTES: usize = 256;
@@ -302,15 +300,12 @@ impl HttpCall {
             let bytes = self.send(limit, MAX_BODY_BYTES)?;
             return String::from_utf8(bytes).map_err(|error| texts::not_utf8(&error.to_string()));
         };
-        let file = place.create().and_then(|folder| resolve(&folder, path))?;
-        if !is_made(&file) {
+        if place.find(path)?.is_none() {
             let bytes = self.send(limit, MAX_SAVED_BYTES)?;
             if bytes.is_empty() {
                 return Err(texts::empty_response());
             }
-            file.parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| replace(&file, &[&bytes]))?;
+            place.write(path, &bytes)?;
         }
         Ok(String::new())
     }
@@ -401,6 +396,7 @@ impl HttpCall {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread::JoinHandle;

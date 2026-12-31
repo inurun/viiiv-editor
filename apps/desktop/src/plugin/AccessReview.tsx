@@ -10,16 +10,16 @@ import { ErrorText } from "../ui/Notice";
 
 export const Capabilities = ({
   capabilities,
-  endpoints,
+  plugin,
 }: {
   capabilities: Plugin["pending"];
-  endpoints: Plugin["endpoints"];
+  plugin: Plugin;
 }) => {
   const t = useWords();
   return (
     <ul className="box parts">
       {capabilities.map((capability) => {
-        const { verb, target, detail } = partsOf(t, capability, endpoints);
+        const { verb, target, detail } = partsOf(t, capability, plugin);
         return (
           <li className="part" key={JSON.stringify(capability)}>
             <span className="note">{verb}</span>
@@ -43,7 +43,7 @@ export function AccessDialog({
   "trigger" | "isOpen" | "onOpenChange"
 >) {
   const t = useWords();
-  const { id, name, version, tier, approved, pending, endpoints } = plugin;
+  const { id, name, version, tier, approved, pending } = plugin;
   const { manager } = useHost();
   const approve = useAction();
   const allow = () =>
@@ -59,12 +59,12 @@ export function AccessDialog({
       {tier === "third-party" && <p className="warning">{t.shop.thirdPartyWarning}</p>}
       {isUpdated && <p>{t.access.updatedNote}</p>}
       <h3>{isUpdated || approved.length > 0 ? t.access.titleNew : t.access.title}</h3>
-      <Capabilities capabilities={pending} endpoints={endpoints} />
+      <Capabilities capabilities={pending} plugin={plugin} />
       {runsCommand(pending) && <p role="alert">{t.access.commandWarning}</p>}
       {approved.length > 0 && (
         <>
           <h3>{t.access.allowedBefore}</h3>
-          <Capabilities capabilities={approved} endpoints={endpoints} />
+          <Capabilities capabilities={approved} plugin={plugin} />
         </>
       )}
       <p className="note">{t.access.savedNote}</p>

@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::manifest::{Folder, PluginId};
 
+/// What a server or a program may give for one file.
+pub(crate) const MAX_SAVED_BYTES: u64 = 64 << 20;
 pub(crate) const TEMPORARY: &str = "tmp";
 const ARTIFACTS: &str = "artifacts";
 const WINDOWS_DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
@@ -60,6 +62,12 @@ impl Place {
             refuse_link(&folder)?;
         }
         Ok(folder)
+    }
+
+    pub(crate) fn write(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        let file = resolve(&self.create()?, path)?;
+        file.parent().map_or(Ok(()), fs::create_dir_all)?;
+        replace(&file, &[bytes])
     }
 
     /// The file at `path`, if it is made.

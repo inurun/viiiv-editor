@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use std::path::Path;
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -144,6 +145,10 @@ const MAX_CAPABILITIES: usize = 32;
 const MAX_ROUTES: usize = 32;
 const MAX_ARGUMENTS: usize = 64;
 const MAX_CHOICES: usize = 64;
+const MAX_PLACES: usize = 8;
+const MAX_PAUSE_MS: u32 = 60_000;
+const MAX_LIMIT_MS: u32 = 300_000;
+const MAX_ATTEMPTS: u32 = 5;
 const MAX_ARGUMENT_CHARS: usize = 500;
 const MAX_NAME_BYTES: usize = 100;
 const MAX_SHORTCUTS: usize = 32;
@@ -219,21 +224,39 @@ pub enum Argument {
     Literal(String),
     Choice(Vec<String>),
     Path,
+    /// What the argument starts with.
+    Text(String),
+    Output,
+}
+
+/// For a program that runs only once at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Turns {
+    pub pause_ms: u32,
+    pub limit_ms: u32,
+    pub idle_ms: u32,
+    pub attempts: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Command {
     pub name: String,
     pub program: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<String>,
     pub args: Vec<Argument>,
     pub folder: Folder,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turns: Option<Turns>,
 }
 
 impl Command {
+    /// `turns` give a plugin nothing that a person would have to allow.
     fn covers(&self, other: &Self) -> bool {
         let is_same = self.name == other.name
             && self.program == other.program
             && self.folder == other.folder
+            && other.places.iter().all(|it| self.places.contains(it))
             && self.args.len() == other.args.len();
         let mut args = self.args.iter().zip(&other.args);
         is_same && args.all(|(old, new)| old.covers(new))
@@ -243,7 +266,9 @@ impl Command {
         let Self {
             name,
             program,
+            places,
             args,
+            turns,
             ..
         } = self;
         let invalid = |what: String| Err(Error::InvalidManifest(what));
@@ -253,14 +278,48 @@ impl Command {
         if !is_bare_name(program) || is_shell(program) || is_one_of(&LAUNCHERS, program) {
             return invalid(format!("program {program:?}"));
         }
+        if places.len() > MAX_PLACES || !places.iter().all(|place| is_place_of(program, place)) {
+            return invalid(format!("places of {program:?}"));
+        }
+        if !turns.as_ref().is_none_or(Turns::is_valid) {
+            return invalid(format!("turns of {name:?}"));
+        }
         if args.len() > MAX_ARGUMENTS || !args.iter().all(Argument::is_readable) {
             return invalid(format!("arguments of {name:?}"));
         }
-        // The plugin could write the file first, so it would run code that nobody has approved.
-        if args.contains(&Argument::Path) && is_one_of(&INTERPRETERS, program) {
-            return invalid(format!("{program:?} would run any file"));
+        if args.iter().filter(|it| **it == Argument::Output).count() > 1 {
+            return invalid(format!("outputs of {name:?}"));
+        }
+        if !self.may_be(program) {
+            return invalid(format!("{program:?} would run anything"));
         }
         Ok(())
+    }
+
+    /// Whether the command does no more than it says if the program is one with this file name.
+    pub(crate) fn may_be(&self, program: &str) -> bool {
+        // The plugin could write the file first, so it would run code that nobody has approved.
+        let takes_any = |it: &Argument| matches!(it, Argument::Path | Argument::Text(_));
+        let is_open = self.args.iter().any(takes_any);
+        !is_shell(program)
+            && !is_one_of(&LAUNCHERS, program)
+            && !(is_open && is_one_of(&INTERPRETERS, program))
+    }
+
+    /// Where the program is on this PC, unless it is in `PATH`.
+    pub fn usual_place(&self) -> Option<&Path> {
+        let mut places = self.places.iter().map(Path::new);
+        // A path for another system would be a relative one here.
+        places.find(|place| place.is_absolute() && place.is_file())
+    }
+}
+
+impl Turns {
+    fn is_valid(&self) -> bool {
+        self.pause_ms <= MAX_PAUSE_MS
+            && (1..=MAX_LIMIT_MS).contains(&self.limit_ms)
+            && (1..=MAX_LIMIT_MS).contains(&self.idle_ms)
+            && (1..=MAX_ATTEMPTS).contains(&self.attempts)
     }
 }
 
@@ -278,7 +337,9 @@ impl Argument {
         match self {
             Self::Literal(text) => is_shown(text),
             Self::Choice(texts) => texts.len() <= MAX_CHOICES && texts.iter().all(is_shown),
-            Self::Path => true,
+            // Otherwise a value could be read as an option of its own.
+            Self::Text(start) => is_shown(start) && start.len() > 1 && start.ends_with('='),
+            Self::Path | Self::Output => true,
         }
     }
 }
@@ -307,7 +368,7 @@ impl Capability {
         }
     }
 
-    pub(crate) fn command(&self) -> Option<&Command> {
+    pub fn command(&self) -> Option<&Command> {
         match self {
             Self::RunCommand(command) => Some(command),
             Self::ReadExt(_)
@@ -350,9 +411,14 @@ impl fmt::Display for Capability {
             Self::RunCommand(Command {
                 name,
                 program,
+                places,
                 args,
                 folder,
-            }) => write!(f, "run-command {name}: {program} {args:?} in {folder:?}"),
+                turns: _,
+            }) => {
+                write!(f, "run-command {name}: {program} {args:?} in {folder:?}")?;
+                places.iter().try_for_each(|place| write!(f, " or {place}"))
+            }
             Self::ConnectHttp(Endpoint {
                 name,
                 origin,
@@ -598,11 +664,18 @@ impl TryFrom<api::Capability> for Capability {
             api::Capability::RunCommand(command) => Self::RunCommand(Command {
                 name: command.name,
                 program: command.program,
+                places: command.places,
                 args: command.args.into_iter().map(Argument::from).collect(),
                 folder: match command.folder {
                     api::Folder::Artifacts => Folder::Artifacts,
                     api::Folder::PluginData => Folder::PluginData,
                 },
+                turns: command.turns.map(|turns| Turns {
+                    pause_ms: turns.pause_ms,
+                    limit_ms: turns.limit_ms,
+                    idle_ms: turns.idle_ms,
+                    attempts: turns.attempts,
+                }),
             }),
             api::Capability::ConnectHttp(endpoint) => Self::ConnectHttp(Endpoint {
                 name: endpoint.name,
@@ -622,6 +695,8 @@ impl From<api::Argument> for Argument {
             api::Argument::Literal(value) => Self::Literal(value),
             api::Argument::Choice(values) => Self::Choice(values),
             api::Argument::Path => Self::Path,
+            api::Argument::Text(start) => Self::Text(start),
+            api::Argument::Output => Self::Output,
         }
     }
 }
@@ -654,6 +729,25 @@ fn is_bare_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+/// A full path on macOS, Linux or a drive of Windows. One of another PC would send it the credentials of this user on Windows.
+fn is_place_of(program: &str, place: &str) -> bool {
+    let is_drive = |c: char| c.is_ascii_alphabetic();
+    let (separator, inner) = match place.strip_prefix('/') {
+        Some(inner) => ('/', Some(inner)),
+        None => (
+            '\\',
+            place
+                .strip_prefix(is_drive)
+                .and_then(|it| it.strip_prefix(":\\")),
+        ),
+    };
+    let Some(inner) = inner.filter(|_| is_shown(place, MAX_ARGUMENT_CHARS)) else {
+        return false;
+    };
+    let file = inner.rsplit(separator).next().unwrap_or_default();
+    inner.split(separator).all(is_portable_name) && stem(file) == stem(program)
 }
 
 fn stem(program: &str) -> String {
@@ -692,8 +786,10 @@ mod tests {
             capabilities: vec![api::Capability::RunCommand(api::Command {
                 name: "run".into(),
                 program: program.into(),
+                places: Vec::new(),
                 args: Vec::new(),
                 folder: api::Folder::Artifacts,
+                turns: None,
             })],
             shortcuts: Vec::new(),
         }
@@ -759,6 +855,60 @@ mod tests {
             command.args = args;
         }
         Manifest::try_from(manifest)
+    }
+
+    #[test]
+    fn a_command_names_where_its_program_is_and_how_it_takes_turns() {
+        let with = |change: &dyn Fn(&mut api::Command)| {
+            let mut manifest = declared("talk");
+            if let api::Capability::RunCommand(command) = &mut manifest.capabilities[0] {
+                change(command);
+            }
+            Manifest::try_from(manifest).is_ok()
+        };
+        let place = |place: &str| with(&|it| it.places = vec![place.into()]);
+        for good in [
+            "/Applications/talk.app/Contents/MacOS/talk",
+            r"C:\Program Files\TALK\talk.exe",
+        ] {
+            assert!(place(good), "{good}");
+        }
+        for bad in [
+            "talk",
+            "bin/talk",
+            "/bin/sh",
+            "/a/../talk",
+            "//pc/talk",
+            r"\\pc\share\talk.exe",
+            r"C:talk.exe",
+            r"C:\a/talk.exe",
+            "/a/talk/",
+            "/a\u{202e}/talk",
+        ] {
+            assert!(!place(bad), "{bad}");
+        }
+        let turns = |pause_ms, limit_ms, attempts| {
+            let turns = api::Turns {
+                pause_ms,
+                limit_ms,
+                idle_ms: limit_ms,
+                attempts,
+            };
+            with(&|it| it.turns = Some(turns))
+        };
+        assert!(turns(1_000, 20_000, 3));
+        assert!(!turns(60_001, 1, 1) && !turns(0, 0, 1) && !turns(0, 300_001, 1));
+        assert!(!turns(0, 1, 0) && !turns(0, 1, 6));
+        let args = |args: &[api::Argument]| with(&|it| it.args = args.to_vec());
+        let text = |start: &str| api::Argument::Text(start.into());
+        assert!(args(&[
+            text("--say="),
+            text("--name="),
+            api::Argument::Output
+        ]));
+        assert!(!args(&[text("")]) && !args(&[text("=")]) && !args(&[text("--say")]));
+        assert!(!args(&[api::Argument::Output, api::Argument::Output]));
+        assert!(declared_with("python3", vec![text("-c=")]).is_err());
     }
 
     #[test]

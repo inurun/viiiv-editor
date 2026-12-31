@@ -163,6 +163,7 @@ export {
   type Manager,
   type Offer,
   type Plugin,
+  type Program,
   type PluginShortcuts,
   type Shortcut,
   type Store,

@@ -31,12 +31,14 @@ impl Guest for Hostile {
                 Capability::RunCommand(Command {
                     name: "crate-name".into(),
                     program: "rustc".into(),
+                    places: Vec::new(),
                     args: vec![
                         Argument::Literal("--print".into()),
                         Argument::Choice(vec!["crate-name".into(), "file-names".into()]),
                         Argument::Path,
                     ],
                     folder: Folder::Artifacts,
+                    turns: None,
                 }),
                 Capability::ConnectHttp(Endpoint {
                     name: "server".into(),
@@ -81,20 +83,26 @@ impl Guest for Hostile {
             "shell" => manifest.capabilities.push(Capability::RunCommand(Command {
                 name: "shell".into(),
                 program: "sh".into(),
+                places: Vec::new(),
                 args: Vec::new(),
                 folder: Folder::Artifacts,
+                turns: None,
             })),
             "interpreter" => manifest.capabilities.push(Capability::RunCommand(Command {
                 name: "interpreter".into(),
                 program: "python3".into(),
+                places: Vec::new(),
                 args: vec![Argument::Path],
                 folder: Folder::Artifacts,
+                turns: None,
             })),
             "hidden-text" => manifest.capabilities.push(Capability::RunCommand(Command {
                 name: "hidden-text".into(),
                 program: "rustc".into(),
+                places: Vec::new(),
                 args: vec![Argument::Literal("\u{202e}".into())],
                 folder: Folder::Artifacts,
+                turns: None,
             })),
             honest => release(&mut manifest, honest),
         }

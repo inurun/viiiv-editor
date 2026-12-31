@@ -88,6 +88,7 @@ const plugin = {
   approved: [],
   pending: [],
   endpoints: [],
+  programs: [],
   update: null,
   movedTo: null,
 };

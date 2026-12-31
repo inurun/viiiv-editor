@@ -136,7 +136,7 @@ function PluginDetail({
   const t = useWords();
   const { id, version, tier, surfaces, isEnabled } = plugin;
   const [name, description] = [t.say(plugin.name), t.say(plugin.description)];
-  const { approved, pending, endpoints, update, movedTo } = plugin;
+  const { approved, pending, endpoints, programs, update, movedTo } = plugin;
   const { manager } = useHost();
   const change = useAction();
   return (
@@ -187,7 +187,7 @@ function PluginDetail({
               {t.access.revoke}
             </Button>
           )}
-          {approved.length > 0 && <Capabilities capabilities={approved} endpoints={endpoints} />}
+          {approved.length > 0 && <Capabilities capabilities={approved} plugin={plugin} />}
         </li>
         {isEnabled &&
           endpoints.map(({ name: endpoint, origin, declared }) => (
@@ -208,6 +208,29 @@ function PluginDetail({
                   label={endpoint}
                   name="origin"
                   placeholder={declared}
+                />
+              </form>
+            </li>
+          ))}
+        {isEnabled &&
+          programs.map(({ name: program, usual, chosen }) => (
+            <li key={`${program} ${chosen}`}>
+              <span className="grow">{t.plugin.program(program)}</span>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const input = String(new FormData(event.currentTarget).get("program")).trim();
+                  change.mutate(() => manager.setProgram(id, program, input === "" ? null : input));
+                }}
+              >
+                <TextField
+                  defaultValue={chosen ?? ""}
+                  end={<Button type="submit">{t.change}</Button>}
+                  isLabelHidden
+                  label={t.plugin.program(program)}
+                  name="program"
+                  placeholder={usual ?? t.plugin.programHint}
+                  spellCheck={false}
                 />
               </form>
             </li>

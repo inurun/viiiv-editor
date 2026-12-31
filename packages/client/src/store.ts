@@ -13,8 +13,17 @@ export type Capability =
       "run-command": {
         name: string;
         program: string;
-        args: ({ literal: string } | { choice: string[] } | "path")[];
+        places?: string[];
+        args: (
+          | { literal: string }
+          | { choice: string[] }
+          // What the argument starts with.
+          | { text: string }
+          | "path"
+          | "output"
+        )[];
         folder: "artifacts" | "plugin-data";
+        turns?: { pause_ms: number; limit_ms: number; idle_ms: number; attempts: number };
       };
     }
   | {
@@ -44,6 +53,14 @@ export type Endpoint = {
   origin: string;
   // Only if the server wants one. The password never leaves the Host.
   login: { user: string | null } | null;
+};
+
+// A program that a plugin runs.
+export type Program = {
+  name: string;
+  // Where it is on the PC if nobody has chosen another. Null if that is not known.
+  usual: string | null;
+  chosen: string | null;
 };
 
 export type Login = { user: string; password: string };
@@ -80,6 +97,7 @@ export type Plugin = {
   approved: Capability[];
   pending: Capability[];
   endpoints: Endpoint[];
+  programs: Program[];
   update: Offer | null;
   // The store has it in this other tier, which is no update.
   movedTo: Tier | null;
@@ -117,6 +135,8 @@ export type Manager = {
   approve: (plugin: string, shown: Capability[]) => Promise<void>;
   revoke: (plugin: string) => Promise<void>;
   setOrigin: (plugin: string, endpoint: string, origin: string | null) => Promise<void>;
+  // Null goes back to the declared one.
+  setProgram: (plugin: string, program: string, path: string | null) => Promise<void>;
   // For the server that is in use now. Null forgets it.
   setLogin: (plugin: string, endpoint: string, login: Login | null) => Promise<void>;
   reload: (plugin: string) => Promise<void>;

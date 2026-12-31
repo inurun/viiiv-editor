@@ -1,15 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::folder::replace_private;
+use crate::folder::{is_portable_name, replace_private};
 use crate::http::{Endpoint, Login, Origin};
-use crate::manifest::{Capability, Manifest, PluginId, Tier};
+use crate::manifest::{Capability, Command, Manifest, PluginId, Tier};
+use crate::text::Text;
 use crate::texts;
 
 const SCOPE_BYTES: usize = 8;
@@ -21,6 +22,63 @@ pub struct Grant {
     /// Servers that a person chose instead of the declared ones, by endpoint name.
     pub origins: BTreeMap<String, Origin>,
     pub logins: BTreeMap<String, ServerLogin>,
+    /// Programs that a person chose instead of the declared ones, by name.
+    pub programs: BTreeMap<String, ProgramPath>,
+}
+
+/// The full path of a program on this PC.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ProgramPath(String);
+
+impl ProgramPath {
+    pub fn path(&self) -> &Path {
+        Path::new(&self.0)
+    }
+
+    /// The program that `input` names, which has to be one that all of `commands` may run.
+    fn find(input: &str, name: &str, commands: &[&Command]) -> Result<Self> {
+        let mut found = Self::try_from(input.trim().to_owned()).map_err(Error::Denied)?;
+        // macOS shows an app as one file, but the program is in it.
+        if found.path().extension().is_some_and(|it| it == "app") {
+            let inner = found.path().join("Contents/MacOS").join(name);
+            found = Self(inner.display().to_string());
+        }
+        let path = found.path();
+        if !path.is_file() {
+            return Err(Error::Denied(texts::not_a_program_path()));
+        }
+        // A link can have another name than what it leads to.
+        for path in [path, &path.canonicalize()?] {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            if !commands.iter().all(|command| command.may_be(&file)) {
+                return Err(Error::Denied(texts::program_refused()));
+            }
+        }
+        Ok(found)
+    }
+}
+
+impl TryFrom<String> for ProgramPath {
+    type Error = Text;
+
+    fn try_from(text: String) -> std::result::Result<Self, Text> {
+        let path = Path::new(&text);
+        // Even looking at a path of another PC would send it the credentials of this user on Windows.
+        let is_remote = text.starts_with("//") || text.starts_with(r"\\");
+        let file = path.file_name().and_then(|name| name.to_str());
+        if path.is_absolute() && !is_remote && file.is_some_and(is_portable_name) {
+            Ok(Self(text))
+        } else {
+            Err(texts::not_a_program_path())
+        }
+    }
+}
+
+impl From<ProgramPath> for String {
+    fn from(path: ProgramPath) -> Self {
+        path.0
+    }
 }
 
 /// A login is for one server only, so that no other one is ever told of it.
@@ -36,7 +94,7 @@ impl Grant {
         (kept.origin == *origin).then_some(&kept.login)
     }
 
-    /// Names the servers in use, or nothing while all are the declared ones.
+    /// Names the servers and programs in use, or nothing while all are the declared ones.
     pub(crate) fn scope(&self, manifest: &Manifest) -> Option<String> {
         let mut hasher = Sha256::new();
         let mut is_changed = false;
@@ -50,6 +108,10 @@ impl Grant {
                 is_changed = true;
                 hasher.update(format!("{name} {chosen}\n"));
             }
+        }
+        for (name, chosen) in &self.programs {
+            is_changed = true;
+            hasher.update(format!("{name} {}\n", chosen.0));
         }
         let hash = hasher.finalize();
         let hash = hash.iter().take(SCOPE_BYTES);
@@ -67,6 +129,8 @@ struct Choice {
     origins: BTreeMap<String, Origin>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     logins: BTreeMap<String, ServerLogin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    programs: BTreeMap<String, ProgramPath>,
 }
 
 fn enabled() -> bool {
@@ -211,12 +275,38 @@ impl Settings {
         })
     }
 
+    /// No path goes back to the declared program.
+    pub fn set_program(
+        &mut self,
+        manifest: &Manifest,
+        program: &str,
+        path: Option<&str>,
+    ) -> Result<()> {
+        let commands = manifest.capabilities.iter().filter_map(Capability::command);
+        let commands: Vec<_> = commands.filter(|it| it.program == program).collect();
+        if commands.is_empty() {
+            return Err(Error::Denied(texts::unknown_program(program)));
+        }
+        if !self.is_enabled(manifest) {
+            return Err(Error::Denied(texts::not_enabled(manifest.id.as_str())));
+        }
+        let path = path.map(|path| ProgramPath::find(path, program, &commands));
+        let path = path.transpose()?;
+        self.change(manifest, |choice| {
+            match path {
+                Some(path) => choice.programs.insert(program.to_owned(), path),
+                None => choice.programs.remove(program),
+            };
+        })
+    }
+
     pub fn grant(&self, manifest: &Manifest) -> Grant {
         let choice = self.choice(manifest);
         choice.map_or_else(Grant::default, |choice| Grant {
             approved: choice.allowed(&manifest.capabilities),
             origins: choice.origins.clone(),
             logins: choice.logins.clone(),
+            programs: choice.programs.clone(),
         })
     }
 
@@ -237,6 +327,7 @@ impl Settings {
             approved: BTreeSet::new(),
             origins: BTreeMap::new(),
             logins: BTreeMap::new(),
+            programs: BTreeMap::new(),
         });
         change(&mut choice);
         let mut logins = std::mem::take(&mut choice.logins);
@@ -244,6 +335,13 @@ impl Settings {
         choice.logins = logins;
         // An approval for an older declaration must not come back with an older version.
         choice.approved = choice.allowed(&manifest.capabilities);
+        // A newer version may do with a program what the person has not chosen it for.
+        choice.programs.retain(|name, path| {
+            let commands = manifest.capabilities.iter().filter_map(Capability::command);
+            let mut commands = commands.filter(|it| it.program == *name).peekable();
+            let file = path.path().file_name().unwrap_or_default();
+            commands.peek().is_some() && commands.all(|it| it.may_be(&file.to_string_lossy()))
+        });
         let mut choices = self.choices.clone();
         choices.insert(manifest.id.clone(), choice);
         self.save(choices)
@@ -454,6 +552,66 @@ mod tests {
         fs::write(&path, "{").unwrap();
         let settings = Settings::open(path).unwrap();
         assert_eq!(settings.pending(&manifest).len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_person_chooses_only_a_program_that_the_plugin_could_have_declared() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path.display().to_string()
+        };
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::open(path.clone()).unwrap();
+        let command = r#"{"run-command":{"name":"a","program":"talk","args":[{"text":"--say="}],"folder":"artifacts"}}"#;
+        let mut manifest = manifest("official", "viiiv.test", &[]);
+        manifest.capabilities = [serde_json::from_str(command).unwrap()].into();
+        let good = file("my talk 2");
+        assert!(
+            settings
+                .set_program(&manifest, "talk", Some(&good))
+                .is_err()
+        );
+        settings.approve(&manifest, &manifest.capabilities).unwrap();
+        assert_eq!(settings.grant(&manifest).scope(&manifest), None);
+
+        symlink("/bin/sh", dir.path().join("link")).unwrap();
+        let link = dir.path().join("link").display().to_string();
+        let missing = dir.path().join("missing").display().to_string();
+        let folder = dir.path().display().to_string();
+        let refused = [file("bash"), file("env"), file("python3"), file("a.bat")];
+        let others = [link, missing, folder].into_iter().chain(refused);
+        for bad in others.chain(["talk", "../talk", "//pc/talk", r"\\pc\talk", ""].map(Into::into))
+        {
+            assert!(
+                settings.set_program(&manifest, "talk", Some(&bad)).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            settings
+                .set_program(&manifest, "other", Some(&good))
+                .is_err()
+        );
+
+        settings
+            .set_program(&manifest, "talk", Some(&good))
+            .unwrap();
+        let grant = Settings::open(path).unwrap().grant(&manifest);
+        assert_eq!(grant.programs["talk"].0, good);
+        assert!(grant.scope(&manifest).is_some());
+        assert_eq!(settings.pending(&manifest).len(), 0);
+        let app = file("Talk.app/Contents/MacOS/talk");
+        let shown = app.strip_suffix("/Contents/MacOS/talk");
+        settings.set_program(&manifest, "talk", shown).unwrap();
+        assert_eq!(settings.grant(&manifest).programs["talk"].0, app);
+        settings.set_program(&manifest, "talk", None).unwrap();
+        assert!(settings.grant(&manifest).programs.is_empty());
     }
 
     #[test]

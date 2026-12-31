@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::async_runtime::spawn_blocking;
 use tauri::ipc::{Channel, Invoke, Response};
-use tauri::{AppHandle, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent};
 use viiiv_core::{Edit, FieldEdit, Kind, RowId, Time, Ver};
 use viiiv_host::{
     Account, AccountView, App, Assets, Chosen, Claim, Desk, ExportView, Heard, Keybindings, Match,
@@ -744,6 +744,18 @@ fn set_origin(
 }
 
 #[tauri::command(async)]
+fn set_program(
+    desk: Managed,
+    plugin: PluginId,
+    program: String,
+    path: Option<String>,
+) -> Reported<()> {
+    desk.decide(&plugin, |settings, manifest| {
+        settings.set_program(manifest, &program, path.as_deref())
+    })
+}
+
+#[tauri::command(async)]
 fn set_login(
     desk: Managed,
     plugin: PluginId,
@@ -987,6 +999,7 @@ fn commands() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         approve_plugin,
         revoke_plugin,
         set_origin,
+        set_program,
         set_login,
         reload_plugin,
         remote,
@@ -1091,5 +1104,13 @@ fn main() -> tauri::Result<()> {
             invoke.resolver.reject(texts::not_for_window());
             true
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            if let RunEvent::Exit = event
+                && let Some(desk) = app.try_state::<Arc<Desk>>()
+            {
+                desk.stop_programs();
+            }
+        });
+    Ok(())
 }

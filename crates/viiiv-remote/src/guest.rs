@@ -1556,6 +1556,13 @@ impl Keeper {
                 let origin = origin.map(Origin::try_from).transpose()?;
                 settings.set_origin(manifest, &endpoint, origin)
             }),
+            Manage::SetProgram {
+                plugin,
+                program,
+                path,
+            } => desk.decide(&plugin, |settings, manifest| {
+                settings.set_program(manifest, &program, path.as_deref())
+            }),
             Manage::SetLogin {
                 plugin,
                 endpoint,

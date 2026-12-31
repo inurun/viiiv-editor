@@ -17,6 +17,7 @@ import {
 } from "../src/store.ts";
 
 const t = wordsOf("en");
+const unchanged = { endpoints: [], programs: [] };
 
 test("a command is shown with every argument and stands out", () => {
   const command: Capability = {
@@ -28,20 +29,42 @@ test("a command is shown with every argument and stands out", () => {
     },
   };
   assert.equal(
-    describe(t, command, []),
+    describe(t, command, unchanged),
     'Run ffmpeg "-i x" <a file in the Plugin’s own folder of the Project> <"wav" or "mp3">',
   );
   assert.equal(
-    partsOf(t, command, []).detail,
-    describe(t, command, []).slice("Run ffmpeg ".length),
+    partsOf(t, command, unchanged).detail,
+    describe(t, command, unchanged).slice("Run ffmpeg ".length),
   );
   assert.equal(
-    describe(wordsOf("ja"), command, []),
+    describe(wordsOf("ja"), command, unchanged),
     'ffmpeg "-i x" <プロジェクト内にあるプラグイン専用フォルダーのファイル> <"wav" または "mp3"> を実行する',
   );
   assert.equal(runsCommand([{ "read-ext": "pitch" }, command]), true);
   assert.equal(runsCommand([{ "read-ext": "pitch" }, "read-voices"]), false);
-  assert.equal(describe(t, "read-voices", []), "Read audio made by other Plugins");
+  assert.equal(describe(t, "read-voices", unchanged), "Read audio made by other Plugins");
+});
+
+test("a program is shown with where it is looked for, or with what a person chose", () => {
+  const command: Capability = {
+    "run-command": {
+      name: "speak",
+      program: "talk",
+      places: ["/a/talk", "C:\\a\\talk.exe"],
+      args: [{ text: "--say=" }, "output"],
+      folder: "artifacts",
+    },
+  };
+  const file = "<a file in the Plugin’s own folder of the Project>";
+  assert.equal(
+    describe(t, command, unchanged),
+    `Run talk (from /a/talk or C:\\a\\talk.exe if it is there) --say=<any text> ${file}`,
+  );
+  const programs = [{ name: "talk", usual: null, chosen: "/b/other" }];
+  assert.equal(
+    describe(t, command, { ...unchanged, programs }),
+    `Run /b/other (was talk) --say=<any text> ${file}`,
+  );
 });
 
 test("a server that a person changed is shown with the declared one", () => {
@@ -50,16 +73,25 @@ test("a server that a person changed is shown with the declared one", () => {
     "connect-http": { name: "engine", origin: declared, routes: [{ method: "GET", path: "/a" }] },
   };
   const endpoint = { name: "engine", declared, origin: declared, login: null };
-  assert.equal(describe(t, http, [endpoint]), `Connect to ${declared} (GET /a)`);
+  assert.equal(
+    describe(t, http, { ...unchanged, endpoints: [endpoint] }),
+    `Connect to ${declared} (GET /a)`,
+  );
   const origin = "http://192.0.2.1:50021";
   assert.equal(
-    describe(t, http, [{ ...endpoint, origin }]),
+    describe(t, http, {
+      ...unchanged,
+      endpoints: [{ ...endpoint, origin }],
+    }),
     `Connect to ${origin} (was ${declared}) (GET /a)`,
   );
   const guarded: Capability = {
     "connect-http": { ...http["connect-http"], has_login: true },
   };
-  assert.match(describe(t, guarded, [endpoint]), /\(GET \/a\)\. .*password/);
+  assert.match(
+    describe(t, guarded, { ...unchanged, endpoints: [endpoint] }),
+    /\(GET \/a\)\. .*password/,
+  );
 });
 
 const offer = (tier: Tier): Offer => ({
@@ -130,8 +162,8 @@ test("offers are grouped from the most to the least trusted", () => {
 test("what is sent to the cloud is told before a person allows it", () => {
   const cloud: Capability = { "call-cloud": ["/v1/typo/check"] };
   assert.equal(
-    describe(t, cloud, []),
+    describe(t, cloud, unchanged),
     "Send text of this Script to the viiiv Cloud with your account (/v1/typo/check). Guests who can edit this Script can use it too",
   );
-  assert.match(partsOf(t, cloud, []).detail, /^Guests who can edit/);
+  assert.match(partsOf(t, cloud, unchanged).detail, /^Guests who can edit/);
 });

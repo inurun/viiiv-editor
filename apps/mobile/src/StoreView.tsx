@@ -14,6 +14,7 @@ import {
   type Manager,
   type Offer,
   type Plugin,
+  type Program,
 } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import type { RemoteHost } from "@viiiv/remote";
@@ -93,7 +94,7 @@ const Allowed = ({ plugin, title }: { plugin: Plugin; title: string }) => {
       <Text style={styles.detail}>{title}</Text>
       {plugin.approved.map((capability) => (
         <Text key={JSON.stringify(capability)} style={styles.detail}>
-          • {describe(t, capability, plugin.endpoints)}
+          • {describe(t, capability, plugin)}
         </Text>
       ))}
     </View>
@@ -297,7 +298,7 @@ export function Approval({
         {isUpdated || plugin.approved.length > 0 ? t.access.titleNew : t.mobile.neededAccess}
       </Text>
       {plugin.pending.map((capability) => (
-        <Text key={JSON.stringify(capability)}>• {describe(t, capability, plugin.endpoints)}</Text>
+        <Text key={JSON.stringify(capability)}>• {describe(t, capability, plugin)}</Text>
       ))}
       {runsCommand(plugin.pending) && (
         <Text accessibilityRole="alert" style={styles.warning}>
@@ -325,7 +326,7 @@ function Installed({
 }) {
   const t = useWords();
   const change = useAction();
-  const { id, tier, version, isEnabled, approved, endpoints, update, movedTo } = plugin;
+  const { id, tier, version, isEnabled, approved, endpoints, programs, update, movedTo } = plugin;
   return (
     <View style={styles.item}>
       <Text>
@@ -374,6 +375,14 @@ function Installed({
             // A new field shows the origin that the Host made of the input.
             key={`${endpoint.name} ${endpoint.origin}`}
             set={(origin) => change.run(() => manager.setOrigin(id, endpoint.name, origin))}
+          />
+        ))}
+      {isEnabled &&
+        programs.map((program) => (
+          <ProgramField
+            key={`${program.name} ${program.chosen}`}
+            program={program}
+            set={(path) => change.run(() => manager.setProgram(id, program.name, path))}
           />
         ))}
       {isEnabled &&
@@ -467,6 +476,36 @@ function Origin({ endpoint, set }: { endpoint: Endpoint; set: (origin: string | 
         disabled={input.trim() === origin}
         onPress={() => set(input.trim() === "" ? null : input.trim())}
         title={t.mobile.changeAddress}
+      />
+    </View>
+  );
+}
+
+function ProgramField({
+  program: { name, usual, chosen },
+  set,
+}: {
+  program: Program;
+  set: (path: string | null) => void;
+}) {
+  const t = useWords();
+  const [input, setInput] = useState(chosen ?? "");
+  return (
+    <View>
+      <Text style={styles.detail}>{t.plugin.program(name)}</Text>
+      <TextInput
+        accessibilityLabel={t.plugin.program(name)}
+        autoCapitalize="none"
+        autoCorrect={false}
+        onChangeText={setInput}
+        placeholder={usual ?? t.plugin.programHint}
+        style={styles.input}
+        value={input}
+      />
+      <Button
+        disabled={input.trim() === (chosen ?? "")}
+        onPress={() => set(input.trim() === "" ? null : input.trim())}
+        title={t.mobile.changeProgram}
       />
     </View>
   );

@@ -11,6 +11,7 @@ use wasmtime::{Config, Engine};
 use crate::bindings::PluginPre;
 use crate::cache::{Cache, WasmHash};
 use crate::clock::Clock;
+use crate::command::Programs;
 use crate::error::{Error, Result};
 use crate::folder::Folders;
 use crate::manifest::{Manifest, Tier};
@@ -101,6 +102,7 @@ impl Installed {
 pub struct Runtime {
     machine: Arc<Machine>,
     cache: Cache,
+    programs: Arc<Programs>,
 }
 
 impl Runtime {
@@ -111,12 +113,18 @@ impl Runtime {
         let engine = Engine::new(&config).map_err(invalid)?;
         Ok(Self {
             cache: Cache::open(cache_dir, &engine)?,
+            programs: Arc::default(),
             machine: Arc::new(Machine {
                 clock: Clock::start(engine.clone(), limits.time)?,
                 engine,
                 limits,
             }),
         })
+    }
+
+    /// Ends the programs that plugins run, and lets them start no other.
+    pub fn stop_programs(&self) {
+        self.programs.stop();
     }
 
     /// Deletes the cache of every plugin that is not in `used`.
@@ -177,6 +185,7 @@ impl Runtime {
             manifest,
             folders,
             script_id,
+            programs: self.programs.clone(),
         };
         Plugin::start(self.machine.clone(), component, access)
     }

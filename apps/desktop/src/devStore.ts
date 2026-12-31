@@ -37,6 +37,7 @@ type Held = {
   approved: string[];
   // Only if a person has changed it.
   origin: string | null;
+  program: string | null;
   user: string | null;
 };
 
@@ -217,6 +218,7 @@ const hold = (made: Release, isSideloaded = false): Held => ({
   isEnabled: true,
   approved: [],
   origin: null,
+  program: null,
   user: null,
 });
 
@@ -266,7 +268,7 @@ function offered(): Release[] {
 }
 
 function view(plugin: Held): Plugin {
-  const { release: made, isSideloaded, isEnabled, origin, user } = plugin;
+  const { release: made, isSideloaded, isEnabled, origin, program, user } = plugin;
   const { capabilities } = made.behavior;
   const update = offered().find(({ id, version }) => id === made.id && version > made.version);
   return {
@@ -288,6 +290,15 @@ function view(plugin: Held): Plugin {
       const { name, origin: declared, has_login } = capability["connect-http"];
       return [{ name, declared, origin: origin ?? declared, login: has_login ? { user } : null }];
     }),
+    programs: [
+      ...new Map(
+        capabilities.flatMap((capability) => {
+          if (typeof capability !== "object" || !("run-command" in capability)) return [];
+          const { program: name, places } = capability["run-command"];
+          return [[name, { name, usual: places?.[0] ?? null, chosen: program }] as const];
+        }),
+      ).values(),
+    ],
     update: update ? offerOf(update) : null,
     movedTo: null,
   };
@@ -309,6 +320,7 @@ type Args = {
   isEnabled: boolean;
   shown: Capability[];
   origin: string | null;
+  path: string | null;
   login: Login | null;
   version: string;
   changed: () => void;
@@ -385,6 +397,15 @@ const commands: Record<string, (args: Args) => void | Promise<void>> = {
       );
     }
     Object.assign(get(plugin), { origin, user: null });
+  },
+  set_program({ plugin, path }) {
+    if (path !== null && !/^(\/|[A-Z]:\\)/.test(path)) {
+      throw both(
+        "enter the full path of a program on this PC",
+        "この PC にあるプログラムの絶対パスを入力してください",
+      );
+    }
+    get(plugin).program = path;
   },
   set_login({ plugin, login }) {
     get(plugin).user = login?.user ?? null;

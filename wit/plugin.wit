@@ -1,4 +1,4 @@
-package viiiv:plugin@0.7.0;
+package viiiv:plugin@0.8.0;
 
 /// Plugins import nothing: they receive the script as data and return requests that the Host checks and performs.
 /// The Host may replace the instance between any two calls, so state belongs in ext, or in `data` if it can be made again.
@@ -170,11 +170,28 @@ interface api {
   /// The program sees only the environment variables it needs to start, such as `PATH`.
   record command {
     name: string,
-    /// A bare program name without a path. Shells and programs that start others, such as `env`, are refused, and so are interpreters such as `python3` if `args` has a `path`.
+    /// A bare program name without a path. Shells and programs that start others, such as `env`, are refused, and so are interpreters such as `python3` if `args` has a `path` or a `text`.
     program: string,
+    /// Full paths where the program may be if its installer does not add it to `PATH`, for all systems. Each ends with `program`, with or without `.exe`.
+    /// The Host takes the first that is there, or else looks in `PATH`. A person can choose another program, and the plugin does not learn of it.
+    places: list<string>,
     /// Texts must not hold control or invisible characters.
     args: list<argument>,
     folder: folder,
+    turns: option<turns>,
+  }
+
+  /// For a program that cannot run twice at the same time, needs a rest in between, or fails now and then without a reason.
+  /// It then runs once at a time on this PC, whichever plugin or script asks. The time in the queue does not count for the job.
+  record turns {
+    /// Between two runs. At most 60,000.
+    pause-ms: u32,
+    /// A run that takes longer is ended and has failed. At most 300,000.
+    limit-ms: u32,
+    /// A run that has made its `output` but neither changes the file nor ends for this long is ended and has failed too, for a program that sometimes does not exit. 1 to 300,000.
+    idle-ms: u32,
+    /// How often it may run for one job until it succeeds. 1 to 5.
+    attempts: u32,
   }
 
   variant argument {
@@ -182,6 +199,12 @@ interface api {
     choice(list<string>),
     /// The program gets the full path. The plugin gives a relative one that stays inside `folder`, with `/` as the separator and names that Windows accepts.
     path,
+    /// One argument that starts with this text, such as `--say=`, followed by the value. It has to end with `=`, so that no value is taken for another option.
+    /// The value has at most 8 KiB and no control characters. If it is empty, the whole argument is left out.
+    text(string),
+    /// Like `path`, for the one file that the program makes. It writes to another place first, and the Host puts the file into `folder` only once the program has succeeded.
+    /// The output of the job is then empty. If the file exists, nothing is run, so the name must depend on everything that the file depends on.
+    output,
   }
 
   enum folder {
@@ -611,7 +634,7 @@ interface api {
   record command-call {
     /// The `name` of a declared command.
     command: string,
-    /// One value per `choice` or `path` argument, in order.
+    /// One value for each argument that is not a `literal`, in order.
     values: list<string>,
   }
 

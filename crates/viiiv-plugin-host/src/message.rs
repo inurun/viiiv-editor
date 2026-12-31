@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use serde::Deserialize;
 use viiiv_core::{
     Edit, Ext, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Rows, Script, Time,
 };
 
 use crate::bindings::exports::viiiv::plugin::api;
-use crate::command::CommandCall;
+use crate::command::{CommandCall, Programs};
 use crate::error::{Error, Result};
 use crate::export::{Export, ExportPart, ExportStep, Piece, Voice};
 use crate::folder::{Folders, Place, is_portable_name};
@@ -160,6 +162,7 @@ pub(crate) struct Access {
     pub(crate) grant: Grant,
     pub(crate) folders: Folders,
     pub(crate) script_id: String,
+    pub(crate) programs: Arc<Programs>,
 }
 
 impl Access {
@@ -563,8 +566,11 @@ impl Access {
                 let (capability, command) =
                     self.declared(&call.command, Capability::command, is_named)?;
                 let place = self.place(command.folder);
-                let call =
-                    CommandCall::new(command, call.values, place, self.folders.work.clone())?;
+                let chosen = self.grant.programs.get(&command.program);
+                let chosen = chosen.map(|program| program.path().to_owned());
+                let work = self.folders.work.clone();
+                let programs = self.programs.clone();
+                let call = CommandCall::new(command, chosen, call.values, place, work, programs)?;
                 (Some(capability), Task::Command(call))
             }
             api::Task::SendHttp(call) => {

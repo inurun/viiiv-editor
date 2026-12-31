@@ -143,6 +143,23 @@ crate::texts! {
     pub(crate) fn no_output() = ["no output", "出力がありません"];
     pub(crate) fn too_much_output() = ["returned too much output", "出力が大きすぎます"];
     pub(crate) fn not_utf8(error: &str) = [error, "UTF-8 として読み取れないデータです"];
+    pub(crate) fn no_program(name: &str) = [
+        format!("“{name}” is not on this PC. Install it, or choose where it is in Plugins"),
+        format!("この PC に「{name}」が見つかりません。インストールするか、プラグインの画面で場所を設定してください"),
+    ];
+    pub(crate) fn unknown_program(name: &str) = [
+        format!("program {name:?} is not declared"),
+        format!("プログラム {name:?} はこのプラグインにありません"),
+    ];
+    pub(crate) fn not_a_program_path() = [
+        "enter the full path of a program on this PC",
+        "この PC にあるプログラムの絶対パスを入力してください",
+    ];
+    pub(crate) fn program_refused() = [
+        "refused: this program could run any other",
+        "ほかのプログラムを何でも実行できてしまうため、このプログラムは使えません",
+    ];
+    pub(crate) fn no_file_made() = ["the program made no file", "プログラムがファイルを作りませんでした"];
     pub(crate) fn command_failed(status: &str) = [
         status,
         format!("コマンドが失敗しました（{status}）"),

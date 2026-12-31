@@ -1,21 +1,24 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::Serialize;
 use tracing::{info, warn};
 use viiiv_core::Namespace;
 use viiiv_plugin_host::{
     Address, Capability, Catalog, CatalogKey, Category, Entry, Error, Folders, Installed, Limits,
-    Manifest, Origin, Package, Packages, Plugin, PluginId, Registry, Result, Runtime, Settings,
-    Shortcut, Source, Surface, Text, Tier, Wasm, WasmHash, download, read_wasm, stage,
+    Manifest, Origin, Package, Packages, Plugin, PluginId, ProgramPath, Registry, Result, Runtime,
+    Settings, Shortcut, Source, Surface, Text, Tier, Wasm, WasmHash, download, read_wasm, stage,
 };
 
 use crate::projects::ScriptKey;
 use crate::texts;
 
+/// Far longer than any job.
+const WORK_LIFETIME: Duration = Duration::from_hours(24);
 const SPEAKER_NAMESPACE: &str = "speaker";
 
 macro_rules! embedded {
@@ -87,6 +90,7 @@ pub struct PluginView {
     approved: BTreeSet<Capability>,
     pending: BTreeSet<Capability>,
     endpoints: Vec<EndpointView>,
+    programs: Vec<ProgramView>,
     update: Option<OfferView>,
     /// The store has this plugin in another tier, so it is no update.
     moved_to: Option<Tier>,
@@ -115,6 +119,14 @@ struct EndpointView {
 struct LoginView {
     /// Nothing until a person gives one for the server in use.
     user: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ProgramView {
+    name: String,
+    /// Where it is if a person has chosen nothing. Nothing if it can only be in `PATH`.
+    usual: Option<PathBuf>,
+    chosen: Option<ProgramPath>,
 }
 
 #[derive(Serialize)]
@@ -295,7 +307,12 @@ impl Shelf {
             state: Mutex::new(state),
         };
         shelf.sweep(&shelf.state());
+        shelf.sweep_work();
         Ok(shelf)
+    }
+
+    pub(crate) fn stop_programs(&self) {
+        self.runtime.stop_programs();
     }
 
     pub(crate) fn view(&self) -> StoreView {
@@ -537,6 +554,19 @@ impl Shelf {
         let _ = self.runtime.sweep(&used);
     }
 
+    /// A program that was running when the app ended has left its folder.
+    fn sweep_work(&self) {
+        let folders = fs::read_dir(self.dir.join("work")).into_iter().flatten();
+        for folder in folders.flatten() {
+            let modified = folder.metadata().and_then(|metadata| metadata.modified());
+            let age = modified.map(|modified| modified.elapsed().unwrap_or_default());
+            // Another process may still use a newer one.
+            if age.is_ok_and(|age| age > WORK_LIFETIME) {
+                let _ = fs::remove_dir_all(folder.path());
+            }
+        }
+    }
+
     fn data_of(&self, id: &PluginId) -> PathBuf {
         self.dir.join("data").join(id.as_str())
     }
@@ -626,6 +656,17 @@ impl State {
             | Capability::RunCommand(_)
             | Capability::CallCloud(_) => None,
         });
+        let commands = manifest.capabilities.iter().filter_map(Capability::command);
+        let programs: BTreeMap<_, _> = commands
+            .map(|command| {
+                let view = ProgramView {
+                    name: command.program.clone(),
+                    usual: command.usual_place().map(Into::into),
+                    chosen: grant.programs.get(&command.program).cloned(),
+                };
+                (&command.program, view)
+            })
+            .collect();
         let surfaces: Vec<_> = manifest.surfaces.iter().copied().collect();
         PluginView {
             id: manifest.id.clone(),
@@ -661,6 +702,7 @@ impl State {
                     }
                 })
                 .collect(),
+            programs: programs.into_values().collect(),
             moved_to: offer
                 .map(|offer| offer.tier)
                 .filter(|tier| *tier != manifest.tier),

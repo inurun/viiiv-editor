@@ -11,6 +11,7 @@ type Action =
   | { type: "enable"; plugin: string; isEnabled: boolean }
   | { type: "approve"; plugin: string; shown: Capability[] }
   | { type: "setOrigin"; plugin: string; endpoint: string; origin: string | null }
+  | { type: "setProgram"; plugin: string; program: string; path: string | null }
   | { type: "setLogin"; plugin: string; endpoint: string; login: Login | null }
   | { type: "updateApp"; version: string }
   | { type: "finishSignIn"; url: string }
@@ -39,6 +40,7 @@ export function createManager(send: (message: unknown) => void, isOnline: () => 
     approve: (plugin, shown) => run({ type: "approve", plugin, shown }),
     revoke: (plugin) => run({ type: "revoke", plugin }),
     setOrigin: (plugin, endpoint, origin) => run({ type: "setOrigin", plugin, endpoint, origin }),
+    setProgram: (plugin, program, path) => run({ type: "setProgram", plugin, program, path }),
     setLogin: (plugin, endpoint, login) => run({ type: "setLogin", plugin, endpoint, login }),
     reload: (plugin) => run({ type: "reload", plugin }),
     updateApp: (version) => run({ type: "updateApp", version }),

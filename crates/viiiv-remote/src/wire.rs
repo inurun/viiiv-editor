@@ -229,6 +229,12 @@ pub(crate) enum Manage {
         endpoint: String,
         origin: Option<String>,
     },
+    /// `program` is the declared name. No path goes back to it.
+    SetProgram {
+        plugin: PluginId,
+        program: String,
+        path: Option<String>,
+    },
     SetLogin {
         plugin: PluginId,
         endpoint: String,
