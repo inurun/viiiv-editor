@@ -72,9 +72,11 @@ struct Open {
 #[derive(Default)]
 struct Watch {
     files: ChangedFiles,
+    /// Looks in a row that have found the same files. Edits do not matter to it.
+    same_files: u32,
     ver: Ver,
-    /// Looks in a row that have found the same.
-    count: u32,
+    /// Looks in a row without an edit.
+    quiet: u32,
 }
 
 /// A script that somebody uses or has used a moment ago.
@@ -184,18 +186,19 @@ impl Opened {
             let files = open.session.script().changed_files()?;
             let ver = open.session.script().ver();
             let watch = &mut open.watch;
-            let is_same = files == watch.files && ver == watch.ver;
-            watch.count = if is_same { watch.count + 1 } else { 0 };
+            let count = |is_same, count| if is_same { count + 1 } else { 0 };
+            watch.same_files = count(files == watch.files, watch.same_files);
+            watch.quiet = count(ver == watch.ver, watch.quiet);
             (watch.files, watch.ver) = (files, ver);
             if watch.files.is_empty() {
-                let is_quiet = watch.count >= QUIET_LOOKS;
-                watch.count = if is_quiet { 0 } else { watch.count };
+                let is_quiet = watch.quiet >= QUIET_LOOKS;
+                watch.quiet = if is_quiet { 0 } else { watch.quiet };
                 return Ok((false, is_quiet && open.session.begin_write_back()));
             }
-            if watch.count == 0 {
+            if watch.same_files == 0 {
                 return Ok((false, false));
             }
-            let gives_up = watch.count >= DAMAGED_LOOKS;
+            let gives_up = watch.same_files >= DAMAGED_LOOKS;
             let is_changed = open.session.take_in(gives_up)?;
             Ok::<_, viiiv_core::Error>((is_changed, false))
         })?;
@@ -1166,7 +1169,17 @@ fn watch(script: &Weak<Opened>, opening: u64) {
         };
         // Edits go on between the steps. Whatever stops them is tried again after the next quiet time.
         let step = || script.with_opening(opening, |open| open.session.write_step());
-        while is_ready && matches!(step(), Ok(Ok(true))) {}
+        let mut is_writing = is_ready;
+        while is_writing {
+            is_writing = match step() {
+                Ok(Ok(is_running)) => is_running,
+                Ok(Err(error)) => {
+                    warn!(opening, error = %describe(&error), "files not written");
+                    false
+                }
+                Err(_) => return,
+            };
+        }
     }
 }
 

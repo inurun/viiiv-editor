@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde::Serialize;
+use tracing::warn;
 use viiiv_core::{
     Body, ClientId, Commit, Durability, Edit, Error, ExtValue, FieldEdit, Handled, Kind, Namespace,
     NewRow, Op, Request, Result, Row, RowId, Script, Time, Trouble, TroubleKind, Ver,
@@ -137,6 +138,16 @@ impl Session {
     /// Keeps the ext of the namespace in memory, so reading it needs no file.
     pub fn load(&mut self, ns: &Namespace) -> Result<()> {
         self.script.load(ns)
+    }
+
+    /// What is not in memory cannot stay when something else writes an old file over it.
+    fn load_all(&mut self) {
+        let namespaces: Vec<_> = self.script.namespaces().cloned().collect();
+        for ns in namespaces {
+            if let Err(error) = self.script.load(&ns) {
+                warn!(ns = ns.as_str(), error = %describe(&error), "ext not loaded");
+            }
+        }
     }
 
     pub fn window(&self, start: usize, count: usize) -> Window {
@@ -460,6 +471,7 @@ impl Session {
 
     /// The script has done it already.
     fn absorb(&mut self) -> bool {
+        self.load_all();
         let outside = self.script.take_outside();
         let is_changed = !outside.commits.is_empty() || !outside.troubles.is_empty();
         self.reindex_all(&outside.commits);
