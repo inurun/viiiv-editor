@@ -148,7 +148,7 @@ const prosody = release(
   cloudProsody,
   "speakers",
 );
-// The newer release appears once the older one is installed.
+// Each newer release appears once the older one is installed. The last asks for nothing new.
 const verified = [
   release(
     VERIFIED,
@@ -161,6 +161,13 @@ const verified = [
     VERIFIED,
     "verified",
     "0.2.0",
+    both("Verified example", "確認済みの例"),
+    marker([reads("pitch"), reads("speed")]),
+  ),
+  release(
+    VERIFIED,
+    "verified",
+    "0.3.0",
     both("Verified example", "確認済みの例"),
     marker([reads("pitch"), reads("speed")]),
   ),
@@ -223,12 +230,13 @@ export function isApproved(id: string) {
 }
 
 function offered(): Release[] {
-  const first = held.has(VERIFIED) ? verified[1]! : verified[0]!;
+  const installed = held.get(VERIFIED)?.release.version ?? "";
+  const next = verified.find(({ version }) => version > installed);
   return [
     official,
     cloud,
     prosody,
-    ...(catalog.state === "read" ? [first, everywhereElse, thirdParty] : []),
+    ...(catalog.state === "read" ? [...(next ? [next] : []), everywhereElse, thirdParty] : []),
   ];
 }
 

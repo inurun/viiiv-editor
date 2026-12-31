@@ -1,4 +1,5 @@
 import type { Text, Words } from "@viiiv/i18n";
+import { useState } from "react";
 
 import type { Surface } from "./panel.ts";
 
@@ -158,3 +159,22 @@ export const byTier = (offers: readonly Offer[]) =>
     const found = offers.filter((offer) => offer.tier === tier);
     return found.length > 0 ? [{ tier, offers: found }] : [];
   });
+
+type Installed = Pick<Offer, "id" | "version"> & { isUpdated: boolean };
+
+// The plugin that needs access right after it was installed or updated. The store may show that
+// version only later. Once it asks for nothing it is forgotten, or revoking would ask again.
+export function useAsking(plugins: readonly Plugin[] = []) {
+  const [installed, setInstalled] = useState<Installed | null>(null);
+  const plugin = plugins.find(
+    ({ id, version }) => id === installed?.id && version === installed.version,
+  );
+  const isAsking = plugin !== undefined && plugin.isEnabled && plugin.pending.length > 0;
+  if (plugin && !isAsking) setInstalled(null);
+  return {
+    asking: isAsking ? plugin : undefined,
+    isUpdated: installed?.isUpdated ?? false,
+    ask: ({ id, version }: Offer, isUpdated: boolean) => setInstalled({ id, version, isUpdated }),
+    finish: () => setInstalled(null),
+  };
+}

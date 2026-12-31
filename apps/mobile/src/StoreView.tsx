@@ -6,6 +6,7 @@ import {
   isUnasked,
   runsCommand,
   tierOf,
+  useAsking,
   useValue,
   type AppStatus,
   type Endpoint,
@@ -67,13 +68,12 @@ function AccessSheet({
   isUpdated,
   close,
 }: {
-  plugin: Plugin | undefined;
+  plugin: Plugin;
   manager: Manager;
   isUpdated: boolean;
   close: () => void;
 }) {
   const t = useWords();
-  if (!plugin?.isEnabled || plugin.pending.length === 0) return null;
   return (
     <Sheet close={close} isOpen title={t.say(plugin.name)}>
       <ScrollView contentContainerStyle={styles.store}>
@@ -103,7 +103,7 @@ function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean })
   const t = useWords();
   const store = useValue(host.store);
   const refresh = useAction();
-  const [installed, setInstalled] = useState<{ id: string; isUpdated: boolean } | null>(null);
+  const { asking, isUpdated, ask, finish } = useAsking(store?.plugins);
   if (!store) return null;
   const { manager } = host;
   const { app, plugins, offers, catalog } = store;
@@ -132,7 +132,7 @@ function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean })
           <Installed
             key={plugin.id}
             manager={manager}
-            onUpdated={() => setInstalled({ id: plugin.id, isUpdated: true })}
+            onUpdated={(update) => ask(update, true)}
             plugin={plugin}
           />
         ))}
@@ -148,18 +148,15 @@ function StoreView({ host, isOnline }: { host: StoreAccess; isOnline: boolean })
                 key={offer.id}
                 manager={manager}
                 offer={offer}
-                onInstalled={() => setInstalled({ id: offer.id, isUpdated: false })}
+                onInstalled={(installed) => ask(installed, false)}
               />
             ))}
           </View>
         ))}
         <Sideload manager={manager} />
-        <AccessSheet
-          close={() => setInstalled(null)}
-          isUpdated={installed?.isUpdated ?? false}
-          manager={manager}
-          plugin={plugins.find(({ id }) => id === installed?.id)}
-        />
+        {asking && (
+          <AccessSheet close={finish} isUpdated={isUpdated} manager={manager} plugin={asking} />
+        )}
       </View>
     </ScrollView>
   );
@@ -202,11 +199,11 @@ function InstallButton({
   offer: Offer;
   label: string;
   manager: Manager;
-  onInstalled: () => void;
+  onInstalled: (offer: Offer) => void;
 }) {
   const t = useWords();
   const install = useAction();
-  const run = () => install.run(() => manager.install(offer).then(onInstalled));
+  const run = () => install.run(() => manager.install(offer).then(() => onInstalled(offer)));
   return (
     <>
       <Button
@@ -228,7 +225,7 @@ function OfferView({
 }: {
   offer: Offer;
   manager: Manager;
-  onInstalled: () => void;
+  onInstalled: (offer: Offer) => void;
 }) {
   const t = useWords();
   const { id, name, version, description } = offer;
@@ -323,7 +320,7 @@ function Installed({
 }: {
   plugin: Plugin;
   manager: Manager;
-  onUpdated: () => void;
+  onUpdated: (update: Offer) => void;
 }) {
   const t = useWords();
   const change = useAction();

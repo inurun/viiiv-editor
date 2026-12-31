@@ -164,6 +164,39 @@ test("an update asks at once for what it needs beyond what is allowed", async ()
   expect(manager.approve).toHaveBeenLastCalledWith("old", [speed]);
   await show({ version: "0.2.0", approved: [pitch!, speed!] });
   expect(container.textContent).not.toContain(t.access.updatedNote);
+  await show({ version: "0.2.0", pending: [pitch!, speed!] });
+  expect(container.textContent).not.toContain(t.access.updatedNote);
+  await act(async () => store.set(before));
+});
+
+test("revoking after an update that asked for nothing more opens no sheet", async () => {
+  const pitch: Capability = { "read-ext": "pitch" };
+  const before = store.get()!;
+  const show = (changed: Partial<Plugin>) =>
+    act(async () => store.set({ ...before, plugins: [plugin("old", changed)] }));
+  await show({ approved: [pitch], update: offer("old", "verified", "0.2.0") });
+  await press(t.updateTo("0.2.0"));
+  // The store may tell of the new version only after the update has ended.
+  await show({ version: "0.2.0", approved: [pitch] });
+  await press(t.access.revoke);
+  expect(manager.revoke).toHaveBeenLastCalledWith("old");
+  await show({ version: "0.2.0", pending: [pitch] });
+  expect(container.textContent).not.toContain(t.access.updatedNote);
+  expect(buttons(t.access.allow)).toHaveLength(1);
+  await act(async () => store.set(before));
+});
+
+test("revoking after a new plugin was allowed opens no sheet", async () => {
+  const pitch: Capability = { "read-ext": "pitch" };
+  const before = store.get()!;
+  const show = (changed: Partial<Plugin>) =>
+    act(async () => store.set({ ...before, plugins: [plugin("official", changed)] }));
+  await press(t.mobile.installOf("official"));
+  await show({ pending: [pitch] });
+  expect(buttons(t.access.allow)).toHaveLength(2);
+  await show({ approved: [pitch] });
+  await show({ pending: [pitch] });
+  expect(buttons(t.access.allow)).toHaveLength(1);
   await act(async () => store.set(before));
 });
 

@@ -98,7 +98,16 @@ test("an update that asks for more is approved again before anything is granted"
   expect(detail().textContent).toContain("Needs access");
   await press("Review access", detail());
   expect(dialog().textContent).toContain(shown);
-  await act(async () => dialog().querySelector<HTMLElement>("[aria-label=Close]")!.click());
+  await press("Allow", dialog());
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+
+  // Revoking after an update that asked for nothing more is no reason to ask as after an update.
+  await press("Update to 0.3.0", detail());
+  await act(() => vi.waitFor(() => expect(detail().textContent).toContain("Version0.3.0")));
+  expect(dialog()).toBeNull();
+  await press("Revoke", detail());
+  await act(() => vi.waitFor(() => expect(detail().textContent).toContain("Needs access")));
+  expect(dialog()).toBeNull();
 
   await toggle(detail());
   await vi.waitFor(() => expect(detail().textContent).not.toContain("Review access"));

@@ -153,6 +153,7 @@ export {
   isUnasked,
   describeCatalog,
   tierOf,
+  useAsking,
   type AppStatus,
   type Capability,
   type Category,

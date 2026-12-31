@@ -1,5 +1,12 @@
 import { CaretLeftIcon } from "@phosphor-icons/react/dist/csr/CaretLeft";
-import { tierOf, useValue, type Plugin, type Workspace } from "@viiiv/client";
+import {
+  tierOf,
+  useAsking,
+  useValue,
+  type Offer,
+  type Plugin,
+  type Workspace,
+} from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
@@ -26,22 +33,18 @@ export function PluginsScreen({ query, ...props }: Props & { query: string }) {
   const t = useWords();
   const store = useValue(useHost().store);
   const [shown, setShown] = useState<string | null>(null);
-  const [updated, setUpdated] = useState<string | null>(null);
+  const { asking, ask, finish } = useAsking(store?.plugins);
+  const onUpdated = (update: Offer) => ask(update, true);
   const plugin = store?.plugins.find(({ id }) => id === shown);
   if (!store) return <EmptyState title={t.shop.onlyOwnersManage} />;
-  const asking = store.plugins.find(
-    ({ id, isEnabled, pending }) => id === updated && isEnabled && pending.length > 0,
-  );
-  const access = asking && (
-    <AccessDialog isOpen isUpdated onOpenChange={() => setUpdated(null)} plugin={asking} />
-  );
+  const access = asking && <AccessDialog isOpen isUpdated onOpenChange={finish} plugin={asking} />;
   if (plugin) {
     return (
       <>
         {access}
         <PluginDetail
           back={() => setShown(null)}
-          onUpdated={() => setUpdated(plugin.id)}
+          onUpdated={onUpdated}
           plugin={plugin}
           {...props}
         />
@@ -59,12 +62,7 @@ export function PluginsScreen({ query, ...props }: Props & { query: string }) {
       {found.length > 0 && (
         <ul aria-label={t.plugin.installedList} className="box">
           {found.map((it) => (
-            <PluginRow
-              key={it.id}
-              onUpdated={() => setUpdated(it.id)}
-              plugin={it}
-              show={() => setShown(it.id)}
-            />
+            <PluginRow key={it.id} onUpdated={onUpdated} plugin={it} show={() => setShown(it.id)} />
           ))}
         </ul>
       )}
@@ -103,7 +101,7 @@ const PluginRow = ({
 }: {
   plugin: Plugin;
   show: () => void;
-  onUpdated: () => void;
+  onUpdated: (update: Offer) => void;
 }) => {
   const t = useWords();
   return (
@@ -132,7 +130,7 @@ function PluginDetail({
   onUpdated,
   workspace,
   isOnline,
-}: Props & { plugin: Plugin; back: () => void; onUpdated: () => void }) {
+}: Props & { plugin: Plugin; back: () => void; onUpdated: (update: Offer) => void }) {
   const t = useWords();
   const { id, version, tier, surfaces, isEnabled } = plugin;
   const [name, description] = [t.say(plugin.name), t.say(plugin.description)];

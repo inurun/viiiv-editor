@@ -185,7 +185,7 @@ export function InstallButton({
   offer: Offer;
   label: string;
   look?: "strong";
-  onInstalled?: () => void;
+  onInstalled?: (offer: Offer) => void;
 }) {
   const t = useWords();
   const { manager } = useHost();
@@ -194,7 +194,7 @@ export function InstallButton({
     install.mutate(async () => {
       await manager.install(offer);
       // This button may be gone by now, and callbacks of the mutation with it.
-      onInstalled?.();
+      onInstalled?.(offer);
     });
   return (
     <>
