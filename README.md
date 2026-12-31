@@ -28,7 +28,7 @@ mise install && pnpm install && lefthook install
 ```sh
 pnpm --filter @viiiv/desktop tauri dev
 pnpm --filter @viiiv/mobile start
-cargo run -p viiiv-cli
+cargo run -p viiiv-cli -- help
 ```
 
 To pair the mobile client on this PC, start the Relay and set `ws://127.0.0.1:8787` in the desktop client:
@@ -54,6 +54,33 @@ pnpm --filter @viiiv/relay dev
 ```
 
 Edits reach the files about 30 seconds after the last one. If both have changed the same value, the one in the app stays, and your file is kept in `conflicts/` of the Script.
+
+## Command line
+
+`viiiv` does without a window what the app does with a Script: rows, speakers, plugins, checks, voices and exports. `viiiv help` lists the commands.
+
+```sh
+viiiv create episode-1
+viiiv add episode-1 "Hello" "World"
+viiiv rows episode-1 --search Hello --json
+viiiv edit episode-1 1 "Good morning" --base 2
+viiiv export episode-1 viiiv.subtitle
+```
+
+- It works on the data of the app, or on the folder in `--data` or `VIIIV_DATA_DIR`. `--project` takes the name or the ID of a Project
+- While the app runs, the app does the work, so its windows show the change at once. Otherwise the command does it alone, and others wait for it
+- `--json` prints one line of JSON. A failure is `{"error","reason"}` on the standard error
+- With `--base <ver>`, taken from the answer of `rows`, an edit fails if somebody has changed the same value since
+- What a plugin is allowed to do is decided in the app, and so is installing one, and renaming or deleting a Script
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done |
+| 1 | Failed |
+| 2 | Wrong usage |
+| 3 | The Project, Script or row does not exist |
+| 4 | Somebody else has changed it |
+| 5 | Another program uses the data |
 
 ## Relay
 

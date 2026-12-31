@@ -1,85 +1,153 @@
+mod args;
 mod bench;
+mod commands;
+mod show;
 
-use std::collections::BTreeMap;
 use std::error::Error;
-use std::io::{self, BufWriter, Write};
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use viiiv_core::{
-    ClientId, Durability, Edit, ExtValue, FieldEdit, Kind, Namespace, NewRow, RowId, Script, Time,
-};
-use viiiv_plugin_host::Tier;
+use serde_json::json;
+use viiiv_core::{ClientId, Durability, Namespace, Script};
+use viiiv_host::{Account, Desk, Failure, FailureKind, Reported, Servers, describe, perform};
+use viiiv_plugin_host::{Text, Tier};
 
-const USAGE: &str = "\
-usage:
-  viiiv init <script-dir>
-  viiiv list <script-dir> [query]
-  viiiv add <script-dir> <line|section> <text> [after-id]
-  viiiv update <script-dir> <id> <text>
-  viiiv set-ext <script-dir> <id> <namespace> <json>
-  viiiv unset-ext <script-dir> <id> <namespace>
-  viiiv delete <script-dir> <id>
-  viiiv flush <script-dir>
-  viiiv gc <script-dir>
-  viiiv bench <new-script-dir> <rows>
-  viiiv plugin pack <module.wasm> <plugin.wasm>
-  viiiv plugin check <plugin.wasm> [built-in|official|verified|third-party]";
+use args::{Args, Misuse};
+use commands::{COMMANDS, COMMON};
+
+/// The folder of the app in the place where the system keeps the data of apps.
+const APP: &str = "work.inurun.viiiv";
+
+const MAINTENANCE: &str = "\
+Files, while no app has them open:
+  flush <script-dir>
+  gc <script-dir>
+  bench <new-script-dir> <rows>
+  plugin pack <module.wasm> <plugin.wasm>
+  plugin check <plugin.wasm> [built-in|official|verified|third-party]";
+
+const NOTES: &str = "\
+Options of every command on scripts:
+  --project <id|name>  The project of the script. Without it, the one that is always there
+  --json               Answer with one line of JSON, also on the standard error
+  --data <dir>         The data of the app. Also from VIIIV_DATA_DIR
+
+--after start is before the first row. --base <ver> refuses the change if somebody
+changed the same since that version, which `rows --json` tells. - reads the standard input.
+If the app runs, it does the work, and everybody at the script sees it at once.
+
+Exit codes: 0 done, 1 failed, 2 wrong arguments, 3 not found, 4 conflict, 5 in use";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match run(&args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
+    let is_json = args
+        .iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--json");
+    let (code, reason) = match run(args) {
+        Ok(()) => return ExitCode::SUCCESS,
+        Err(error) => explain(&*error),
+    };
+    if is_json {
+        eprintln!("{}", json!({ "error": code.name(), "reason": reason }));
+    } else {
+        eprintln!("viiiv: {}", reason.get(language()));
+    }
+    ExitCode::from(code as u8)
+}
+
+#[derive(Clone, Copy)]
+enum Code {
+    Failed = 1,
+    Usage = 2,
+    NotFound = 3,
+    Conflict = 4,
+    InUse = 5,
+}
+
+impl Code {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Failed => "failed",
+            Self::Usage => "usage",
+            Self::NotFound => "notFound",
+            Self::Conflict => "conflict",
+            Self::InUse => "inUse",
         }
     }
 }
 
-fn run(args: &[&str]) -> Result<()> {
-    match args {
-        ["init", dir] => {
-            Script::create(Path::new(dir), Durability::PowerLoss)?;
-            Ok(())
+impl From<FailureKind> for Code {
+    fn from(kind: FailureKind) -> Self {
+        match kind {
+            FailureKind::Failed => Self::Failed,
+            FailureKind::NotFound => Self::NotFound,
+            FailureKind::Conflict => Self::Conflict,
+            FailureKind::InUse => Self::InUse,
         }
-        ["list", dir] => list(&open(dir)?, ""),
-        ["list", dir, query] => list(&open(dir)?, query),
-        ["add", dir, kind, text] => {
-            let script = open(dir)?;
-            let last = script.rows().last();
-            add(script, kind, text, last)
-        }
-        ["add", dir, kind, text, after] => add(open(dir)?, kind, text, Some(row_id(after)?)),
-        ["update", dir, id, text] => edit(
-            dir,
-            Edit::Field(FieldEdit::SetText {
-                id: row_id(id)?,
-                text: (*text).into(),
-            }),
-        ),
-        ["set-ext", dir, id, ns, json] => {
-            let value = ExtValue::parse((*json).to_owned())?;
-            edit(
-                dir,
-                Edit::Field(FieldEdit::SetExt {
-                    id: row_id(id)?,
-                    ns: namespace(ns)?,
-                    value,
-                }),
-            )
-        }
-        ["unset-ext", dir, id, ns] => edit(
-            dir,
-            Edit::Field(FieldEdit::UnsetExt {
-                id: row_id(id)?,
-                ns: namespace(ns)?,
-            }),
-        ),
-        ["delete", dir, id] => edit(dir, Edit::Delete { id: row_id(id)? }),
+    }
+}
+
+/// The failures that a program has to tell apart.
+#[derive(Debug)]
+struct Refused(Code, Text);
+
+impl std::fmt::Debug for Code {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.1.fmt(f)
+    }
+}
+
+impl Error for Refused {}
+
+impl From<Failure> for Refused {
+    fn from(Failure { kind, reason }: Failure) -> Self {
+        Self(kind.into(), reason)
+    }
+}
+
+impl From<Misuse> for Refused {
+    fn from(Misuse(reason): Misuse) -> Self {
+        let reason = format!("{reason}. See viiiv help");
+        Self(Code::Usage, Text::Plain(reason))
+    }
+}
+
+fn explain(error: &(dyn Error + 'static)) -> (Code, Text) {
+    if let Some(Refused(code, reason)) = error.downcast_ref() {
+        return (*code, reason.clone());
+    }
+    match error.downcast_ref::<viiiv_core::Error>() {
+        Some(error @ viiiv_core::Error::InUse(_)) => (Code::InUse, describe(error)),
+        Some(error) => (Code::Failed, error.into()),
+        None => (Code::Failed, Text::Plain(error.to_string())),
+    }
+}
+
+/// The one that the system is set to, if the Host has it.
+fn language() -> &'static str {
+    let names = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter();
+    let mut set = names.filter_map(|name| std::env::var(name).ok());
+    match set.find(|value| !value.is_empty()) {
+        Some(language) if language.starts_with("ja") => "ja",
+        _ => "en",
+    }
+}
+
+fn run(args: Vec<String>) -> Result<()> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["help" | "--help" | "-h", ..] => print(&usage()),
         ["flush", dir] => Ok(open(dir)?.flush()?),
         ["gc", dir] => Ok(open(dir)?.compact()?),
         ["bench", dir, rows] => bench::run(Path::new(dir), rows.parse()?),
@@ -92,7 +160,89 @@ fn run(args: &[&str]) -> Result<()> {
         ["plugin", "check", plugin, "official"] => check_plugin(plugin, Tier::Official),
         ["plugin", "check", plugin, "verified"] => check_plugin(plugin, Tier::Verified),
         ["plugin", "check", plugin, "third-party"] => check_plugin(plugin, Tier::ThirdParty),
-        _ => Err(USAGE.into()),
+        _ => run_command(args),
+    }
+}
+
+fn run_command(args: Vec<String>) -> Result<()> {
+    let all = COMMANDS.iter().flat_map(|spec| spec.options);
+    let all: Vec<_> = all.chain(COMMON).copied().collect();
+    // Options may come before the name, which decides about them.
+    let mut parsed = Args::parse(args.clone(), &all).map_err(Refused::from)?;
+    let name = parsed.next("the command").map_err(Refused::from)?;
+    let Some(spec) = COMMANDS.iter().find(|spec| spec.name == name) else {
+        return Err(Refused::from(Misuse(format!("unknown command {name}"))).into());
+    };
+    let known: Vec<_> = spec.options.iter().chain(COMMON).copied().collect();
+    let mut args = Args::parse(args, &known).map_err(Refused::from)?;
+    let _ = args.next_if_any();
+    let dir = match args.option("--data") {
+        Some(dir) => PathBuf::from(dir),
+        None => data_dir().ok_or("the folder of the app is not known. Set VIIIV_DATA_DIR")?,
+    };
+    let is_json = args.has("--json");
+    let command = commands::command(spec.name, args).map_err(Refused::from)?;
+    let answer = perform(&dir, || desk(&dir), command).map_err(Refused::from)?;
+    if is_json {
+        print(&answer.to_string())
+    } else {
+        print(show::show(&answer, language()).trim_end())
+    }
+}
+
+fn desk(dir: &Path) -> Reported<Arc<Desk>> {
+    let desk = Arc::new(Desk::new(dir.to_owned()));
+    // Signing in needs the app.
+    let browser = Box::new(|_: &str| Err(io::ErrorKind::Unsupported.into()));
+    desk.use_account(Account::open(dir, Servers::OFFICIAL, browser)?);
+    Ok(desk)
+}
+
+/// Where the app keeps its data, unless somebody has chosen another place.
+fn data_dir() -> Option<PathBuf> {
+    let from = |name: &str| {
+        std::env::var_os(name)
+            .filter(|it| !it.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(dir) = from("VIIIV_DATA_DIR") {
+        return Some(dir);
+    }
+    let home = || from("HOME");
+    let base = if cfg!(windows) {
+        from("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        home().map(|home| home.join("Library/Application Support"))
+    } else {
+        from("XDG_DATA_HOME").or_else(|| Some(home()?.join(".local/share")))
+    };
+    Some(base?.join(APP))
+}
+
+fn usage() -> String {
+    let mut usage = "usage: viiiv <command>\n\nScripts:\n".to_owned();
+    for spec in COMMANDS {
+        let options = spec.options.iter().map(|option| {
+            let value = option.strip_suffix('=').map(|name| format!(" [{name} …]"));
+            value.unwrap_or_else(|| format!(" [{option}]"))
+        });
+        let options: String = options.collect();
+        let arguments = format!("{} {}", spec.name, spec.arguments);
+        usage += &format!(
+            "  {}{options}\n      {}\n",
+            arguments.trim_end(),
+            spec.about
+        );
+    }
+    format!("{usage}\n{NOTES}\n\n{MAINTENANCE}")
+}
+
+fn print(text: &str) -> Result<()> {
+    let printed = writeln!(io::stdout().lock(), "{text}");
+    match printed {
+        // Whoever reads has enough, such as `head`.
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        printed => Ok(printed?),
     }
 }
 
@@ -104,40 +254,8 @@ fn author() -> ClientId {
     "cli".to_owned().into()
 }
 
-fn row_id(id: &str) -> Result<RowId> {
-    Ok(RowId(id.parse()?))
-}
-
 fn namespace(name: &str) -> Result<Namespace> {
     Ok(Namespace::try_from(name.to_owned())?)
-}
-
-fn edit(dir: &str, edit: Edit) -> Result<()> {
-    open(dir)?.edit(&author(), vec![edit])?;
-    Ok(())
-}
-
-fn add(mut script: Script, kind: &str, text: &str, after: Option<RowId>) -> Result<()> {
-    let kind = match kind {
-        "line" => Kind::Line,
-        "section" => Kind::Section,
-        _ => return Err(USAGE.into()),
-    };
-    let row = NewRow {
-        kind,
-        text: text.into(),
-        time: Time::default(),
-        ext: Vec::new(),
-    };
-    let commit = script.edit(
-        &author(),
-        vec![Edit::Insert {
-            after,
-            rows: vec![row],
-        }],
-    )?;
-    println!("{}", commit.first_id);
-    Ok(())
 }
 
 fn check_plugin(plugin: &str, source: Tier) -> Result<()> {
@@ -162,31 +280,4 @@ fn check_plugin(plugin: &str, source: Tier) -> Result<()> {
     } else {
         Err("the plugin violates the contract".into())
     }
-}
-
-fn list(script: &Script, query: &str) -> Result<()> {
-    let mut cells = Vec::new();
-    for ns in script.namespaces() {
-        cells.push((ns, script.all_ext(ns)?));
-    }
-    let mut out = BufWriter::new(io::stdout().lock());
-    for row in script.rows().search(query) {
-        let ext = cells
-            .iter()
-            .filter_map(|(ns, cells)| Some((ns.as_str(), &cells.get(&row.id)?.value)));
-        let line = Listed {
-            row,
-            ext: ext.collect(),
-        };
-        serde_json::to_writer(&mut out, &line)?;
-        out.write_all(b"\n")?;
-    }
-    Ok(out.flush()?)
-}
-
-#[derive(serde::Serialize)]
-struct Listed<'a> {
-    #[serde(flatten)]
-    row: &'a viiiv_core::Row,
-    ext: BTreeMap<&'a str, &'a ExtValue>,
 }
