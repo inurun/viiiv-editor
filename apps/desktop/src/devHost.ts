@@ -347,7 +347,7 @@ function run(command: string, args: Args): unknown {
       const known = new Set(args.held.length > 0 ? rows.map(({ id }) => id) : []);
       const gone = args.held.filter((id) => !known.has(id));
       const history = { canUndo: script.undo.length > 0, canRedo: script.redo.length > 0 };
-      const last = { export: lastExport(), review: script.notes.review(rows) };
+      const last = { export: lastExport(), review: script.notes.review(rows), notices: [] };
       return {
         ver: script.ver,
         start,

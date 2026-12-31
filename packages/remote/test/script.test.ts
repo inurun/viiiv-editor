@@ -158,8 +158,8 @@ test("several rows are changed by one request, and their texts are told only if 
 });
 
 test("the Host tells of the voices only while somebody hears, and the voices come after what is typed", async () => {
-  const { sent, asked, script, load, reply, watchVoices, voices, slots, updateVoices, exporting } =
-    start();
+  const host = start();
+  const { sent, asked, script, load, reply, watchVoices, voices, slots, updateVoices } = host;
   const hears = () => (sent.at(-1) as object as { hears: boolean }).hears;
   assert.equal(hears(), false);
   const stop = watchVoices();
@@ -170,7 +170,11 @@ test("the Host tells of the voices only while somebody hears, and the voices com
   const last = { number: 1, file: "a", state: "running", done: 0, total: 1, percent: 0 } as const;
   load([1, 2], { export: last });
   load([1, 2], { export: last });
-  assert.equal(exporting.get(), last);
+  assert.equal(host.exporting.get(), last);
+  assert.deepEqual(host.notices.get(), [], "an older Host does not tell of them");
+  const notices = [{ number: 1, text: "changed" }];
+  load([1, 2], { notices });
+  assert.equal(host.notices.get(), notices);
 
   slots.input("text:1", "typed");
   const updated = updateVoices();

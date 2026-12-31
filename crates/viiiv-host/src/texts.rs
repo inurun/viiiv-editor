@@ -196,6 +196,42 @@ viiiv_plugin_host::texts! {
         "this Script is in use by another process",
         "この台本はほかのプロセスが使っています",
     ];
+    pub(crate) fn conflict_outside(file: &str, copy: &str) = [
+        format!(
+            "another program changed {file} in the same places as you. Your changes were kept, and the other file is in {copy}"
+        ),
+        format!(
+            "ほかのプログラムも {file} の同じ箇所を変更していました。viiiv での変更を残し、相手のファイルは {copy} に保存しました"
+        ),
+    ];
+    pub(crate) fn outdated_outside(file: &str, copy: &str) = [
+        format!(
+            "another program wrote an old {file}, so it was not taken in. That file is in {copy}"
+        ),
+        format!(
+            "ほかのプログラムが書いた {file} は古い内容だったため、取り込みませんでした。そのファイルは {copy} に保存しました"
+        ),
+    ];
+    pub(crate) fn damaged_outside(file: &str, reason: &str, copy: &str) = [
+        format!(
+            "another program damaged {file} ({reason}). It was restored, and the damaged file is in {copy}"
+        ),
+        format!(
+            "ほかのプログラムが書いた {file} は壊れていたため、元に戻しました（{reason}）。壊れたファイルは {copy} に保存しました"
+        ),
+    ];
+    pub(crate) fn unreadable(file: &str, reason: &str) = [
+        format!(
+            "{file} is damaged ({reason}). What it holds is not shown until the file is repaired"
+        ),
+        format!(
+            "{file} が壊れています（{reason}）。ファイルが直るまで、その内容は表示されません"
+        ),
+    ];
+    pub(crate) fn deleted_outside(file: &str) = [
+        format!("another program deleted {file}. It was restored"),
+        format!("ほかのプログラムが {file} を削除したため、元に戻しました"),
+    ];
     pub(crate) fn too_much_to_add() = [
         "this is too much to add at once",
         "一度に追加できる量を超えています",

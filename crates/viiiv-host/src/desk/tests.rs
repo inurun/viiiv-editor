@@ -19,6 +19,7 @@ use crate::session::Session;
 
 mod built_in;
 mod checks;
+mod outside;
 mod prosody;
 
 const WAIT: Duration = Duration::from_secs(20);

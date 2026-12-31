@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use viiiv_core::{Body, Edit, FieldEdit, Kind, Namespace, NewRow, RowId, Time, Ver};
 use viiiv_host::{
-    AccountView, Chosen, ExportView, Match, NotesPage, NotesQuery, Panel, Person, ProjectId,
-    Review, Role, RowView, ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange, Store,
-    VoicesView,
+    AccountView, Chosen, ExportView, Match, NotesPage, NotesQuery, Notice, Panel, Person,
+    ProjectId, Review, Role, RowView, ScriptId, ScriptKey, Session, ShortcutsView, SlotsChange,
+    Store, VoicesView,
 };
 use viiiv_plugin_host::{Capability, Event, PluginId, SlotValue, Surface, Text, View, WasmHash};
 
@@ -526,6 +526,7 @@ pub(crate) enum ToDevice<'a> {
         review: &'a Review,
         /// The one that was started last.
         export: Option<&'a ExportView>,
+        notices: &'a [Notice],
     },
     Voices {
         at: &'a ScriptKey,

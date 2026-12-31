@@ -114,6 +114,7 @@ export function createJobs({
 
   return {
     exporting,
+    notices: createValue([]),
     review,
     voices,
     playback,

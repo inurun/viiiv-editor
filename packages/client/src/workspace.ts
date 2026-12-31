@@ -21,6 +21,29 @@ export type History = { canUndo: boolean; canRedo: boolean };
 
 export const NO_HISTORY: History = { canUndo: false, canRedo: false };
 
+// What a person should know about files that something other than viiiv has written.
+// A later one has a higher number.
+export type Notice = { number: number; text: Text };
+
+const told = new Set<string>();
+
+// Tells each notice once, however often the Script is opened.
+export function watchNotices(
+  { at, notices }: Pick<Workspace, "at" | "notices">,
+  tell: (text: Text) => void,
+) {
+  const hear = () => {
+    for (const { number, text } of notices.get()) {
+      const key = `${at.projectId}/${at.scriptId}/${number}`;
+      if (told.has(key)) continue;
+      told.add(key);
+      tell(text);
+    }
+  };
+  hear();
+  return notices.subscribe(hear);
+}
+
 // A row whose text has what a person looks for.
 export type Match = { index: number; id: number; text: string };
 
@@ -87,6 +110,8 @@ export type Workspace = {
   redo: () => void;
   // The export that was started last. Undefined until the Host has told.
   exporting: Value<ExportView | null | undefined>;
+  // The last ones, the newest at the end.
+  notices: Value<readonly Notice[]>;
   // Plays the lines one after the other.
   playback: Playback;
   // What there is to hear and to make. Null until the Host has told.

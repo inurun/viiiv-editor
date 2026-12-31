@@ -9,6 +9,10 @@ const manager = Toast.createToastManager();
 export const tell = (title: string, description?: string) =>
   void manager.add({ title, description, timeout: 10_000 });
 
+// The same for what a person has to know. It stays until they close it.
+export const tellToStay = (title: string, description: string) =>
+  void manager.add({ title, description, timeout: 0 });
+
 export function Toaster() {
   const t = useWords();
   return (

@@ -1,14 +1,16 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde::Serialize;
 use viiiv_core::{
     Body, ClientId, Commit, Durability, Edit, Error, ExtValue, FieldEdit, Handled, Kind, Namespace,
-    NewRow, Op, Request, Result, Row, RowId, Script, Time, Ver,
+    NewRow, Op, Request, Result, Row, RowId, Script, Time, Trouble, TroubleKind, Ver,
 };
 use viiiv_plugin_host::{PluginId, RowNotes, Text};
 
+use crate::assets::millis;
 use crate::desk::Reported;
 use crate::notes::{Chosen, ListedNote, Listing, NoteView, Notes, NotesPage, NotesQuery, Review};
 use crate::texts;
@@ -31,6 +33,8 @@ const MAX_MOVED_ROWS: usize = 10_000;
 pub(crate) const MAX_ADDED_BYTES: usize = 16 << 20;
 const MAX_WINDOW: usize = 1_000;
 const MAX_MATCHES: usize = 100;
+/// The latest say what still matters.
+const MAX_NOTICES: usize = 8;
 /// Of the outline, which a person looks through at once.
 const MAX_SECTIONS: usize = 1_000;
 
@@ -75,6 +79,15 @@ pub struct Window {
     pub total: usize,
     pub rows: Vec<RowView>,
     pub review: Review,
+    pub notices: Vec<Notice>,
+}
+
+/// What a person should know about files that something other than viiiv has written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    /// A later one has a higher number, also after the script was opened again.
+    pub number: u64,
+    pub text: Text,
 }
 
 #[derive(Serialize)]
@@ -91,6 +104,7 @@ pub struct Session {
     /// The rows whose text or ext has changed since this was taken. `RowId::SCRIPT` stands for all of them.
     changed: HashSet<RowId>,
     pub(crate) notes: Notes,
+    notices: Vec<Notice>,
 }
 
 impl Session {
@@ -100,13 +114,16 @@ impl Session {
         } else {
             Script::create(dir, Durability::PowerLoss)?
         };
-        Ok(Self {
+        let mut session = Self {
             order: Arc::new(script.rows().iter().map(|row| row.id).collect()),
             script,
             changed: HashSet::new(),
             notes: Notes::new(),
+            notices: Vec::new(),
             dir: dir.canonicalize()?,
-        })
+        };
+        session.absorb();
+        Ok(session)
     }
 
     pub fn dir(&self) -> &Path {
@@ -133,7 +150,12 @@ impl Session {
             total,
             rows,
             review: self.notes.review(),
+            notices: self.notices.clone(),
         }
+    }
+
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
     }
 
     /// The lines that say something, with their places.
@@ -390,7 +412,44 @@ impl Session {
     }
 
     pub fn flush(&mut self) -> Result<()> {
-        self.script.flush()
+        let flushed = self.script.flush();
+        self.absorb();
+        flushed
+    }
+
+    /// Merges what something else has written. A damaged file may be half written until `gives_up`.
+    /// Returns whether anything differs for those who see the script.
+    pub(crate) fn take_in(&mut self, gives_up: bool) -> Result<bool> {
+        let taken = self.script.take_in(gives_up);
+        let is_changed = self.absorb();
+        taken.map(|()| is_changed)
+    }
+
+    /// Lets the files have everything soon. `Session::write_step` does it.
+    pub(crate) fn begin_write_back(&mut self) -> bool {
+        self.script.is_unwritten() && self.script.begin_write_back()
+    }
+
+    pub(crate) fn write_step(&mut self) -> Result<bool> {
+        self.script.step()
+    }
+
+    /// The script has done it already.
+    fn absorb(&mut self) -> bool {
+        let outside = self.script.take_outside();
+        let is_changed = !outside.commits.is_empty() || !outside.troubles.is_empty();
+        self.reindex_all(&outside.commits);
+        for trouble in outside.troubles {
+            let now = millis(SystemTime::now()).unwrap_or(0);
+            let next = self.notices.last().map_or(0, |last| last.number + 1);
+            self.notices.push(Notice {
+                number: now.max(next),
+                text: tell(trouble),
+            });
+        }
+        let old = self.notices.len().saturating_sub(MAX_NOTICES);
+        self.notices.drain(..old);
+        is_changed
     }
 
     /// Handles a request that may arrive more than once. Rows without a place go to the end.
@@ -560,21 +619,34 @@ impl Session {
         Ok(commit)
     }
 
-    fn reindex(&mut self, commit: &Commit) {
-        for op in &commit.ops {
-            if let Op::SetText { id, .. }
-            | Op::SetExt { id, .. }
-            | Op::UnsetExt { id, .. }
-            | Op::Delete { id } = op
-            {
-                self.touch(*id);
-            }
-            match op {
-                Op::SetText { id, .. } | Op::Delete { id } => self.follow(*id),
-                Op::Insert { row, .. } => self.follow(row.id),
-                _ => {}
-            }
+    /// The order can only be told after the last of them.
+    fn reindex_all(&mut self, commits: &[Commit]) {
+        let ops = || commits.iter().flat_map(|commit| &commit.ops);
+        ops().for_each(|op| self.learn(op));
+        let is_ordering =
+            |op: &Op| matches!(op, Op::Insert { .. } | Op::Delete { .. } | Op::Move { .. });
+        if ops().any(is_ordering) {
+            self.order = Arc::new(self.script.rows().iter().map(|row| row.id).collect());
         }
+    }
+
+    fn learn(&mut self, op: &Op) {
+        if let Op::SetText { id, .. }
+        | Op::SetExt { id, .. }
+        | Op::UnsetExt { id, .. }
+        | Op::Delete { id } = op
+        {
+            self.touch(*id);
+        }
+        match op {
+            Op::SetText { id, .. } | Op::Delete { id } => self.follow(*id),
+            Op::Insert { row, .. } => self.follow(row.id),
+            _ => {}
+        }
+    }
+
+    fn reindex(&mut self, commit: &Commit) {
+        commit.ops.iter().for_each(|op| self.learn(op));
         if commit.ops.iter().any(|op| matches!(op, Op::Move { .. })) {
             return self.reindex_moved(commit);
         }
@@ -639,6 +711,18 @@ impl Session {
 
     fn position(&self, id: RowId) -> Option<usize> {
         self.order.iter().rposition(|other| *other == id)
+    }
+}
+
+fn tell(Trouble { file, kind, copy }: Trouble) -> Text {
+    match (kind, copy) {
+        (TroubleKind::Missing, _) => texts::deleted_outside(&file),
+        (TroubleKind::Unreadable(reason), Some(copy)) => {
+            texts::damaged_outside(&file, &reason, &copy)
+        }
+        (TroubleKind::Unreadable(reason), None) => texts::unreadable(&file, &reason),
+        (TroubleKind::Outdated, copy) => texts::outdated_outside(&file, &copy.unwrap_or_default()),
+        (TroubleKind::Conflict, copy) => texts::conflict_outside(&file, &copy.unwrap_or_default()),
     }
 }
 

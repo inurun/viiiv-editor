@@ -6,6 +6,7 @@ import type {
   Capability,
   ChosenNotes,
   ExportView,
+  Notice,
   Heard,
   History,
   Kind,
@@ -43,6 +44,7 @@ export type Window = {
   // The one that was started last.
   export: ExportView | null;
   review: Review;
+  notices: readonly Notice[];
 } & History;
 
 export type News = "content" | "people";

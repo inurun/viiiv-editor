@@ -4,6 +4,7 @@ import {
   useSelected,
   useValue,
   watchExport,
+  watchNotices,
   type Workspace,
 } from "@viiiv/client";
 import { everywhere, useWords } from "@viiiv/i18n";
@@ -59,6 +60,7 @@ function Script({ workspace, isOnline }: { workspace: Workspace; isOnline: boole
       ),
     [workspace, editing],
   );
+  useEffect(() => watchNotices(workspace, editing.tell), [workspace, editing]);
   return (
     <>
       <Toolbar editing={editing} isOnline={isOnline} openFind={() => setIsFinding(true)} />

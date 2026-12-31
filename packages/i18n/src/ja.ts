@@ -361,6 +361,7 @@ export const ja: Catalog = {
     notStarted: "入力した内容を保存できなかったため、開始しませんでした",
     startedReview: "開始しました。結果は「台本」に表示されます",
     startedExport: "開始しました。進み具合は「書き出し」に表示されます",
+    changedOutside: "viiiv の外でファイルが変わりました",
     exportFinished: "書き出しが完了しました",
     exportStopped: "書き出しが止まりました",
     exportStoppedNote: (file) => `${file}（理由は「書き出し」で確認できます）`,

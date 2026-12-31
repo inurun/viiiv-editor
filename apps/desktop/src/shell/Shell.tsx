@@ -1,6 +1,7 @@
 import {
   useValue,
   watchExport,
+  watchNotices,
   type ExportView,
   type ScriptKey,
   type SurfaceView,
@@ -23,7 +24,7 @@ import { ScriptScreen, type BottomTab } from "../script/ScriptScreen";
 import { ScriptSettings } from "../script/ScriptSettings";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/Notice";
-import { tell } from "../ui/Toaster";
+import { tell, tellToStay } from "../ui/Toaster";
 import { AppHeader } from "./AppHeader";
 import { isPlace, StayContext, type Model, type Screen } from "./model";
 import { NewScript, type Start } from "./NewScript";
@@ -162,6 +163,14 @@ export function Shell({ model }: { model: Model }) {
   useEffect(() => {
     if (!workspace) return undefined;
     return watchExport(workspace.exporting, (last) => tellExport(last));
+  }, [workspace]);
+
+  useEffect(() => {
+    if (!workspace) return undefined;
+    return watchNotices(workspace, (text) => {
+      const words = currentWords();
+      tellToStay(words.shell.changedOutside, words.say(text));
+    });
   }, [workspace]);
 
   if (screen === "projects") {

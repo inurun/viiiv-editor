@@ -1451,6 +1451,39 @@ fn a_device_sets_times_and_changes_many_rows_at_once() {
 }
 
 #[test]
+fn a_device_sees_what_another_program_writes_and_hears_of_conflicts() {
+    let mut host = Host::start(2);
+    let phone = host.pair(&guest(Scope::AllProjects));
+    let rows = host.show(&phone, None);
+    assert_eq!(rows["notices"], json!([]));
+    let change = |session: &mut viiiv_host::Session| {
+        session.flush().unwrap();
+        let file = session.dir().join("script.jsonl");
+        let changed = std::fs::read_to_string(&file).unwrap();
+        let text = session.row(RowId(1)).unwrap().text;
+        std::fs::write(file, changed.replace(&*text, "theirs")).unwrap();
+    };
+    host.seat.with(change).unwrap();
+    let rows = host.hear_a(&phone, "rows");
+    assert_eq!(rows["rows"][0]["text"], "theirs");
+    assert_eq!(rows["notices"], json!([]));
+
+    let change = |session: &mut viiiv_host::Session| {
+        session.flush().unwrap();
+        let file = session.dir().join("script.jsonl");
+        let changed = std::fs::read_to_string(&file).unwrap();
+        let mine = session.set_text(&desktop(), RowId(1), "mine", Ver::MAX);
+        mine.unwrap();
+        std::fs::write(file, changed.replace("theirs", "theirs again")).unwrap();
+    };
+    host.seat.with(change).unwrap();
+    let rows = host.hear_a(&phone, "rows");
+    assert_eq!(rows["rows"][0]["text"], "mine");
+    let told = rows["notices"][0]["text"]["en"].as_str().unwrap();
+    assert!(told.contains("conflicts/script-"), "{told}");
+}
+
+#[test]
 fn a_device_copies_and_merges_rows_and_sets_a_slot_of_several() {
     let mut host = Host::start(2);
     let phone = host.pair(&guest(Scope::AllProjects));

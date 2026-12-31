@@ -15,6 +15,7 @@
 | **Line** / **Section** | Script を構成するフラットな行。台詞行（`line`）と区切り行（`section`） |
 | **Journal**            | JSONL へ反映する前の Commit 済み Op と、再送に返す結果のログ      |
 | **Pack**               | 重い Persisted を追記するファイル（`<名前空間>.pack.<世代>`）      |
+| **外部からの変更** | Host 以外のプログラムが JSONL を直接書き換えたもの。コードでは `Outside` |
 | **Index**              | Host がメモリ上に持つ、行の並びと行 ID の索引。いつでも再構築できる      |
 
 

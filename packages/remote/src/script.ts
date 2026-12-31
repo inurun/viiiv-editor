@@ -20,6 +20,7 @@ import {
   type Heard,
   type Kind,
   type Match,
+  type Notice,
   type NotesList,
   type NotesPage,
   type NotesQuery,
@@ -80,6 +81,7 @@ export type RowsMessage = {
   // These are missing if the Host is older than this device.
   review?: Review;
   export?: ExportView | null;
+  notices?: readonly Notice[];
 };
 export type VoicesMessage = { type: "voices"; at: ScriptKey; voices: Voices };
 export type NotesMessage = {
@@ -197,6 +199,7 @@ export function createScript({
   const review = createValue(NO_REVIEW);
   const notes = createValue<NotesList | null>(null);
   const exporting = createValue<ExportView | null | undefined>(undefined);
+  const notices = createValue<readonly Notice[]>([]);
   const voices = createValue<Voices | null>(null);
   const pending: Request[] = [];
   let ver = 0;
@@ -413,6 +416,7 @@ export function createScript({
     undo: () => void attempt({ type: "undo" }, ver),
     redo: () => void attempt({ type: "redo" }, ver),
     exporting,
+    notices,
     playback,
     voices,
     watchVoices() {
@@ -462,6 +466,7 @@ export function createScript({
       history.set({ canUndo: message.canUndo, canRedo: message.canRedo });
       review.set(message.review ?? NO_REVIEW);
       exporting.set(message.export ?? null);
+      notices.set(message.notices ?? []);
       held.leave(message.gone);
       rows.load({
         start: message.start,

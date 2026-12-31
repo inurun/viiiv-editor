@@ -65,6 +65,7 @@ const workspace: Workspace = {
   replace: async () => true,
   outline: async () => [],
   exporting: createValue(null),
+  notices: createValue([]),
   playback: createPlayback({
     ...speaker,
     heard: async () => ({ lengthMs: 0, line: null }),

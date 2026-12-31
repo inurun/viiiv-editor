@@ -132,6 +132,7 @@ vi.mock("@tauri-apps/api/core", () => {
           canUndo: true,
           canRedo: false,
           review: host.review,
+          notices: [],
         };
       }
       if (command === "store") {

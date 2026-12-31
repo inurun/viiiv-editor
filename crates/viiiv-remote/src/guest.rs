@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 use viiiv_core::{Body, ClientId, Commit, Edit, Field, Handled, Outcome, RowId, Ver};
 use viiiv_host::{
-    Account, Change, Desk, ExportView, Match, NotesQuery, Permit, Place, ProjectId, Reported,
-    Review, RowView, ScriptKey, Seat, Session, conflict, describe, last_of, no_artifact,
+    Account, Change, Desk, ExportView, Match, NotesQuery, Notice, Permit, Place, ProjectId,
+    Reported, Review, RowView, ScriptKey, Seat, Session, conflict, describe, last_of, no_artifact,
     no_project, no_script,
 };
 use viiiv_plugin_host::{Origin, PluginId, Scope, Surface, Text, View};
@@ -537,6 +537,7 @@ struct Shown {
     history: History,
     review: Review,
     export: Option<ExportView>,
+    notices: Vec<Notice>,
 }
 
 /// Commits what the person does and keeps the rows of the device up to date.
@@ -854,6 +855,7 @@ impl Rows {
             && history == self.shown.history
             && window.review == self.shown.review
             && export == self.shown.export
+            && window.notices == self.shown.notices
             && (window.start, window.total) == (self.shown.start, self.shown.total);
         if let Some((query, page)) = page {
             let notes = ToDevice::Notes { at, query, page };
@@ -875,6 +877,7 @@ impl Rows {
             can_redo: history.can_redo,
             review: &window.review,
             export: export.as_ref(),
+            notices: &window.notices,
         });
         self.shown = Shown {
             at: Some(at.clone()),
@@ -886,6 +889,7 @@ impl Rows {
             history,
             review: window.review,
             export,
+            notices: window.notices,
         };
     }
 

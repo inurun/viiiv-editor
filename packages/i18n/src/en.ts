@@ -359,6 +359,7 @@ export const en = {
     notStarted: "Not started, because what you typed could not be saved.",
     startedReview: "Started. Script shows what it finds.",
     startedExport: "Started. Export shows how it goes.",
+    changedOutside: "Changed outside viiiv",
     exportFinished: "Export finished",
     exportStopped: "Export stopped",
     exportStoppedNote: (file: string) => `${file}. Export shows why.`,

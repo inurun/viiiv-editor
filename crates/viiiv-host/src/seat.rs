@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 use tracing::{info, warn};
-use viiiv_core::{ClientId, Namespace, RowId, Ver};
+use viiiv_core::{ChangedFiles, ClientId, Namespace, RowId, Ver};
 use viiiv_plugin_host::{
     Answer, Capability, Error, Event, Export, ExportPart, ExportStep, Failure, Job, Piece, Plugin,
     PluginId, Reply, RowRange, Seen, SlotValue, Surface, Text, UiKind, UiTree, View, Voice,
@@ -46,6 +46,13 @@ const MAX_STEP_BYTES: usize = 1 << 20;
 /// Everybody at the script loads it again to see how far an export is.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 
+/// How often the files are looked at for what something else has written.
+const LOOK_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1_000 });
+/// Looks that find a damaged file unchanged before nobody is thought to be writing it anymore.
+const DAMAGED_LOOKS: u32 = 5;
+/// Looks without an edit before the files get what is only in the journal, for others who read them.
+const QUIET_LOOKS: u32 = 30;
+
 /// Everything that belongs to one loading of a script. It is dropped as a whole.
 struct Open {
     number: u64,
@@ -58,6 +65,16 @@ struct Open {
     /// Only of lines that were asked about. Nothing for those that have no voice.
     voices: HashMap<RowId, Option<Voiced>>,
     batch: Option<Batch>,
+    watch: Watch,
+}
+
+/// What the last look at the files has found.
+#[derive(Default)]
+struct Watch {
+    files: ChangedFiles,
+    ver: Ver,
+    /// Looks in a row that have found the same.
+    count: u32,
 }
 
 /// A script that somebody uses or has used a moment ago.
@@ -102,7 +119,8 @@ impl Opened {
     fn shut(&self, current: &mut Option<Open>) {
         if let Some(mut open) = current.take() {
             let is_flushed = open.session.flush().is_ok();
-            info!(opening = open.number, is_flushed, "script closed");
+            let notices = open.session.notices().len();
+            info!(opening = open.number, is_flushed, notices, "script closed");
         }
         self.is_loaded.store(false, Ordering::Release);
     }
@@ -158,6 +176,39 @@ impl Opened {
         let mut open = self.lock();
         let open = open.as_mut().filter(|open| open.number == opening);
         Ok(run(open.ok_or_else(texts::script_closed)?))
+    }
+
+    /// Returns whether the files are ready to get what is only in the journal.
+    fn look(&self, opening: u64) -> Reported<bool> {
+        let looked = self.with_opening(opening, |open| {
+            let files = open.session.script().changed_files()?;
+            let ver = open.session.script().ver();
+            let watch = &mut open.watch;
+            let is_same = files == watch.files && ver == watch.ver;
+            watch.count = if is_same { watch.count + 1 } else { 0 };
+            (watch.files, watch.ver) = (files, ver);
+            if watch.files.is_empty() {
+                let is_quiet = watch.count >= QUIET_LOOKS;
+                watch.count = if is_quiet { 0 } else { watch.count };
+                return Ok((false, is_quiet && open.session.begin_write_back()));
+            }
+            if watch.count == 0 {
+                return Ok((false, false));
+            }
+            let gives_up = watch.count >= DAMAGED_LOOKS;
+            let is_changed = open.session.take_in(gives_up)?;
+            Ok::<_, viiiv_core::Error>((is_changed, false))
+        })?;
+        let (is_changed, is_ready) = looked.unwrap_or_else(|error| {
+            // The files are as they were, and the next look tries again.
+            warn!(opening, error = %describe(&error), "files not taken in");
+            (false, false)
+        });
+        if is_changed {
+            info!(opening, "files from outside taken in");
+            self.changed(&Change::Content { by: None });
+        }
+        Ok(is_ready)
     }
 
     // A panic may leave the row index behind the script, so the script has to be loaded again.
@@ -1060,8 +1111,11 @@ impl Seat {
                 exports: HashMap::new(),
                 voices: HashMap::new(),
                 batch: None,
+                watch: Watch::default(),
             });
             self.0.script.is_loaded.store(true, Ordering::Release);
+            let script = Arc::downgrade(&self.0.script);
+            std::thread::spawn(move || watch(&script, number));
         }
         Ok(run(current.as_mut().ok_or_else(texts::no_open_script)?))
     }
@@ -1075,6 +1129,22 @@ impl Seat {
                 Err(texts::plugin_reloaded())
             }
         })?
+    }
+}
+
+/// Runs until the script is closed.
+fn watch(script: &Weak<Opened>, opening: u64) {
+    loop {
+        std::thread::sleep(LOOK_INTERVAL);
+        let Some(script) = script.upgrade() else {
+            return;
+        };
+        let Ok(is_ready) = script.look(opening) else {
+            return;
+        };
+        // Edits go on between the steps. Whatever stops them is tried again after the next quiet time.
+        let step = || script.with_opening(opening, |open| open.session.write_step());
+        while is_ready && matches!(step(), Ok(Ok(true))) {}
     }
 }
 

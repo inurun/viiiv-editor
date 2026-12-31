@@ -39,6 +39,22 @@ pnpm --filter @viiiv/relay dev
 
 `cargo run -p viiiv-remote --example host -- ws://127.0.0.1:8787 <data-dir> 50000` is a Host without a window. `offer` on its input makes a pairing code, and `help` lists the rest. `pnpm --filter @viiiv/relay test:e2e` tests the Host, the Relay and the mobile client together.
 
+## Script files
+
+`scripts/<name>/script.jsonl` holds the rows in their order, and `<namespace>.jsonl` next to it holds what a plugin knows about them. Other programs may change both, also while the app has the Script open. Read the file just before you write it, and replace it as a whole:
+
+- Keep the first line as it is. `ver` tells which version you have changed, and the app merges by it
+- Give a new row the `nextId` of the first line, and the next numbers to those after it. The app may change them if they are taken
+- Leave `journal.jsonl`, `lock` and `*.pack.*` alone
+
+```json
+{"format":1,"ver":3,"nextId":3,"sum":"0123456789abcdef"}
+{"id":1,"kind":"section","text":"Opening"}
+{"id":2,"kind":"line","text":"Hello","time":{"startMs":0,"endMs":900}}
+```
+
+Edits reach the files about 30 seconds after the last one. If both have changed the same value, the one in the app stays, and your file is kept in `conflicts/` of the Script.
+
 ## Relay
 
 `pnpm --filter @viiiv/relay run deploy` puts the Relay on your Cloudflare account with [`cf`](https://developers.cloudflare.com/cf/). These variables are read when it is built. Without `AUTH_JWKS_URL` it is not deployed, unless `RELAY_OPEN=1` lets everybody who knows its address use it:

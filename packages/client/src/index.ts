@@ -165,7 +165,9 @@ export {
   TOP,
   type History,
   type Match,
+  type Notice,
   type ScriptKey,
   type Workspace,
+  watchNotices,
 } from "./workspace.ts";
 export { createWriter, useNextSpeakers, type Entry } from "./writer.ts";

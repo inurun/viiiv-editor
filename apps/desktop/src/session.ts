@@ -15,6 +15,7 @@ import {
   slotTarget,
   TIMELINE,
   type ExportView,
+  type Notice,
   type NotesList,
   type NotesQuery,
   type Panel,
@@ -50,6 +51,7 @@ export function createSession(at: ScriptKey) {
   const notes = createValue<NotesList | null>(null);
   let listed: NotesQuery | null = null;
   const exporting = createValue<ExportView | null | undefined>(undefined);
+  const notices = createValue<readonly Notice[]>([]);
   const voices = createValue<Voices | null>(null);
   let listeners = 0;
   let range = { start: 0, count: 100 };
@@ -62,6 +64,7 @@ export function createSession(at: ScriptKey) {
     ver = window.ver;
     history.set({ canUndo: window.canUndo, canRedo: window.canRedo });
     exporting.set(window.export ?? null);
+    notices.set(window.notices);
     review.set(window.review);
     held.leave(window.gone);
     rows.load(window);
@@ -265,6 +268,7 @@ export function createSession(at: ScriptKey) {
     redo: () => void run(host.redo),
     outline: host.outline,
     exporting,
+    notices,
     playback,
     voices,
     watchVoices() {
