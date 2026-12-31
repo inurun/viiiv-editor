@@ -83,7 +83,7 @@ interface api {
     /// The speakers to choose from. If the plugin keeps them in the ext of the script as `{"speakers": [{"name": …}]}`, the list of scripts shows their names. A name is a string, or an object from locales to strings for one that the plugin has given itself.
     /// The app adds speakers from here if a plugin follows these conventions:
     /// - A plugin that has voices shows each as a `text` with the id `voice:<value>`.
-    /// - The plugin that keeps the speakers also has a `line-form`, where the slot `speaker` takes the id of one. Here it has a `text-field` with the slot `name:<id>` for each, and a `button` with the action `add`.
+    /// - The plugin that keeps the speakers also has a `line-form`, where the slot `speaker` takes the id of one. It keeps the id in the ext of the line as `{"speaker": …}`, which the Host reads and writes when a person edits the script as one text. Other keys there stay as they are. Here it has a `text-field` with the slot `name:<id>` for each, and a `button` with the action `add`.
     ///   Its slot `add` takes texts of the form `{"id": …, "name": …, "voices": {"<plugin>": "<value>"}}`. It keeps `id` and `voices` in `speakers`, where the plugin of the voice reads them with `read-ext`.
     speaker-picker,
 

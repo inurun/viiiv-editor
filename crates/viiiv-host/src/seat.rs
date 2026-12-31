@@ -477,7 +477,11 @@ impl Seat {
         Place::take(self.clone(), id, who, connection, name, role, changed)
     }
 
-    fn changed(&self, by: Option<&ClientId>) {
+    pub(crate) fn desk(&self) -> &Desk {
+        &self.0.desk
+    }
+
+    pub(crate) fn changed(&self, by: Option<&ClientId>) {
         self.0.script.changed(&Change::Content { by });
     }
 

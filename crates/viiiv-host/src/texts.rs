@@ -1,3 +1,5 @@
+use crate::notation::LineError;
+
 viiiv_plugin_host::texts! {
     ["en", "ja"];
 
@@ -334,4 +336,50 @@ viiiv_plugin_host::texts! {
         format!("{path} がありません"),
     ];
     pub(crate) fn no_line() = ["the line is gone", "この行はもうありません"];
+
+    pub(crate) fn wrong_lines(errors: &[LineError]) = [
+        list(errors, "en", |line| format!("line {line}: ")),
+        list(errors, "ja", |line| format!("{line} 行目：")),
+    ];
+    pub(crate) fn not_a_speaker_here(name: &str) = [
+        format!("no speaker is called {name}. A line without a speaker starts with a colon and a space if it has a colon"),
+        format!("「{name}」という話者はいません。話者のいない行にコロンを含めるときは、行の先頭にコロンと空白を付けてください"),
+    ];
+    pub(crate) fn several_speakers(name: &str) = [
+        format!("several speakers are called {name}. Write @ and the ID of one instead"),
+        format!("「{name}」という話者は複数います。名前の代わりに @ と ID を書いてください"),
+    ];
+    pub(crate) fn wrong_id() = [
+        "an ID in quotes has to be a JSON string with a colon after it",
+        "引用符で囲んだ ID は JSON の文字列で書き、後ろにコロンを付けてください",
+    ];
+    pub(crate) fn heading_needs_space() = [
+        "a section needs a space after #. A line that starts with # is written with a colon and a space in front",
+        "区切りは # の後に空白を入れてください。# で始まる台詞は、先頭にコロンと空白を付けてください",
+    ];
+    pub(crate) fn nothing_to_continue() = [
+        "| continues the row right above, and there is none",
+        "| は直前の行の続きに使いますが、続ける行がありません",
+    ];
+    pub(crate) fn text_too_large(max: usize) = [
+        format!("the text is larger than {max} MiB"),
+        format!("テキストが {max} MiB を超えています"),
+    ];
+    pub(crate) fn too_many_rows(max: usize) = [
+        format!("a text can have no more than {max} rows"),
+        format!("テキストに書けるのは {max} 行までです"),
+    ];
+    pub(crate) fn script_too_large() = [
+        "this Script is too large to edit as one text",
+        "この台本は大きすぎるため、1 つのテキストとして編集できません",
+    ];
+}
+
+/// What a person reads at once. The rest shows up once these are gone.
+const MAX_LISTED: usize = 10;
+
+fn list(errors: &[LineError], locale: &str, at: impl Fn(usize) -> String) -> String {
+    let errors = errors.iter().take(MAX_LISTED);
+    let errors = errors.map(|error| at(error.line) + error.reason.get(locale));
+    errors.collect::<Vec<_>>().join("\n")
 }

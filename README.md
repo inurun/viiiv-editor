@@ -55,6 +55,38 @@ pnpm --filter @viiiv/relay dev
 
 Edits reach the files about 30 seconds after the last one. If both have changed the same value, the one in the app stays, and your file is kept in `conflicts/` of the Script.
 
+## Script text
+
+"Edit as text" in the app and `viiiv text` show a whole Script as one text. Change it and apply it: either all of it becomes the Script, or nothing changes and every wrong line is told.
+
+```text
+# Opening
+Speaker A: Hello
+| and good morning
+Nobody in particular says this
+
+# The second scene
+: 10:30 is the time
+@speaker-3: Bye
+```
+
+| Line | Meaning |
+| --- | --- |
+| `# text` | A section. The space is needed |
+| `name: text` | A line of the speaker with this name, in any language that the name has |
+| `text` | A line without a speaker |
+| `: text` | The same. It is needed if the text has a colon in its first line, begins with `#` or <code>&#124;</code>, or is empty |
+| <code>&#124; text</code> | The next line of the text right above, without an empty line between them |
+| `@id: text` | A line of the speaker with this ID, for names that several have or that have a colon. An unusual ID is a JSON string: `@"a:b": text` |
+
+- The first colon ends the name, `:` or `：`. One space after a mark does not count, and everything after it does
+- Empty lines mean nothing
+- Speakers must be in the Script already
+- Rows that are still there keep their ID, time, voice and whatever else plugins know, also if their text, speaker or place has changed. A row that is recognized by nothing is a new one, and so is a line that becomes a section or the other way round
+- One undo takes all of it back
+- It is refused if somebody has changed rows or speakers since the text was made. Other settings may change meanwhile, and stay
+- A text has up to 16 MiB and 100,000 rows. From another device it has up to about 1 MB
+
 ## Command line
 
 `viiiv` does without a window what the app does with a Script: rows, speakers, plugins, checks, voices and exports. `viiiv help` lists the commands.
@@ -64,13 +96,16 @@ viiiv create episode-1
 viiiv add episode-1 "Hello" "World"
 viiiv rows episode-1 --search Hello --json
 viiiv edit episode-1 1 "Good morning" --base 2
+viiiv text episode-1 > episode-1.txt
+viiiv apply episode-1 episode-1.txt --dry-run
 viiiv export episode-1 viiiv.subtitle
 ```
 
 - It works on the data of the app, or on the folder in `--data` or `VIIIV_DATA_DIR`. `--project` takes the name or the ID of a Project
 - While the app runs, the app does the work, so its windows show the change at once. Otherwise the command does it alone, and other commands and the app wait for it
-- `--json` prints one line of JSON. A failure is `{"error","reason"}` on the standard error
-- With `--base <ver>`, taken from the answer of `rows`, an edit fails if somebody has changed the same value since
+- `--json` prints one line of JSON. A failure is `{"error","reason"}` on the standard error, with `lines` if lines of a text are wrong
+- `apply` reads a [text](#script-text) from a file, or from the standard input for `-`
+- With `--base <ver>`, taken from the answer of `rows` or `text`, an edit fails if somebody has changed the same value since
 - What a plugin is allowed to do is decided in the app, and so is installing one, and renaming or deleting a Script
 
 | Exit code | Meaning |

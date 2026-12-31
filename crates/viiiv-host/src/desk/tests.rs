@@ -22,6 +22,7 @@ mod checks;
 mod commands;
 mod outside;
 mod prosody;
+mod rewrite;
 
 const WAIT: Duration = Duration::from_secs(20);
 const WAV_HEAD_BYTES: usize = 44;

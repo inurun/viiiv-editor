@@ -16,6 +16,11 @@ pub(crate) fn show(answer: &Value, language: &str) -> String {
     out
 }
 
+/// The answer to `text`, exactly as `apply` takes it.
+pub(crate) fn script_text(answer: &Value, language: &str) -> Option<String> {
+    in_one_line(answer.get("text")?, language)
+}
+
 fn show_row(out: &mut String, row: &Value) {
     let text = row["text"].as_str().unwrap_or_default();
     let mark = if row["kind"] == "section" { "# " } else { "" };

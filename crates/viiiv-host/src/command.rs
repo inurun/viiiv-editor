@@ -8,9 +8,11 @@ use viiiv_core::{ClientId, Edit, ExtValue, FieldEdit, Kind, Namespace, RowId, Ti
 use viiiv_plugin_host::{Event, PluginId, SlotValue, Surface, Text, UiKind, View};
 
 use crate::desk::{Desk, Reported};
+use crate::notation::{LineError, Refusal};
 use crate::notes::{CheckState, Chosen, NoteFilter, NoteKind, NotesQuery};
 use crate::permit::Permit;
 use crate::projects::{ProjectId, ScriptId, ScriptKey};
+use crate::rewrite::{ADD_SPEAKERS, Speaker};
 use crate::seat::{ExportState, Seat, SlotsChange};
 use crate::session::{RowView, Session, describe, last_of};
 use crate::texts;
@@ -18,11 +20,8 @@ use crate::texts;
 const SETTLE_INTERVAL: Duration = Duration::from_millis(50);
 /// Of one page of notes, which holds no more.
 const NOTES_PAGE: usize = 200;
-/// The slot of `line-form` that says who speaks, and the one of `speaker-picker` that adds speakers.
-/// See `wit/plugin.wit`.
+/// The slot of `line-form` that says who speaks. See `wit/plugin.wit`.
 const SPEAKER: &str = "speaker";
-const ADD_SPEAKERS: &str = "add";
-const SPEAKER_NAME: &str = "name:";
 
 /// Everything that a program can ask for without a window.
 /// What only a person may decide, such as what a plugin is allowed to do, is not among it.
@@ -115,6 +114,14 @@ pub enum Work {
         row: RowId,
         ns: Namespace,
     },
+    /// The whole script as one text.
+    Text,
+    /// Changes the script into what the text says, or nothing if anything is wrong with it.
+    ApplyText {
+        text: String,
+        /// Only tells what would change.
+        is_dry_run: bool,
+    },
     Speakers,
     AddSpeakers {
         names: Vec<String>,
@@ -183,6 +190,9 @@ pub enum FailureKind {
 pub struct Failure {
     pub kind: FailureKind,
     pub reason: Text,
+    /// What is wrong with which line of a text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<LineError>,
 }
 
 impl From<Text> for Failure {
@@ -197,7 +207,24 @@ impl From<Text> for Failure {
         } else {
             FailureKind::Failed
         };
-        Self { kind, reason }
+        Self {
+            kind,
+            reason,
+            lines: Vec::new(),
+        }
+    }
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        let lines = match &refusal {
+            Refusal::Whole(_) => Vec::new(),
+            Refusal::Lines(lines) => lines.clone(),
+        };
+        Self {
+            lines,
+            ..Text::from(refusal).into()
+        }
     }
 }
 
@@ -264,11 +291,6 @@ struct Listed {
     row: RowView,
     #[serde(skip_serializing_if = "Option::is_none")]
     ext: Option<Value>,
-}
-
-struct Speaker {
-    id: String,
-    name: Text,
 }
 
 struct Worker<'a> {
@@ -370,14 +392,24 @@ impl Worker<'_> {
                 let count = self.seat.edit(self.author, replace)?;
                 json!({ "ver": self.ver()?, "count": count })
             }
+            Work::Text => to_value(self.seat.text()?)?,
+            Work::ApplyText { text, is_dry_run } => {
+                let plan = if is_dry_run {
+                    self.seat.plan_text(&text, base)?
+                } else {
+                    let permit = &Permit::always();
+                    self.seat.apply_text(self.author, &text, base, permit)?
+                };
+                to_value(plan)?
+            }
             Work::Speakers => {
-                let (plugin, speakers) = self.speakers()?;
+                let (plugin, speakers) = self.seat.speakers()?.ok_or_else(texts::no_plugin)?;
                 let speakers = speakers.into_iter();
                 let speakers = speakers.map(|it| json!({ "id": it.id, "name": it.name }));
                 json!({ "plugin": plugin, "speakers": speakers.collect::<Vec<_>>() })
             }
             Work::AddSpeakers { names } => {
-                let (plugin, _) = self.speakers()?;
+                let (plugin, _) = self.seat.speakers()?.ok_or_else(texts::no_plugin)?;
                 let first = self.desk.next_number();
                 let added = (first..).zip(names).map(|(number, name)| {
                     let id = format!(
@@ -399,7 +431,7 @@ impl Worker<'_> {
             }
             Work::SetSpeaker { speaker, rows } => {
                 self.expect(&rows)?;
-                let (plugin, speakers) = self.speakers()?;
+                let (plugin, speakers) = self.seat.speakers()?.ok_or_else(texts::no_plugin)?;
                 let value = speaker.map(|wanted| find_speaker(&speakers, &wanted));
                 let value = value.transpose()?;
                 let value = value.map_or(SlotValue::Unset, |id| SlotValue::Texts(vec![id]));
@@ -491,28 +523,6 @@ impl Worker<'_> {
             Ok::<_, Text>(json!({ "ver": session.script().ver() }))
         };
         self.seat.edit(self.author, commit)
-    }
-
-    /// The plugin that keeps the speakers, and who they are.
-    fn speakers(&self) -> Reported<(PluginId, Vec<Speaker>)> {
-        let panel = self.seat.panel(Surface::SpeakerPicker)?;
-        for (plugin, tree) in panel.iter().flat_map(|panel| panel.trees()) {
-            let is_adding = |kind: &UiKind| matches!(kind, UiKind::Button { action, .. } if action == ADD_SPEAKERS);
-            if !tree.nodes().iter().any(|node| is_adding(&node.kind)) {
-                continue;
-            }
-            let speakers = tree.nodes().iter().filter_map(|node| {
-                let UiKind::TextField(field) = &node.kind else {
-                    return None;
-                };
-                Some(Speaker {
-                    id: field.slot.strip_prefix(SPEAKER_NAME)?.to_owned(),
-                    name: field.value.clone(),
-                })
-            });
-            return Ok((plugin.clone(), speakers.collect()));
-        }
-        Err(texts::no_plugin())
     }
 
     fn set_slots(

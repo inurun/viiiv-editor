@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -38,6 +38,8 @@ const MAX_MATCHES: usize = 100;
 const MAX_NOTICES: usize = 8;
 /// Of the outline, which a person looks through at once.
 const MAX_SECTIONS: usize = 1_000;
+/// Rows of one commit that come, go or move, until it is faster to read the order of all.
+const MAX_SEARCHED: usize = 1_000;
 
 /// The rows of one commit are numbered in their order.
 pub fn last_of(first: RowId, count: u64) -> RowId {
@@ -104,6 +106,10 @@ pub struct Session {
     order: Arc<Vec<RowId>>,
     /// The rows whose text or ext has changed since this was taken. `RowId::SCRIPT` stands for all of them.
     changed: HashSet<RowId>,
+    /// When rows came, went, moved or got another text, and for a namespace when any of its ext changed.
+    changed_in: HashMap<Option<Namespace>, Ver>,
+    /// Nobody knows what has changed before.
+    opened_at: Ver,
     pub(crate) notes: Notes,
     notices: Vec<Notice>,
 }
@@ -117,8 +123,10 @@ impl Session {
         };
         let mut session = Self {
             order: Arc::new(script.rows().iter().map(|row| row.id).collect()),
+            opened_at: script.ver(),
             script,
             changed: HashSet::new(),
+            changed_in: HashMap::new(),
             notes: Notes::new(),
             notices: Vec::new(),
             dir: dir.canonicalize()?,
@@ -655,10 +663,27 @@ impl Session {
         Ok(commit)
     }
 
+    /// The last version that changed a row, besides its time, or an ext in `ns`.
+    pub(crate) fn changed_at(&self, ns: Option<&Namespace>) -> Ver {
+        let in_ns = ns.and_then(|ns| self.changed_in.get(&Some(ns.clone())));
+        let changed = [self.changed_in.get(&None), in_ns];
+        let changed = changed.into_iter().flatten().copied();
+        changed.fold(self.opened_at, Ver::max)
+    }
+
+    fn remember(&mut self, commit: &Commit) {
+        for op in &commit.ops {
+            if !matches!(op, Op::SetTime { .. }) {
+                self.changed_in.insert(op.namespace().cloned(), commit.ver);
+            }
+            self.learn(op);
+        }
+    }
+
     /// The order can only be told after the last of them.
     fn reindex_all(&mut self, commits: &[Commit]) {
         let ops = || commits.iter().flat_map(|commit| &commit.ops);
-        ops().for_each(|op| self.learn(op));
+        commits.iter().for_each(|commit| self.remember(commit));
         let is_ordering =
             |op: &Op| matches!(op, Op::Insert { .. } | Op::Delete { .. } | Op::Move { .. });
         if ops().any(is_ordering) {
@@ -682,7 +707,14 @@ impl Session {
     }
 
     fn reindex(&mut self, commit: &Commit) {
-        commit.ops.iter().for_each(|op| self.learn(op));
+        self.remember(commit);
+        let is_ordering =
+            |op: &&Op| matches!(op, Op::Insert { .. } | Op::Delete { .. } | Op::Move { .. });
+        if commit.ops.iter().filter(is_ordering).count() > MAX_SEARCHED {
+            let rows = self.script.rows().iter();
+            self.order = Arc::new(rows.map(|row| row.id).collect());
+            return;
+        }
         if commit.ops.iter().any(|op| matches!(op, Op::Move { .. })) {
             return self.reindex_moved(commit);
         }

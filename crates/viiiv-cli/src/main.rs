@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use serde_json::json;
 use viiiv_core::{ClientId, Durability, Namespace, Script};
-use viiiv_host::{Account, Desk, Failure, FailureKind, Reported, Servers, describe, perform};
+use viiiv_host::{
+    Account, Desk, Failure, FailureKind, LineError, Reported, Servers, describe, perform,
+};
 use viiiv_plugin_host::{Text, Tier};
 
 use args::{Args, Misuse};
@@ -35,7 +37,7 @@ Options of every command on scripts:
   --data <dir>         The data of the app. Also from VIIIV_DATA_DIR
 
 --after start is before the first row. --base <ver> refuses the change if somebody
-changed the same since that version, which `rows --json` tells. - reads the standard input.
+changed the same since that version, which `rows --json` and `text --json` tell. - reads the standard input.
 If the app runs, it does the work, and everybody at the script sees it at once.
 
 Exit codes: 0 done, 1 failed, 2 wrong arguments, 3 not found, 4 conflict, 5 in use";
@@ -48,12 +50,16 @@ fn main() -> ExitCode {
         .iter()
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--json");
-    let (code, reason) = match run(args) {
+    let Refused(code, reason, lines) = match run(args) {
         Ok(()) => return ExitCode::SUCCESS,
         Err(error) => explain(&*error),
     };
     if is_json {
-        eprintln!("{}", json!({ "error": code.name(), "reason": reason }));
+        let mut told = json!({ "error": code.name(), "reason": reason });
+        if !lines.is_empty() {
+            told["lines"] = json!(lines);
+        }
+        eprintln!("{told}");
     } else {
         eprintln!("viiiv: {}", reason.get(language()));
     }
@@ -94,7 +100,7 @@ impl From<FailureKind> for Code {
 
 /// The failures that a program has to tell apart.
 #[derive(Debug)]
-struct Refused(Code, Text);
+struct Refused(Code, Text, Vec<LineError>);
 
 impl std::fmt::Debug for Code {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -111,27 +117,28 @@ impl std::fmt::Display for Refused {
 impl Error for Refused {}
 
 impl From<Failure> for Refused {
-    fn from(Failure { kind, reason }: Failure) -> Self {
-        Self(kind.into(), reason)
+    fn from(failure: Failure) -> Self {
+        Self(failure.kind.into(), failure.reason, failure.lines)
     }
 }
 
 impl From<Misuse> for Refused {
     fn from(Misuse(reason): Misuse) -> Self {
         let reason = format!("{reason}. See viiiv help");
-        Self(Code::Usage, Text::Plain(reason))
+        Self(Code::Usage, Text::Plain(reason), Vec::new())
     }
 }
 
-fn explain(error: &(dyn Error + 'static)) -> (Code, Text) {
-    if let Some(Refused(code, reason)) = error.downcast_ref() {
-        return (*code, reason.clone());
+fn explain(error: &(dyn Error + 'static)) -> Refused {
+    if let Some(Refused(code, reason, lines)) = error.downcast_ref() {
+        return Refused(*code, reason.clone(), lines.clone());
     }
-    match error.downcast_ref::<viiiv_core::Error>() {
+    let (code, reason) = match error.downcast_ref::<viiiv_core::Error>() {
         Some(error @ viiiv_core::Error::InUse(_)) => (Code::InUse, describe(error)),
         Some(error) => (Code::Failed, error.into()),
         None => (Code::Failed, Text::Plain(error.to_string())),
-    }
+    };
+    Refused(code, reason, Vec::new())
 }
 
 /// The one that the system is set to, if the Host has it.
@@ -185,6 +192,8 @@ fn run_command(args: Vec<String>) -> Result<()> {
     let answer = perform(&dir, || desk(&dir), command).map_err(Refused::from)?;
     if is_json {
         print(&answer.to_string())
+    } else if let Some(text) = show::script_text(&answer, language()) {
+        print(&text)
     } else {
         print(show::show(&answer, language()).trim_end())
     }

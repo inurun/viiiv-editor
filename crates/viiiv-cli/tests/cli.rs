@@ -185,6 +185,66 @@ fn texts_come_from_the_standard_input_and_a_person_can_read_the_answer() {
 }
 
 #[test]
+fn a_whole_script_is_written_as_one_text() {
+    let cli = Cli::new();
+    cli.ok(&["add", "default", "one", "a: b  "]);
+    cli.ok(&["speaker", "default", "a", "1"]);
+    cli.ok(&["time", "default", "1", "--start", "5"]);
+    let file = cli.dir.path().join("script.txt");
+    let path = file.to_str().unwrap();
+    let print = |language: &str| {
+        let mut command = cli.command(&["text", "default"]);
+        let output = command.env("LC_ALL", language).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(print("C"), "Speaker A: one\n: a: b  \n");
+    let apply = |text: &str, options: &[&str]| {
+        fs::write(&file, text).unwrap();
+        cli.ok(&[&["apply", "default", path], options].concat())
+    };
+    let shown = cli.ok(&["text", "default"]);
+    let counts = |plan: &Value| {
+        ["added", "changed", "removed", "moved"].map(|name| plan[name].as_u64().unwrap())
+    };
+    for language in ["C", "ja_JP.UTF-8"] {
+        let plan = apply(&print(language), &[]);
+        assert_eq!(counts(&plan), [0; 4], "{language}");
+        assert_eq!(plan["ver"], shown["ver"]);
+    }
+
+    let text = "# Start\nSpeaker B: one\n| more\nlast";
+    let plan = apply(text, &["--dry-run"]);
+    assert_eq!(counts(&plan), [1, 2, 0, 0]);
+    let changed = &plan["differences"][1];
+    assert_eq!((&changed["line"], &changed["row"]), (&json!(2), &json!(1)));
+    assert_eq!(cli.rows(&[]), ["1 one", "2 a: b  "], "nothing is done yet");
+    let base = shown["ver"].to_string();
+    apply(text, &["--base", &base]);
+    assert_eq!(cli.rows(&[]), ["3 Start", "1 one\nmore", "2 last"]);
+    assert_eq!(cli.row("1")["time"]["startMs"], 5);
+
+    let again = ["apply", "default", path, "--base", &base];
+    let (code, told) = cli.fail(&again);
+    assert_eq!((code, &told["error"]), (4, &json!("conflict")));
+    fs::write(&file, "last\nNobody: x\n#y").unwrap();
+    for options in [&["--dry-run"][..], &[]] {
+        let (code, told) = cli.fail(&[&again[..3], options].concat());
+        assert_eq!((code, &told["error"]), (1, &json!("failed")));
+        assert_eq!(told["lines"][0]["line"], 2);
+        assert_eq!(told["lines"][1]["line"], 3);
+    }
+    assert_eq!(cli.rows(&[]).len(), 3);
+    assert_eq!(cli.code(&["apply", "default", "/nowhere"]), 2);
+
+    let mut command = cli.command(&["apply", "default", "-", "--json"]);
+    let command = command.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut child = command.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"last\r\n").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(cli.rows(&[]), ["2 last"]);
+}
+
+#[test]
 fn a_program_can_tell_failures_apart() {
     let cli = Cli::new();
     cli.ok(&["add", "default", "one"]);

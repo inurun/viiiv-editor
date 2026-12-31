@@ -38,6 +38,7 @@
 | **Issue** | 行の本文の一部か全体への指摘。人が直すか Dismiss する |
 | **Suggestion** | 行の本文の一部を置き換える提案。人が Accept するまで本文は変わらない |
 | **Dismiss** | Issue や Suggestion を、本文を変えずに消す操作 |
+| **台本テキスト（Script text）** | Script 全体を独自の記法で書いた 1 つのテキスト。編集して、まとめて反映する。記法は README に置く |
 | **Op**                  | 編集操作                                                |
 | **Commit**              | Op を Journal へ確定すること                                |
 | **Undo**                | Commit した編集の取り消し                                    |

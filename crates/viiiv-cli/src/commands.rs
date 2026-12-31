@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use serde_json::Value;
 use viiiv_core::{ExtValue, Kind, Namespace, RowId};
-use viiiv_host::{Command, NoteKind, Work};
+use viiiv_host::{Command, MAX_TEXT_BYTES, NoteKind, Work};
 use viiiv_plugin_host::{PluginId, Surface, View};
 
 use crate::args::{Args, Misuse, Result, Spec};
@@ -105,6 +105,18 @@ pub(crate) const COMMANDS: &[Spec] = &[
         arguments: "<script> <text> <replacement>",
         options: &["--base="],
         about: "Replace a text in all rows",
+    },
+    Spec {
+        name: "text",
+        arguments: "<script>",
+        options: &[],
+        about: "Print the whole script as one text, which apply takes back",
+    },
+    Spec {
+        name: "apply",
+        arguments: "<script> <file|->",
+        options: &["--dry-run", "--base="],
+        about: "Change the script into what a text says, all of it or nothing. --dry-run only tells what would change",
     },
     Spec {
         name: "ext",
@@ -280,6 +292,11 @@ fn work(name: &str, args: &mut Args) -> Result<Work> {
             query: args.next("the text")?,
             replacement: args.next("the replacement")?,
         },
+        "text" => Work::Text,
+        "apply" => Work::ApplyText {
+            text: read_text(&args.next("the file")?)?,
+            is_dry_run: args.has("--dry-run"),
+        },
         "ext" => {
             let row = row(&args.next("the row")?)?;
             let ns = Namespace::try_from(args.next("the namespace")?)
@@ -412,6 +429,21 @@ fn text(given: String) -> Result<String> {
     let mut text = read_stdin()?;
     let end = text.trim_end_matches(['\r', '\n']).len();
     text.truncate(end);
+    Ok(text)
+}
+
+/// One byte more than the Host takes is enough for it to refuse the text.
+fn read_text(file: &str) -> Result<String> {
+    let wrong = |error| Misuse(format!("{file}: {error}"));
+    let mut text = String::new();
+    let max = MAX_TEXT_BYTES as u64 + 1;
+    if file == STDIN {
+        std::io::stdin().take(max).read_to_string(&mut text)
+    } else {
+        let opened = std::fs::File::open(file).map_err(wrong)?;
+        opened.take(max).read_to_string(&mut text)
+    }
+    .map_err(wrong)?;
     Ok(text)
 }
 
