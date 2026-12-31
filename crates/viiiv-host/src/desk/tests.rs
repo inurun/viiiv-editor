@@ -19,6 +19,7 @@ use crate::session::Session;
 
 mod built_in;
 mod checks;
+mod commands;
 mod outside;
 mod prosody;
 

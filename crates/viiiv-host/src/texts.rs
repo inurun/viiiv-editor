@@ -45,6 +45,45 @@ viiiv_plugin_host::texts! {
         "this Project does not exist",
         "このプロジェクトはありません",
     ];
+    pub(crate) fn no_row() = ["this row does not exist", "この行はありません"];
+    pub(crate) fn no_speaker(name: &str) = [
+        format!("no speaker is called {name}"),
+        format!("「{name}」という話者はいません"),
+    ];
+    pub(crate) fn several(name: &str) = [
+        format!("{name} names more than one. Use the ID"),
+        format!("「{name}」は複数あります。ID で指定してください"),
+    ];
+    pub(crate) fn no_plugin() = [
+        "no plugin does this here. It may be disabled",
+        "これを行うプラグインがありません。無効になっている可能性があります",
+    ];
+    pub(crate) fn which_action(names: &str) = [
+        format!("choose a plugin and an action: {names}"),
+        format!("プラグインとアクションを選んでください：{names}"),
+    ];
+    pub(crate) fn not_a_value() = [
+        "a slot does not take a value of this kind",
+        "この形の値はスロットに設定できません",
+    ];
+    pub(crate) fn check_stopped() = ["the check was stopped", "チェックが止められました"];
+    pub(crate) fn nothing_exported() = [
+        "the export was stopped",
+        "書き出しが止められました",
+    ];
+    /// Another program that uses the data of the app, such as a command that still runs.
+    pub(crate) fn host_in_use() = [
+        "another process is using the data of viiiv",
+        "ほかのプロセスが viiiv のデータを使っています",
+    ];
+    pub(crate) fn app_gone() = [
+        "the app stopped before it answered. The command may have been done",
+        "応答の前にアプリが終了しました。コマンドは実行済みの可能性があります",
+    ];
+    pub(crate) fn not_understood() = [
+        "the app does not know this command. Use the same version of both",
+        "アプリがこのコマンドに対応していません。両方のバージョンをそろえてください",
+    ];
     /// Also the answer to a device that may not know that the script exists.
     pub fn no_script() = ["this Script does not exist", "この台本はありません"];
     pub(crate) fn another_project() = [

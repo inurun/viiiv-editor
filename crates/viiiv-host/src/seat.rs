@@ -405,6 +405,19 @@ pub enum ExportState {
 }
 
 impl Panel {
+    pub(crate) fn trees(&self) -> impl Iterator<Item = (&PluginId, &UiTree)> {
+        let plugins = self.plugins.iter();
+        plugins.filter_map(|panel| Some((&panel.plugin, panel.tree.as_ref()?)))
+    }
+
+    pub(crate) fn error(&self, plugin: &PluginId) -> Option<&Text> {
+        let mut plugins = self.plugins.iter();
+        plugins
+            .find(|panel| panel.plugin == *plugin)?
+            .error
+            .as_ref()
+    }
+
     /// The artifacts that the panel names.
     pub fn artifacts(&self) -> impl Iterator<Item = (&PluginId, &str)> {
         self.plugins.iter().flat_map(|panel| {
@@ -592,6 +605,15 @@ impl Seat {
         let (mut page, places) = listing.page(query.start, query.count);
         self.with(|session| session.fill(&mut page, places))?;
         Ok(page)
+    }
+
+    /// Whether a job of the plugin runs or waits.
+    pub(crate) fn is_working(&self, plugin: &PluginId) -> Reported<bool> {
+        self.with_open(|open| open.running.iter().any(|it| it.key.plugin == *plugin))
+    }
+
+    pub(crate) fn export_of(&self, plugin: &PluginId) -> Reported<Option<ExportView>> {
+        self.with_open(|open| open.exports.get(plugin).cloned())
     }
 
     /// The export that was started last.

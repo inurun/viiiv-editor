@@ -13,7 +13,7 @@ pub(super) const REVIEW: View = View {
 
 impl Client {
     /// With one line for each of `texts`.
-    fn checking(dir: &Path, cloud: &Fixture, texts: &[&str]) -> (Self, Vec<RowId>) {
+    pub(super) fn checking(dir: &Path, cloud: &Fixture, texts: &[&str]) -> (Self, Vec<RowId>) {
         Self::in_cloud(dir, cloud, "viiiv.cloud-check", texts)
     }
 
@@ -91,7 +91,7 @@ impl Client {
 }
 
 /// Finds `teh`, and has doubts about `???`.
-fn typos(_: &str, body: &Value) -> (u16, Value) {
+pub(super) fn typos(_: &str, body: &Value) -> (u16, Value) {
     let items = body["items"].as_array().unwrap().iter();
     let items: Vec<_> = items
         .map(|item| {

@@ -1,0 +1,214 @@
+//! One process at a time works on the data of the app. While that is the app, commands of other processes
+//! go to it, so everybody sees what they change at once.
+
+use std::fs::{self, File, TryLockError};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tracing::{info, warn};
+use viiiv_core::ClientId;
+use viiiv_plugin_host::Text;
+
+use crate::command::{Command, Failure, run};
+use crate::desk::{Desk, Reported};
+use crate::private::save_private;
+use crate::texts;
+
+const LOCK_FILE: &str = "host.lock";
+/// Says where the app listens. Whoever can read it may do what the person at this PC may do.
+const ADDRESS_FILE: &str = "host.json";
+/// An export of another command may take this long.
+const MAX_WAIT: Duration = Duration::from_secs(30);
+const RETRY_INTERVAL: Duration = Duration::from_millis(100);
+/// How long the other side may take for a line that needs no work.
+const LINE_LIMIT: Duration = Duration::from_secs(10);
+const MAX_TOKEN_BYTES: u64 = 256;
+const MAX_COMMAND_BYTES: u64 = 64 << 20;
+const READY: &str = "ready";
+
+#[derive(Serialize, Deserialize)]
+struct Address {
+    port: u16,
+    token: String,
+}
+
+/// Nobody else works on the data in `dir` while this is held. The system gives it back after a crash.
+struct Claim {
+    dir: PathBuf,
+    _lock: File,
+}
+
+impl Claim {
+    /// Nothing if another process has it.
+    fn take(dir: &Path) -> io::Result<Option<Self>> {
+        fs::create_dir_all(dir)?;
+        let mut options = File::options();
+        let options = options.write(true).create(true).truncate(false);
+        let lock = options.open(dir.join(LOCK_FILE))?;
+        match lock.try_lock() {
+            Ok(()) => {
+                // Whoever has left it does not listen anymore.
+                let _ = fs::remove_file(dir.join(ADDRESS_FILE));
+                Ok(Some(Self {
+                    dir: dir.to_owned(),
+                    _lock: lock,
+                }))
+            }
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    /// Answers other processes until the desk is gone.
+    fn serve(self, desk: &Weak<Desk>) -> io::Result<()> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut token = [0; 32];
+        getrandom::fill(&mut token).map_err(io::Error::other)?;
+        let address = Address {
+            port: listener.local_addr()?.port(),
+            token: URL_SAFE_NO_PAD.encode(token),
+        };
+        let json = serde_json::to_vec(&address)?;
+        save_private(&self.dir.join(ADDRESS_FILE), &json)?;
+        info!("commands are taken");
+        let token: Arc<str> = address.token.into();
+        for stream in listener.incoming() {
+            let Some(desk) = desk.upgrade() else {
+                break;
+            };
+            let token = token.clone();
+            let Ok(stream) = stream else {
+                continue;
+            };
+            thread::spawn(move || {
+                if let Err(error) = answer(&stream, &token, &desk) {
+                    warn!(kind = ?error.kind(), "command not answered");
+                }
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The client of every command. Undo of the app does not take back what a command has done.
+fn author() -> ClientId {
+    "cli".to_owned().into()
+}
+
+fn answer(stream: &TcpStream, token: &str, desk: &Arc<Desk>) -> io::Result<()> {
+    stream.set_read_timeout(Some(LINE_LIMIT))?;
+    let mut reader = BufReader::new(stream);
+    if !is_same(
+        read_line(&mut reader, MAX_TOKEN_BYTES)?.as_bytes(),
+        token.as_bytes(),
+    ) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    write_line(stream, READY)?;
+    let command = read_line(&mut reader, MAX_COMMAND_BYTES)?;
+    let answer = match serde_json::from_str::<Command>(&command) {
+        Ok(command) => run(desk, &author(), command),
+        Err(_) => Err(texts::not_understood().into()),
+    };
+    write_line(stream, &serde_json::to_string(&answer)?)
+}
+
+/// Takes the same time wherever they differ.
+fn is_same(a: &[u8], b: &[u8]) -> bool {
+    let differing = a.iter().zip(b).fold(0, |all, (a, b)| all | (a ^ b));
+    a.len() == b.len() && differing == 0
+}
+
+fn read_line(reader: &mut impl BufRead, max: u64) -> io::Result<String> {
+    let mut line = String::new();
+    reader.take(max).read_line(&mut line)?;
+    if line.pop() == Some('\n') {
+        Ok(line)
+    } else {
+        Err(io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+fn write_line(mut stream: &TcpStream, line: &str) -> io::Result<()> {
+    stream.write_all(line.as_bytes())?;
+    stream.write_all(b"\n")
+}
+
+/// Lets other processes send their commands to `desk`, as soon as none of them works on `dir` itself.
+pub fn take_commands(desk: &Arc<Desk>, dir: PathBuf) {
+    let desk = Arc::downgrade(desk);
+    thread::spawn(move || {
+        loop {
+            match Claim::take(&dir) {
+                Ok(Some(claim)) => {
+                    if let Err(error) = claim.serve(&desk) {
+                        warn!(kind = ?error.kind(), "commands are not taken");
+                    }
+                    return;
+                }
+                Ok(None) => thread::sleep(RETRY_INTERVAL),
+                Err(error) => {
+                    warn!(kind = ?error.kind(), "commands are not taken");
+                    return;
+                }
+            }
+            if desk.strong_count() == 0 {
+                return;
+            }
+        }
+    });
+}
+
+/// Does `command` in the app if it runs, or else with the desk that `open` makes.
+pub fn perform(
+    dir: &Path,
+    open: impl FnOnce() -> Reported<Arc<Desk>>,
+    command: Command,
+) -> Result<Value, Failure> {
+    let start = Instant::now();
+    loop {
+        if let Some(claim) = Claim::take(dir).map_err(Text::from)? {
+            let desk = open()?;
+            let answer = run(&desk, &author(), command);
+            desk.close();
+            drop(claim);
+            return answer;
+        }
+        if let Some(stream) = connect(dir) {
+            return send(&stream, &command).unwrap_or_else(|_| Err(texts::app_gone().into()));
+        }
+        // Another command is at work, or the app starts or ends.
+        if start.elapsed() > MAX_WAIT {
+            return Err(texts::host_in_use().into());
+        }
+        thread::sleep(RETRY_INTERVAL);
+    }
+}
+
+/// Nothing if no app is there. A process that got the port of a former app does not answer like this.
+fn connect(dir: &Path) -> Option<TcpStream> {
+    let address = fs::read(dir.join(ADDRESS_FILE)).ok()?;
+    let address: Address = serde_json::from_slice(&address).ok()?;
+    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, address.port)).ok()?;
+    stream.set_read_timeout(Some(LINE_LIMIT)).ok()?;
+    write_line(&stream, &address.token).ok()?;
+    // The app sends nothing more before it has the command, so nothing is lost in the buffer.
+    let ready = read_line(&mut BufReader::new(&stream), MAX_TOKEN_BYTES).ok()?;
+    (ready == READY).then_some(stream)
+}
+
+fn send(stream: &TcpStream, command: &Command) -> io::Result<Result<Value, Failure>> {
+    write_line(stream, &serde_json::to_string(command)?)?;
+    // An export takes as long as it takes.
+    stream.set_read_timeout(None)?;
+    let answer = read_line(&mut BufReader::new(stream), u64::MAX)?;
+    Ok(serde_json::from_str(&answer)?)
+}

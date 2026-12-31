@@ -202,6 +202,30 @@ impl Session {
         })
     }
 
+    /// Those that are wanted, with their places. Tells how many there are besides `start` and `count`.
+    pub(crate) fn pick(
+        &self,
+        is_wanted: impl Fn(&Row) -> bool,
+        start: usize,
+        count: Option<usize>,
+    ) -> (usize, Vec<(usize, RowView)>) {
+        let rows = self.order.iter().enumerate();
+        let is_found =
+            |(_, id): &(usize, &RowId)| self.script.rows().get(**id).is_some_and(&is_wanted);
+        let found: Vec<_> = rows.filter(is_found).collect();
+        let picked = found.iter().skip(start).take(count.unwrap_or(usize::MAX));
+        let picked = picked.filter_map(|(index, id)| Some((*index, self.row(**id)?)));
+        (found.len(), picked.collect())
+    }
+
+    /// By namespace.
+    pub(crate) fn all_ext(&self, id: RowId) -> Reported<serde_json::Value> {
+        let all = self.ext_of(id, self.script.namespaces())?.into_iter();
+        let all = all.map(|(ns, value)| (ns.as_str().to_owned(), value));
+        let all: std::collections::BTreeMap<_, _> = all.collect();
+        serde_json::to_value(all).map_err(|error| std::io::Error::from(error).into())
+    }
+
     pub fn search(&self, query: &str) -> Vec<Match> {
         self.find(MAX_MATCHES, |row| row.text.contains(query))
     }

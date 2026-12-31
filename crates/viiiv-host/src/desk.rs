@@ -17,7 +17,7 @@ use crate::assets::{self, Assets};
 use crate::people::Change;
 use crate::projects::{ProjectId, ProjectView, Projects, ScriptId, ScriptKey, ScriptView};
 use crate::seat::{Opened, Seat};
-use crate::shelf::{Shelf, ShortcutsView, StoreView};
+use crate::shelf::{PluginView, Shelf, ShortcutsView, StoreView};
 use crate::texts;
 
 /// The catalog of the last release. Whoever can publish one there decides about the tiers of plugins.
@@ -365,6 +365,11 @@ impl Desk {
         entries.map(|entry| entry.script.clone()).collect()
     }
 
+    /// Closes every script, with all edits in its files.
+    pub fn close(&self) {
+        self.all_open().iter().for_each(|script| script.close());
+    }
+
     /// The scripts that are in memory.
     pub fn open_scripts(&self) -> Vec<ScriptKey> {
         self.scripts().entries.keys().cloned().collect()
@@ -390,6 +395,10 @@ impl Desk {
             app: self.app.view(),
             plugins: self.shelf()?.view(),
         })
+    }
+
+    pub(crate) fn plugins(&self) -> Reported<Vec<PluginView>> {
+        Ok(self.shelf()?.view().plugins)
     }
 
     /// The shortcuts of plugins that can run now, on the surfaces that `may_use` allows.

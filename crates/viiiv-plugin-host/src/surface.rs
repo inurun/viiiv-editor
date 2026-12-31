@@ -105,6 +105,13 @@ impl From<RowId> for View {
     }
 }
 
+/// Not about any row.
+impl From<Surface> for View {
+    fn from(surface: Surface) -> Self {
+        Self { surface, row: None }
+    }
+}
+
 macro_rules! same_surfaces {
     ($($name:ident)*) => {
         impl From<Surface> for api::Surface {

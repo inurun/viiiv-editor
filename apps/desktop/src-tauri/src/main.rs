@@ -989,6 +989,7 @@ fn main() -> tauri::Result<()> {
             let relay = server("VIIIV_RELAY_URL", OFFICIAL_RELAY);
             app.manage(Remote::start(desk.clone(), account.clone(), &relay, &dir)?);
             windows::follow_names(app.handle(), &desk);
+            viiiv_host::take_commands(&desk, dir.clone());
             app.manage(Joined::new(&dir));
             app.manage(Keybindings::new(&dir));
             app.manage(Windows::default());
