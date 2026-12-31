@@ -84,6 +84,11 @@ const panelOf = async (script: ScriptIpc, view: SurfaceView) => (await script.pa
 const nodeOf = (panel: Panel | null, plugin: string, kind: string) =>
   panel?.plugins.find((shown) => shown.plugin === plugin)?.tree?.find((node) => node.kind === kind);
 
+const pluginOf = async (id: string) =>
+  (await ipc.store()).plugins.find((plugin) => plugin.id === id)!;
+
+const loginOf = async (id: string) => (await pluginOf(id)).endpoints[0]!.login;
+
 const settle = async (script: ScriptIpc, run: () => Promise<void>) => {
   const changed = new Promise<News>((resolve) => void script.open(resolve));
   await run();
@@ -320,3 +325,25 @@ test("a production build leaves the development Host out", async () => {
   expect(code).toContain("open_script");
   expect(code).not.toContain("the Script does not exist");
 }, 30_000);
+
+test("the development Host speaks with several engines in one Script", async () => {
+  const script = await newScript("engines");
+  for (const id of ["viiiv.coeiroink", "viiiv.voisona"]) {
+    const { offers } = await ipc.store();
+    await manager.install(offers.find((offer) => offer.id === id)!);
+    await manager.approve(id, (await pluginOf(id)).pending);
+    const row = inspector(await script.insertRows(null, "line", ["a"]));
+    await settle(script, () => script.act(row, id, "speakers", 0));
+    const voices = nodeOf(await panelOf(script, row), id, "select");
+    if (voices?.kind !== "select") throw new Error("no voices");
+    await script.setSlot(row, id, "voice", voices.options[0]!.value, 0);
+    await settle(script, () => script.act(row, id, "synthesize", 0));
+    expect(nodeOf(await panelOf(script, row), id, "audio")).toMatchObject({ isReady: true });
+  }
+
+  expect(await loginOf("viiiv.coeiroink")).toBeNull();
+  await manager.setLogin("viiiv.voisona", "app", { user: "a", password: "b" });
+  expect(await loginOf("viiiv.voisona")).toEqual({ user: "a" });
+  await manager.setLogin("viiiv.voisona", "app", null);
+  expect(await loginOf("viiiv.voisona")).toEqual({ user: null });
+});

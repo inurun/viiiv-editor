@@ -20,6 +20,7 @@ use crate::session::Session;
 mod built_in;
 mod checks;
 mod commands;
+mod engines;
 mod outside;
 mod prosody;
 mod rewrite;
@@ -1033,11 +1034,15 @@ fn the_store_and_its_errors_are_in_every_language() {
     let shown = serde_json::to_value((plugins, offers)).unwrap();
     let views = shown.as_array().unwrap().iter();
     let views: Vec<_> = views.flat_map(|it| it.as_array().unwrap()).collect();
-    assert_eq!(views.len(), 8);
+    assert_eq!(views.len(), 10);
     for view in views {
         for text in [&view["name"], &view["description"]] {
             let is_translated = text["en"].is_string() && text["ja"].is_string();
-            assert!(is_translated || *text == "VOICEVOX", "{text}");
+            let names = ["VOICEVOX", "COEIROINK", "VoiSona"];
+            assert!(
+                is_translated || names.iter().any(|name| text == name),
+                "{text}"
+            );
         }
     }
     let missing = ScriptKey {

@@ -201,6 +201,20 @@ impl Shelf {
                 texts::voicevox_does(),
             ),
             (
+                embedded!("coeiroink"),
+                Tier::Official,
+                Category::Speakers,
+                Text::Plain("COEIROINK".to_owned()),
+                texts::coeiroink_does(),
+            ),
+            (
+                embedded!("voisona"),
+                Tier::Official,
+                Category::Speakers,
+                Text::Plain("VoiSona".to_owned()),
+                texts::voisona_does(),
+            ),
+            (
                 embedded!("cloud-check"),
                 Tier::Official,
                 Category::Writing,

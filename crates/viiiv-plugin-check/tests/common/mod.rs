@@ -17,10 +17,11 @@ use viiiv_plugin_host::{Capability, Folders, Grant, Installed, Limits, Plugin, R
 
 pub const FIRST: RowId = RowId(1);
 
-const PACKAGES: [&str; 10] = [
+const PACKAGES: [&str; 12] = [
     "audio-export",
     "cloud-check",
     "cloud-prosody",
+    "coeiroink",
     "hostile-plugin",
     "my-plugin",
     "plain-speaker",
@@ -28,6 +29,7 @@ const PACKAGES: [&str; 10] = [
     "templates",
     "timeline",
     "voicevox",
+    "voisona",
 ];
 
 fn module(name: &str) -> Vec<u8> {

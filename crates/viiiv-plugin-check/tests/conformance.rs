@@ -15,7 +15,9 @@ fn shipped_plugins_conform() {
         (f.shipped("subtitle"), Tier::BuiltIn),
         (f.shipped("templates"), Tier::BuiltIn),
         (f.shipped("timeline"), Tier::BuiltIn),
+        (f.shipped("coeiroink"), Tier::Official),
         (f.shipped("voicevox"), Tier::Official),
+        (f.shipped("voisona"), Tier::Official),
         (f.shipped("my_plugin"), Tier::ThirdParty),
         (f.hostile("none"), Tier::ThirdParty),
     ] {
@@ -53,7 +55,9 @@ fn shipped_plugins_speak_every_language() {
         ("subtitle", Tier::BuiltIn),
         ("templates", Tier::BuiltIn),
         ("timeline", Tier::BuiltIn),
+        ("coeiroink", Tier::Official),
         ("voicevox", Tier::Official),
+        ("voisona", Tier::Official),
     ] {
         let plugin = f.load(&f.shipped(name), tier);
         let manifest = plugin.manifest();

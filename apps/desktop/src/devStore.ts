@@ -23,6 +23,7 @@ import {
   voicevox,
   type DevPlugin,
 } from "./devPlugins";
+import { coeiroink, voisona } from "./devEngines";
 import { both } from "./devText";
 
 const ASK_MS = 300;
@@ -84,6 +85,14 @@ const DESCRIPTIONS: Record<string, Text> = {
     "Readings, intonation and voices from VOICEVOX Engine",
     "VOICEVOX Engine で読みと抑揚を付け、音声を作ります",
   ),
+  "viiiv.coeiroink": both(
+    "Voices, accents and styles from COEIROINK on this PC",
+    "この PC の COEIROINK で、アクセントとスタイルを決めて音声を作ります",
+  ),
+  "viiiv.voisona": both(
+    "Voices, accents and emotions from VoiSona Talk on this PC",
+    "この PC の VoiSona Talk で、アクセントと感情を決めて音声を作ります",
+  ),
   "viiiv.cloud-check": both(
     "Find typos and misreadings with the viiiv Cloud",
     "viiiv Cloud で誤字と読み間違いを見つけます",
@@ -142,7 +151,11 @@ const builtIn = [
   ),
   release("viiiv.subtitle", "built-in", "0.1.0", both("Subtitles", "字幕"), subtitle, "export"),
 ];
-const engines = [release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox, "speakers")];
+const engines = [
+  release("viiiv.voicevox", "official", "0.1.0", "VOICEVOX", voicevox, "speakers"),
+  release("viiiv.coeiroink", "official", "0.1.0", "COEIROINK", coeiroink, "speakers"),
+  release("viiiv.voisona", "official", "0.1.0", "VoiSona", voisona, "speakers"),
+];
 const cloud = release(
   "viiiv.cloud-check",
   "official",

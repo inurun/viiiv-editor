@@ -209,6 +209,14 @@ viiiv_plugin_host::texts! {
         "Readings, intonation and voices from VOICEVOX Engine",
         "VOICEVOX Engine で読みと抑揚を付け、音声を作ります",
     ];
+    pub(crate) fn coeiroink_does() = [
+        "Voices, accents and styles from COEIROINK on this PC",
+        "この PC の COEIROINK で、アクセントとスタイルを決めて音声を作ります",
+    ];
+    pub(crate) fn voisona_does() = [
+        "Voices, accents and emotions from VoiSona Talk on this PC",
+        "この PC の VoiSona Talk で、アクセントと感情を決めて音声を作ります",
+    ];
     pub(crate) fn cloud_check() = ["Typo & Reading Check", "誤字と読みのチェック"];
     pub(crate) fn cloud_check_does() = [
         "Find typos and misreadings with the viiiv Cloud",
