@@ -393,6 +393,102 @@ fn an_unloaded_namespace_and_a_new_one_are_taken_in() {
 }
 
 #[test]
+fn an_old_file_of_an_unloaded_namespace_is_told_and_keeps_the_last_edits() {
+    let mut f = Fixture::new();
+    let old = f.read("a.jsonl");
+    f.edit(Edit::Field(set_ext(RowId(1), "a", light(9))));
+    f.script.flush().unwrap();
+    let dir = f.dir;
+    drop(f.script);
+    let script = Script::open(dir.path(), Durability::ProcessCrash).unwrap();
+    let mut f = Fixture { dir, script };
+    f.edit(Edit::Field(set_ext(RowId(2), "a", light(8))));
+    f.script.flush().unwrap();
+    f.edit(Edit::Field(set_ext(RowId(3), "a", light(7))));
+    assert!(!f.script.is_loaded(&ns("a")));
+    fs::write(f.path("a.jsonl"), &old).unwrap();
+    // It does not become what the script knows.
+    f.script.load(&ns("a")).unwrap();
+    assert!(!f.script.is_loaded(&ns("a")));
+    let outside = f.take_in();
+    assert_eq!(kinds(&outside), [&TroubleKind::Outdated]);
+    assert_eq!(f.read(outside.troubles[0].copy.as_ref().unwrap()), old);
+    let ext = f.ext("a");
+    assert_eq!((&*ext[&2], &*ext[&3]), ("8", "7"));
+}
+
+#[test]
+fn an_old_file_does_not_replace_a_loaded_namespace() {
+    let mut f = Fixture::new();
+    let old = f.read("a.jsonl");
+    f.edit(Edit::Field(set_ext(RowId(1), "a", light(9))));
+    f.script.flush().unwrap();
+    let dir = f.dir;
+    drop(f.script);
+    let mut script = Script::open(dir.path(), Durability::ProcessCrash).unwrap();
+    script.load(&ns("a")).unwrap();
+    let mut f = Fixture { dir, script };
+    fs::write(f.path("a.jsonl"), &old).unwrap();
+    assert_eq!(kinds(&f.take_in()), [&TroubleKind::Outdated]);
+    assert_eq!(f.ext("a")[&1], "9");
+}
+
+#[test]
+fn a_write_back_that_failed_begins_again() {
+    for name in ["a.jsonl", "script.jsonl", "journal.jsonl"] {
+        let mut f = Fixture::new();
+        f.edit(text(1, "mine"));
+        f.edit(Edit::Field(set_ext(RowId(1), "a", light(9))));
+        // A folder where the new file would be written.
+        let block = f.path(&format!("{name}.tmp"));
+        fs::create_dir(&block).unwrap();
+        assert!(f.script.begin_write_back());
+        while f.script.step().is_ok_and(|is_running| is_running) {}
+        assert!(f.script.begin_write_back(), "{name}");
+        let failed = std::iter::repeat_with(|| f.script.step())
+            .take(9)
+            .find(Result::is_err);
+        assert!(matches!(failed, Some(Err(Error::Io(_)))), "{name}");
+        fs::remove_dir(&block).unwrap();
+
+        f.change("script.jsonl", |rows| rows[2]["text"] = json!("theirs"));
+        let outside = f.take_in();
+        assert_eq!(kinds(&outside), Vec::<&TroubleKind>::new());
+        assert_eq!(f.rows(), named(&[(1, "mine"), (2, "theirs"), (3, "3")]));
+        f.script.begin_write_back();
+        while f.script.step().unwrap() {}
+        assert!(!f.script.is_unwritten());
+        assert!(f.read("script.jsonl").contains("mine"));
+        assert!(f.read("a.jsonl").contains(r#""value":9"#));
+        f.check();
+    }
+}
+
+#[test]
+fn what_could_not_be_taken_in_is_taken_in_later() {
+    let mut f = Fixture::new();
+    f.edit(Edit::Field(set_ext(RowId(1), "a", light(9))));
+    f.change("a.jsonl", |cells| {
+        cells[1]["value"] = json!(8);
+        cells[2]["value"] = json!(8);
+    });
+    let theirs = f.read("a.jsonl");
+    // Nowhere to put the copy.
+    fs::write(f.path("conflicts"), "").unwrap();
+    assert!(f.script.take_in(true).is_err());
+    assert!(!f.script.changed_files().unwrap().is_empty());
+    assert!(f.script.take_outside().troubles.is_empty());
+    assert_eq!(f.read("a.jsonl"), theirs);
+
+    fs::remove_file(f.path("conflicts")).unwrap();
+    let outside = f.take_in();
+    assert_eq!(kinds(&outside), [&TroubleKind::Conflict]);
+    assert_eq!(f.read(outside.troubles[0].copy.as_ref().unwrap()), theirs);
+    let ext = f.ext("a");
+    assert_eq!((&*ext[&1], &*ext[&2]), ("9", "8"));
+}
+
+#[test]
 fn heavy_values_stay_packed_and_a_wrong_pack_is_refused() {
     let mut f = Fixture::new();
     f.edit(Edit::Field(set_ext(RowId(1), "a", heavy(1))));

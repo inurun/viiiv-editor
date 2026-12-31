@@ -554,11 +554,12 @@ impl Script {
     }
 
     /// Performs one durable step of the running task. Edits may be committed between steps.
+    /// An error ends the task, and it can begin again.
     /// Returns whether the task is still running.
     pub fn step(&mut self) -> Result<bool> {
         let stepped = self.run_step();
-        // What something else has written comes first.
-        if matches!(stepped, Err(Error::Changed(_))) {
+        // Nothing is lost, and what something else has written is not taken in while a task waits.
+        if stepped.is_err() {
             self.task = Task::Idle;
         }
         stepped
@@ -581,12 +582,7 @@ impl Script {
                 }
                 if task.is_script_pending {
                     task.is_script_pending = false;
-                    if let Err(error) = self.write_rows() {
-                        if let Task::WriteBack(task) = &mut self.task {
-                            task.is_script_pending = true;
-                        }
-                        return Err(error);
-                    }
+                    self.write_rows()?;
                     return Ok(true);
                 }
                 let mut cells = self.namespaces.values();
@@ -598,18 +594,11 @@ impl Script {
             Task::Compaction(ns, compaction) => {
                 let cells = namespace(&mut self.namespaces, &self.dir, ns);
                 let is_copied = compaction.is_copied();
-                let result = if is_copied {
-                    cells.finish_compaction(compaction, self.durability)
-                } else {
-                    cells.copy_pack(compaction, self.durability)
-                };
-                if let Err(error) = result {
-                    self.task = Task::Idle;
-                    return Err(error);
-                }
                 if !is_copied {
+                    cells.copy_pack(compaction, self.durability)?;
                     return Ok(true);
                 }
+                cells.finish_compaction(compaction, self.durability)?;
                 for cell in self
                     .histories
                     .values_mut()

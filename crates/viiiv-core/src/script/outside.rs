@@ -339,22 +339,44 @@ impl Script {
         renamed: &HashMap<RowId, RowId>,
         gives_up: bool,
     ) -> Result<()> {
-        namespace(&mut self.namespaces, &self.dir, ns);
-        let path = self.namespaces[ns].path().to_owned();
-        let stamp = Stamp::at(&path)?;
+        let before = namespace(&mut self.namespaces, &self.dir, ns).clone();
+        let troubles = self.outside.troubles.len();
+        let must_write = self.merge_cells(ns, renamed, gives_up).inspect_err(|_| {
+            // The next attempt has to find the file as changed as it is.
+            self.namespaces.insert(ns.clone(), before);
+            self.outside.troubles.truncate(troubles);
+        })?;
+        if !must_write {
+            return Ok(());
+        }
+        // The file may lack edits that left the journal long ago.
+        let cells = namespace(&mut self.namespaces, &self.dir, ns);
+        let frozen = cells.write_pack(self.ver, self.durability)?;
+        cells.write_file(&frozen, self.durability)
+    }
+
+    /// Returns whether the file has to be written again.
+    fn merge_cells(
+        &mut self,
+        ns: &Namespace,
+        renamed: &HashMap<RowId, RowId>,
+        gives_up: bool,
+    ) -> Result<bool> {
         let touches = &self.touches;
         let is_outside = |id| touches.author(&(id, Field::Ext(ns.clone()))) == Some(&outsider());
         let cells = namespace(&mut self.namespaces, &self.dir, ns);
+        let path = cells.path().to_owned();
+        let stamp = Stamp::at(&path)?;
         if stamp.is_none() && !gives_up {
-            return Ok(());
+            return Ok(false);
         }
         let TakenIn { changes, trouble } = match cells.take_in(self.ver, renamed, is_outside) {
             Ok(taken) => taken,
-            Err(Error::Corrupt { .. }) if !gives_up => return Ok(()),
+            Err(Error::Corrupt { .. }) if !gives_up => return Ok(false),
             Err(Error::Corrupt { reason, .. }) => {
-                if !namespace(&mut self.namespaces, &self.dir, ns).give_up(stamp) {
+                if !cells.give_up(stamp) {
                     self.report_damage(&path, reason);
-                    return Ok(());
+                    return Ok(false);
                 }
                 TakenIn {
                     trouble: Some(TroubleKind::Unreadable(reason)),
@@ -382,19 +404,16 @@ impl Script {
             self.apply_new(change, &mut applied)?;
         }
         if !applied.is_empty() {
-            // Without this commit they are in the file all the same, so nothing is taken back.
             let commit = self.record(&applied, self.next_id, None)?;
             self.touch_outside(applied);
             self.outside.commits.push(commit);
-        } else if self.namespaces[ns].must_write() {
-            self.advance();
-        } else {
-            return Ok(());
+            return Ok(true);
         }
-        // The file may lack edits that left the journal long ago.
-        let cells = namespace(&mut self.namespaces, &self.dir, ns);
-        let frozen = cells.write_pack(self.ver, self.durability)?;
-        cells.write_file(&frozen, self.durability)
+        let must_write = self.namespaces[ns].must_write();
+        if must_write {
+            self.advance();
+        }
+        Ok(must_write)
     }
 
     pub(super) fn write_rows(&mut self) -> Result<()> {

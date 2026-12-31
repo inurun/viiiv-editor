@@ -87,6 +87,7 @@ fn present<'de, D: Deserializer<'de>>(
     Deserialize::deserialize(deserializer).map(Some)
 }
 
+#[derive(Clone)]
 struct Unwritten {
     ver: Ver,
     cell: Option<Cell>,
@@ -95,11 +96,13 @@ struct Unwritten {
 }
 
 /// What one write changed in the file of version `ver`.
+#[derive(Clone)]
 struct Written {
     ver: Ver,
     cells: HashMap<RowId, Replaced>,
 }
 
+#[derive(Clone)]
 struct Replaced {
     before: Option<Cell>,
     after: Option<Cell>,
@@ -189,6 +192,7 @@ impl CellReader {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Cells {
     path: PathBuf,
     ver: Ver,
@@ -266,14 +270,20 @@ impl Cells {
         self.path.with_extension(format!("pack.{gen}"))
     }
 
+    /// Does nothing if something else has written the file, which has to be taken in first.
     pub(crate) fn load(&mut self) -> Result<()> {
-        if self.loaded.is_none() {
-            let body = self.read_body()?;
-            for line in self.cell_lines(&body) {
-                line?;
-            }
-            self.loaded = Some(body);
+        if self.loaded.is_some() {
+            return Ok(());
         }
+        let content = self.read()?;
+        if content.as_ref().map(|content| content.stamp) != self.stamp {
+            return Ok(());
+        }
+        let body = content.map(|content| content.body).unwrap_or_default();
+        for line in self.cell_lines(&body) {
+            line?;
+        }
+        self.loaded = Some(body);
         Ok(())
     }
 
@@ -405,6 +415,8 @@ impl Cells {
                 ..TakenIn::default()
             });
         }
+        // Without the old file at hand only the last edits can stay. A damaged file has nothing to lose.
+        let is_outdated = from.is_none() && !self.is_blocked;
         let from = from.unwrap_or(0);
         let mut reader = self.reader();
         let mut is_renamed = false;
@@ -425,7 +437,10 @@ impl Cells {
         if let Some(file) = &file {
             ids.extend(file.keys().chain(theirs.keys()));
         }
-        let mut taken = TakenIn::default();
+        let mut taken = TakenIn {
+            trouble: is_outdated.then_some(TroubleKind::Outdated),
+            ..TakenIn::default()
+        };
         let mut kept = Vec::new();
         for id in ids {
             let unwritten = self.unwritten.get(&id);
@@ -439,6 +454,10 @@ impl Cells {
             let ours = unwritten.map_or(in_file, |unwritten| unwritten.cell.as_ref());
             let their = theirs.get(&id);
             if self.is_same(&mut reader, their, ours)? {
+                continue;
+            }
+            if is_outdated {
+                kept.push((id, ours.cloned()));
                 continue;
             }
             let base = match writes.find_map(|written| written.cells.get(&id)) {
