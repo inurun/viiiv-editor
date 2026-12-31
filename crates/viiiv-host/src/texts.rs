@@ -221,6 +221,10 @@ viiiv_plugin_host::texts! {
         "Voices and emotions from VOICEPEAK on this PC",
         "この PC の VOICEPEAK で、感情を決めて音声を作ります",
     ];
+    pub(crate) fn aivoice2_does() = [
+        "Voices and styles from A.I.VOICE2 on this PC (Mac only)",
+        "この PC の A.I.VOICE2 で、スタイルを決めて音声を作ります（Mac のみ）",
+    ];
     pub(crate) fn cloud_check() = ["Typo & Reading Check", "誤字と読みのチェック"];
     pub(crate) fn cloud_check_does() = [
         "Find typos and misreadings with the viiiv Cloud",

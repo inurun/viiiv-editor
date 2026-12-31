@@ -6,7 +6,8 @@ use std::{env, fs};
 use wit_component::ComponentEncoder;
 
 const ROOT: &str = "../..";
-const PLUGINS: [&str; 11] = [
+const PLUGINS: [&str; 12] = [
+    "aivoice2",
     "audio-export",
     "cloud-check",
     "cloud-prosody",
@@ -19,9 +20,10 @@ const PLUGINS: [&str; 11] = [
     "voicevox",
     "voisona",
 ];
-const SOURCES: [&str; 5] = [
+const SOURCES: [&str; 6] = [
     "Cargo.lock",
     "Cargo.toml",
+    "crates/viiiv-aivoice2",
     "crates/viiiv-plugin",
     "plugins",
     "wit",

@@ -23,7 +23,7 @@ import {
   voicevox,
   type DevPlugin,
 } from "./devPlugins";
-import { coeiroink, voicepeak, voisona } from "./devEngines";
+import { aivoice2, coeiroink, voicepeak, voisona } from "./devEngines";
 import { both } from "./devText";
 
 const ASK_MS = 300;
@@ -98,6 +98,10 @@ const DESCRIPTIONS: Record<string, Text> = {
     "Voices and emotions from VOICEPEAK on this PC",
     "この PC の VOICEPEAK で、感情を決めて音声を作ります",
   ),
+  "viiiv.aivoice2": both(
+    "Voices and styles from A.I.VOICE2 on this PC (Mac only)",
+    "この PC の A.I.VOICE2 で、スタイルを決めて音声を作ります（Mac のみ）",
+  ),
   "viiiv.cloud-check": both(
     "Find typos and misreadings with the viiiv Cloud",
     "viiiv Cloud で誤字と読み間違いを見つけます",
@@ -161,6 +165,7 @@ const engines = [
   release("viiiv.coeiroink", "official", "0.1.0", "COEIROINK", coeiroink, "speakers"),
   release("viiiv.voisona", "official", "0.1.0", "VoiSona", voisona, "speakers"),
   release("viiiv.voicepeak", "official", "0.1.0", "VOICEPEAK", voicepeak, "speakers"),
+  release("viiiv.aivoice2", "official", "0.1.0", "A.I.VOICE2", aivoice2, "speakers"),
 ];
 const cloud = release(
   "viiiv.cloud-check",

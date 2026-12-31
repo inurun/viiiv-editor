@@ -982,6 +982,8 @@ fn a_guest_manages_nothing_and_never_sees_the_store_or_the_account() {
         json!({ "type": "revoke", "plugin": PLAIN }),
         json!({ "type": "setOrigin", "plugin": PLAIN, "endpoint": "engine", "origin": null }),
         json!({ "type": "setProgram", "plugin": PLAIN, "program": "voicepeak", "path": "/bin/ls" }),
+        json!({ "type": "setProgram", "plugin": "viiiv.aivoice2", "program": "viiiv-aivoice2", "path": "/bin/ls" }),
+        json!({ "type": "approve", "plugin": "viiiv.aivoice2", "shown": [] }),
         json!({ "type": "setLogin", "plugin": PLAIN, "endpoint": "engine", "login": null }),
         json!({ "type": "updateApp", "version": "1.0.0" }),
         json!({ "type": "startSignIn" }),

@@ -235,3 +235,45 @@ export const voicepeak = engine({
     { value: "emotion:happy", label: both("happy", "幸せ"), shift: 0.4 },
   ],
 });
+
+const operates = (name: string, args: Command["args"]): Capability => ({
+  "run-command": {
+    name,
+    program: "viiiv-aivoice2",
+    places: ["/Applications/viiiv.app/Contents/MacOS/viiiv-aivoice2"],
+    args,
+    folder: "artifacts",
+    turns: { pause_ms: 500, limit_ms: 140_000, idle_ms: 5_000, attempts: 1 },
+  },
+});
+
+export const aivoice2 = engine({
+  id: "viiiv.aivoice2",
+  name: "A.I.VOICE2",
+  capabilities: [
+    operates("speakers", [{ literal: "list" }]),
+    operates("synthesize", [
+      { literal: "speak" },
+      { text: "--text=" },
+      { text: "--character=" },
+      { text: "--volume=" },
+      { text: "--speed=" },
+      { text: "--pitch=" },
+      { text: "--range=" },
+      { text: "--styles=" },
+      { text: "--position=" },
+      { literal: "--out" },
+      "output",
+    ]),
+  ],
+  speeds: { min: 0.5, max: 4, usual: 1 },
+  voices: [{ value: "Test Character", label: "Test Character", base: 5.5 }],
+  styles: [
+    {
+      value: "of-script",
+      label: both("The style of the script", "台本の設定のスタイル"),
+      shift: 0,
+    },
+    { value: "style:慰め", label: "慰め", shift: 0.4 },
+  ],
+});

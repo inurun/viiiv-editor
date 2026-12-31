@@ -234,6 +234,13 @@ impl Shelf {
                 texts::voicepeak_does(),
             ),
             (
+                embedded!("aivoice2"),
+                Tier::Official,
+                Category::Speakers,
+                Text::Plain("A.I.VOICE2".to_owned()),
+                texts::aivoice2_does(),
+            ),
+            (
                 embedded!("cloud-check"),
                 Tier::Official,
                 Category::Writing,

@@ -8,6 +8,7 @@ use viiiv_plugin_host::{Text, Tier, UiKind, View};
 fn shipped_plugins_conform() {
     let f = Fixture::new();
     for (wasm, tier) in [
+        (f.shipped("aivoice2"), Tier::Official),
         (f.shipped("audio_export"), Tier::BuiltIn),
         (f.shipped("cloud_check"), Tier::Official),
         (f.shipped("cloud_prosody"), Tier::Official),
@@ -49,6 +50,7 @@ fn is_in_every_language(text: &Text) -> bool {
 fn shipped_plugins_speak_every_language() {
     let f = Fixture::new();
     for (name, tier) in [
+        ("aivoice2", Tier::Official),
         ("audio_export", Tier::BuiltIn),
         ("cloud_check", Tier::Official),
         ("cloud_prosody", Tier::Official),

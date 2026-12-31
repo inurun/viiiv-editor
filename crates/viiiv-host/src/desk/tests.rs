@@ -17,6 +17,8 @@ use crate::projects::default_script;
 use crate::seat::SlotsChange;
 use crate::session::Session;
 
+#[cfg(unix)]
+mod aivoice2;
 mod built_in;
 mod checks;
 mod commands;
@@ -1036,11 +1038,17 @@ fn the_store_and_its_errors_are_in_every_language() {
     let shown = serde_json::to_value((plugins, offers)).unwrap();
     let views = shown.as_array().unwrap().iter();
     let views: Vec<_> = views.flat_map(|it| it.as_array().unwrap()).collect();
-    assert_eq!(views.len(), 11);
+    assert_eq!(views.len(), 12);
     for view in views {
         for text in [&view["name"], &view["description"]] {
             let is_translated = text["en"].is_string() && text["ja"].is_string();
-            let names = ["VOICEVOX", "COEIROINK", "VoiSona", "VOICEPEAK"];
+            let names = [
+                "VOICEVOX",
+                "COEIROINK",
+                "VoiSona",
+                "VOICEPEAK",
+                "A.I.VOICE2",
+            ];
             assert!(
                 is_translated || names.iter().any(|name| text == name),
                 "{text}"

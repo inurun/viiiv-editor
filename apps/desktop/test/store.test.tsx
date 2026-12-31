@@ -61,6 +61,7 @@ test("opening the store asks for the catalog and shows every category", async ()
     "viiiv.coeiroink",
     "viiiv.voisona",
     "viiiv.voicepeak",
+    "viiiv.aivoice2",
     "viiiv.cloud-prosody",
   ]);
   expect(listed("Other")).toContain("com.example.third");
