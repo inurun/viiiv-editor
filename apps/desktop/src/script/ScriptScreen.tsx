@@ -1,18 +1,27 @@
 import { CaretDownIcon } from "@phosphor-icons/react/dist/csr/CaretDown";
 import { CaretUpIcon } from "@phosphor-icons/react/dist/csr/CaretUp";
 import {
+  canMerge,
+  createDraft,
+  createPicks,
   createSelection,
   createValue,
+  neighbour,
   textSlot,
   TOP,
+  useFind,
+  usePicks,
   useSelected,
   useValue,
+  type Jump,
   type Kind,
+  type Picks,
   type Workspace,
 } from "@viiiv/client";
 import { currentWords, useWords } from "@viiiv/i18n";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from "react";
 
+import { useAction } from "../action";
 import { isTextField, useCommands, type Run } from "../commands/dispatcher";
 import { isBare, keysOf } from "../keys";
 import { ManyPanels } from "../plugin/ManyPanels";
@@ -26,15 +35,11 @@ import { EmptyState } from "../ui/Notice";
 import { ResizeHandle } from "../ui/ResizeHandle";
 import { Tabs } from "../ui/Tabs";
 import { tell } from "../ui/Toaster";
-import { createDraft } from "./draft";
-import { useFind, type Jump } from "./find";
 import { FindBar, FindPanel } from "./FindPanel";
-import { neighbour } from "./moves";
 import { NotesPanel } from "./NotesPanel";
 import { Outline } from "./Outline";
 import { withPosition, type Playback } from "./playback";
 import { PlaybackBar } from "./PlaybackBar";
-import { createPicks, usePicks, type Picks } from "./picks";
 import { ROW_HEIGHT, RowList, useSpeakers, type RowActions } from "./RowList";
 import { AddSpeakers } from "./AddSpeakers";
 import { SelectionBar } from "./SelectionBar";
@@ -80,7 +85,8 @@ export function ScriptScreen(props: Props) {
     if (list.current) list.current.scrollTop = index * ROW_HEIGHT;
     workspace.select(id);
   };
-  const find = useFind(session, jump);
+  const { mutate, error, isPending } = useAction();
+  const find = useFind(session, jump, { run: mutate, error, isPending });
   const marked = isFinding || bottom === "find" ? find.found : "";
   useEffect(() => wanted.set(marked), [wanted, marked]);
 
@@ -227,8 +233,7 @@ export function ScriptScreen(props: Props) {
     "editor.moveLinesDown": (event) => onRows(event, (ids) => actions.shift(ids, 1)),
     "editor.mergeLines"(event) {
       const picked = chosen(event);
-      const canMerge = picked.length > 1 && picked.every((id) => rows.get(id)?.kind !== "section");
-      if (!isOnline || !canMerge) return false;
+      if (!isOnline || !canMerge(picked.map(rows.get))) return false;
       void actions.merge(picked);
     },
     // The rest is about text in a field or where some is marked.

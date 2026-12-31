@@ -1,23 +1,38 @@
-import { textSlot } from "@viiiv/client";
 import { useState } from "react";
 
-import { useAction } from "../action";
-import type { Match } from "../ipc";
-import type { Session } from "../session";
+import { textSlot } from "./panel.ts";
+import type { Match, Workspace } from "./workspace.ts";
 
 export type Jump = (match: Pick<Match, "index" | "id">) => void;
 
-// What a person looks for, which the bar and the panel share.
-export function useFind(session: Session | null, jump: Jump) {
+// The Host tells no more than these.
+const MAX_MATCHES = 100;
+
+export const countMatches = (count: (value: number) => string, { length }: readonly Match[]) =>
+  `${count(length)}${length >= MAX_MATCHES ? "+" : ""}`;
+
+// What a person looks for, which everything that shows it shares.
+export function useFind(
+  workspace: Pick<Workspace, "search" | "replace" | "slots"> | null,
+  jump: Jump,
+  {
+    run,
+    error,
+    isPending,
+  }: {
+    run: (action: () => Promise<unknown>) => void;
+    error: unknown;
+    isPending: boolean;
+  },
+) {
   const [query, setQuery] = useState("");
   const [replacement, setReplacement] = useState("");
   const [found, setFound] = useState<{ query: string; matches: readonly Match[] } | null>(null);
   const [at, setAt] = useState(0);
-  const { mutate, error, isPending } = useAction();
   const matches = found?.matches ?? null;
 
   async function search(wanted: string) {
-    const next = (await session?.search(wanted)) ?? [];
+    const next = (await workspace?.search(wanted)) ?? [];
     setFound({ query: wanted, matches: next });
     setAt((old) => Math.min(old, Math.max(next.length - 1, 0)));
     return next;
@@ -49,28 +64,28 @@ export function useFind(session: Session | null, jump: Jump) {
     next() {
       if (query === "") return;
       if (found?.query === query) return step(1);
-      mutate(async () => {
+      run(async () => {
         setAt(0);
         const [first] = await search(query);
         if (first) jump(first);
       });
     },
-    find: () => mutate(() => search(query)),
+    find: () => run(() => search(query)),
     replaceAll() {
       if (query === "") return;
-      mutate(async () => {
-        if (await session?.replace(query, replacement)) await search(query);
+      run(async () => {
+        if (await workspace?.replace(query, replacement)) await search(query);
       });
     },
     replace({ id }: Match) {
-      if (!session || !found || query === "" || query !== found.query) return;
+      if (!workspace || !found || query === "" || query !== found.query) return;
       const wanted = found.query;
-      mutate(async () => {
+      run(async () => {
         // Somebody may have changed the row since it was found.
-        const now = (await session.search(wanted)).find((match) => match.id === id);
+        const now = (await workspace.search(wanted)).find((match) => match.id === id);
         if (now) {
-          session.slots.input(textSlot(id), now.text.split(wanted).join(replacement));
-          await session.slots.commit(textSlot(id));
+          workspace.slots.input(textSlot(id), now.text.split(wanted).join(replacement));
+          await workspace.slots.commit(textSlot(id));
         }
         await search(wanted);
       });

@@ -3,7 +3,7 @@ import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { PauseIcon } from "@phosphor-icons/react/dist/csr/Pause";
 import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
 import { StopIcon } from "@phosphor-icons/react/dist/csr/Stop";
-import { formatClock, useValue } from "@viiiv/client";
+import { formatClock, useValue, type Jump } from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useEffect } from "react";
 
@@ -11,7 +11,6 @@ import { useKeysOf } from "../commands/dispatcher";
 import type { Voices } from "../ipc";
 import type { Session } from "../session";
 import { Button, CloseButton, IconButton } from "../ui/Button";
-import type { Jump } from "./find";
 
 // Plays the Script and makes what cannot be heard yet.
 export function PlaybackBar({

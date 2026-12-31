@@ -1,4 +1,13 @@
-import { usePanel, type Workspace } from "@viiiv/client";
+import {
+  addSpeakers,
+  castIn,
+  PICKER,
+  speakerId,
+  usePanel,
+  type Cast,
+  type Entry,
+  type Workspace,
+} from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
@@ -8,18 +17,7 @@ import { Dialog } from "../ui/Dialog";
 import { Initial } from "../ui/Initial";
 import { ErrorText } from "../ui/Notice";
 import { Select } from "../ui/Select";
-import {
-  entriesOf,
-  guess,
-  idOf,
-  KEEP,
-  known,
-  NEW,
-  type Choice,
-  type Entry,
-  type Pasted,
-} from "./paste";
-import { addSpeakers, castIn, newSpeakerId, PICKER, type Cast } from "./speakers";
+import { entriesOf, guess, idOf, KEEP, known, NEW, type Choice, type Pasted } from "./paste";
 
 const MAX_SHOWN = 50;
 
@@ -64,7 +62,7 @@ function Review({ pasted, workspace, close, put }: Props & { pasted: readonly Pa
   const add = () =>
     mutate(async () => {
       const added = [...choices].flatMap(([name, choice]) =>
-        choice === NEW ? [{ id: newSpeakerId(), name }] : [],
+        choice === NEW ? [{ id: speakerId(crypto.randomUUID()), name }] : [],
       );
       const final = new Map(choices);
       for (const { name, id } of added) final.set(name, known(id));

@@ -7,6 +7,7 @@ import type {
   ExportView,
   History,
   Kind,
+  Match,
   Manager,
   NotesPage,
   NotesQuery,
@@ -40,7 +41,6 @@ export type Window = {
   export: ExportView | null;
   review: Review;
 } & History;
-export type Match = { index: number; id: number; text: string };
 
 export type News = "content" | "people";
 

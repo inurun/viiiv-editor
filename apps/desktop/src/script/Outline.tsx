@@ -1,13 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRow, useSelected, useValue, useView, type Value, type Workspace } from "@viiiv/client";
+import {
+  useRow,
+  useSelected,
+  useValue,
+  useView,
+  type Jump,
+  type Match,
+  type Value,
+  type Workspace,
+} from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 import { useState } from "react";
 
-import type { Match } from "../ipc";
 import type { Session } from "../session";
 import { ErrorText } from "../ui/Notice";
 import { Popover } from "../ui/Popover";
-import type { Jump } from "./find";
 import { MatchButton } from "./FindPanel";
 
 const TICKS = 24;

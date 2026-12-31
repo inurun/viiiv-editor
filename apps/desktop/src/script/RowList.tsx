@@ -3,18 +3,28 @@ import { CheckIcon } from "@phosphor-icons/react/dist/csr/Check";
 import { CircleNotchIcon } from "@phosphor-icons/react/dist/csr/CircleNotch";
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
 import {
+  canMerge,
+  createMoves,
   formatClock,
+  neighbour,
   textSlot,
   TOP,
+  useIsInConflict,
+  useIsMoving,
+  useIsPicked,
   useIsSelected,
   usePanel,
+  usePicks,
   useRow,
   useSelected,
   useSlot,
   useValue,
   useView,
+  type Draft,
   type Kind,
+  type Moves,
   type Person,
+  type Picks,
   type Selection,
   type Time,
   type Value,
@@ -41,14 +51,12 @@ import { PluginBody, useIsDeclared, usePluginsAt } from "../plugin/PluginPanels"
 import { Rejection, ShortNames } from "../plugin/TreeView";
 import { Button } from "../ui/Button";
 import { ContextMenu } from "../ui/Menu";
-import { Conflict, useIsInConflict } from "./Conflict";
-import type { Draft } from "./draft";
+import { Conflict } from "./Conflict";
 import { DraftForm } from "./DraftForm";
 import { Highlight } from "./Highlight";
 import { LineForm } from "./LineForm";
 import { NoteCard, NoteMarks } from "./Notes";
-import { createMoves, drag, neighbour, useIsMoving, type Moves } from "./moves";
-import { useIsPicked, usePicks, type Picks } from "./picks";
+import { drag } from "./drag";
 
 // The style sheet has the same heights.
 export const ROW_HEIGHT = 50;
@@ -298,7 +306,6 @@ function RowMenu({
   const isDisabled = !isOnline || row === null;
   const above = neighbour(rows.view(), chosen, -1);
   const below = neighbour(rows.view(), chosen, 1);
-  const canMerge = chosen.length > 1 && chosen.every((id) => rows.get(id)?.kind !== "section");
   const isOne = chosen.length === 1;
   const { playFrom } = actions;
   const keys = {
@@ -342,7 +349,7 @@ function RowMenu({
         {
           label: t.editor.merge,
           keys: keys.merge,
-          isDisabled: isDisabled || !canMerge,
+          isDisabled: isDisabled || !canMerge(chosen.map(rows.get)),
           run: () => void actions.merge(chosen),
         },
         {
@@ -413,7 +420,7 @@ const Line = memo(function Line({
   const others = useRow(people, id);
   const slot = useSlot(slots, key);
   const isSelected = useIsSelected(selection, id);
-  const isInConflict = useIsInConflict(workspace, id);
+  const isInConflict = useIsInConflict(slots, id);
   const isMoving = useIsMoving(moves, id);
   const isHeard = useIsHeard(heard, id);
 

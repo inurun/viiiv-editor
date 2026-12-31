@@ -1,7 +1,10 @@
 import { PlayIcon } from "@phosphor-icons/react/dist/csr/Play";
 import {
   formatTime,
+  initialOf,
   isPositionSlot,
+  MixedSlots,
+  retrySlot,
   rowOfNode,
   useAudio,
   useSlot,
@@ -23,7 +26,6 @@ import { createContext, use, useEffect, useRef, type PointerEvent, type ReactNod
 import { isComposing } from "../keys";
 import { Button } from "../ui/Button";
 import { TextField } from "../ui/Field";
-import { initialOf } from "../ui/Initial";
 import { Select, type Option } from "../ui/Select";
 import { Switch } from "../ui/Switch";
 import { Toggles } from "../ui/ToggleGroup";
@@ -36,9 +38,6 @@ type Props<Kind extends UiNode["kind"]> = {
 
 // Tells that a name has to fit in a circle.
 export const ShortNames = createContext(false);
-
-// The slots of a tree that stands for several rows which do not agree, with the options that some of them have.
-export const MixedSlots = createContext<ReadonlyMap<string, readonly string[]>>(new Map());
 
 const Mixed = ({ slot }: { slot: string }) => {
   const t = useWords();
@@ -331,13 +330,7 @@ export function Rejection({ slots, slotKey }: { slots: Slots; slotKey: string })
   return (
     <span className="rejection" role="alert">
       {t.why(slot.reason)}
-      <Button
-        look="quiet"
-        onClick={() => {
-          slots.input(slotKey, slot.value);
-          void slots.commit(slotKey);
-        }}
-      >
+      <Button look="quiet" onClick={() => retrySlot(slots, slotKey)}>
         {t.retry}
       </Button>
       <Button look="quiet" onClick={() => slots.discard(slotKey)}>

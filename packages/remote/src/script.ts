@@ -13,6 +13,7 @@ import {
   slotTarget,
   type ChosenNotes,
   type Kind,
+  type Match,
   type NotesList,
   type NotesPage,
   type NotesQuery,
@@ -103,6 +104,7 @@ type Action =
   | { type: "duplicate" | "merge"; rows: readonly number[] }
   | { type: "move"; rows: readonly number[]; after: number | null }
   | { type: "delete"; rows: readonly number[] }
+  | { type: "replace"; query: string; replacement: string }
   | { type: "undo" }
   | { type: "redo" }
   | { type: "accept" | "dismiss"; chosen: ChosenNotes }
@@ -134,6 +136,7 @@ export function createScript({
   client,
   send,
   artifact,
+  search,
   shows,
   wrapSlots = (slots) => slots,
   measure = (_, run) => run(),
@@ -143,6 +146,7 @@ export function createScript({
   client: string;
   send: (message: unknown) => void;
   artifact: (at: ScriptKey, plugin: string, path: string) => Promise<Uint8Array>;
+  search: (at: ScriptKey, query: string) => Promise<readonly Match[]>;
   shows: () => Shows;
   wrapSlots?: (slots: Slots) => Slots;
   measure?: <T>(action: string, run: () => Promise<T>) => Promise<T>;
@@ -289,6 +293,9 @@ export function createScript({
     setSlots: async (where, chosen, value) =>
       (await attempt({ ...where, type: "setSlots", rows: chosen, value }, seenAll(chosen))) !==
       null,
+    search: (query) => search(at, query),
+    replace: async (query, replacement) =>
+      (await attempt({ type: "replace", query, replacement }, ver)) !== null,
     async texts(chosen) {
       const wanted = new Set(chosen);
       const found = rows.view().ids.filter((id) => wanted.has(id));

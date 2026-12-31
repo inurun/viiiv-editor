@@ -1,6 +1,9 @@
 import { createListeners } from "@viiiv/ui-tree";
 import { useSyncExternalStore } from "react";
 
+import type { Row } from "./panel.ts";
+import { formatClock } from "./time.ts";
+
 type Keys = { shiftKey: boolean };
 
 // The rows that a person has marked to change together. Apart from the selection, which the others see.
@@ -54,3 +57,16 @@ export const useIsPicked = (picks: Picks, id: number) =>
     (listener) => picks.subscribeRow(id, listener),
     () => picks.has(id),
   );
+
+// From the first start to the last end. Null if a row is not loaded or none has a time.
+export function describeRange(rows: readonly (Row | undefined)[]) {
+  if (rows.includes(undefined)) return null;
+  const starts = rows.flatMap((row) => row?.time?.startMs ?? []);
+  const ends = rows.flatMap((row) => row?.time?.endMs ?? []);
+  if (starts.length === 0 || ends.length === 0) return null;
+  const [start, end] = [Math.min(...starts), Math.max(...ends)];
+  return end < start ? null : `${formatClock(start)} – ${formatClock(end)}`;
+}
+
+export const canMerge = (rows: readonly (Row | undefined)[]) =>
+  rows.length > 1 && rows.every((row) => row?.kind !== "section");

@@ -34,6 +34,14 @@ export function createEdits(
   };
 }
 
+// Sends what was refused once more, over whatever is there by now.
+export function retrySlot(slots: Slots, key: string) {
+  const slot = slots.get(key);
+  if (slot?.state !== "rejected") return;
+  slots.input(key, slot.value);
+  void slots.commit(key);
+}
+
 // Sends one end of the time of a line together with what is typed at the other, so that neither undoes the other.
 export async function sendTime(
   slots: Slots,

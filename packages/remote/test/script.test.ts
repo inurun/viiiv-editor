@@ -19,6 +19,7 @@ function start() {
     client: "phone",
     send: (message) => sent.push(message as Sent),
     artifact: async () => new Uint8Array(),
+    search: async (where, query) => [{ index: 7, id: 8, text: `${query} in ${where.scriptId}` }],
     shows: () => shows,
   });
   script.open();
@@ -156,4 +157,15 @@ test("the list of notes is asked for with the rows, and what is chosen in it is 
   // One that was on its way.
   script.receiveNotes({ type: "notes", at, query, page });
   assert.equal(notes.get(), null);
+});
+
+test("text is looked for without a change, and replaced by one request", async () => {
+  const { sent, reply, search, replace } = start();
+  const count = sent.length;
+  assert.deepEqual(await search("a"), [{ index: 7, id: 8, text: "a in default" }]);
+  assert.equal(sent.length, count);
+  const done = replace("a", "b");
+  assert.deepEqual(sent.at(-1)!.action, { type: "replace", query: "a", replacement: "b" });
+  reply(1);
+  assert.equal(await done, true);
 });

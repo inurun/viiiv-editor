@@ -170,6 +170,8 @@ export function createMock() {
     move: async () => false,
     setSlots: async () => false,
     texts: async () => null,
+    search: async () => [],
+    replace: async () => false,
     review: createValue(NO_REVIEW),
     notes: createValue(null),
     showNotes: () => () => {},

@@ -1,4 +1,4 @@
-import type { Kind } from "@viiiv/client";
+import type { Entry, Kind } from "@viiiv/client";
 
 import type { Option } from "../ui/Select";
 
@@ -59,8 +59,6 @@ export function guess(pasted: readonly Pasted[], cast: readonly Option[]) {
     }),
   );
 }
-
-export type Entry = { kind: Kind; text: string; speaker?: string };
 
 export const entriesOf = (
   pasted: readonly Pasted[],

@@ -1,6 +1,7 @@
 import {
   createValue,
   type Account,
+  type Match,
   type PluginShortcuts,
   type Role,
   type ScriptKey,
@@ -50,6 +51,7 @@ type Message =
   | ({ type: "access" } & Access)
   | { type: "closed"; at: ScriptKey; shows: number; reason: Text }
   | { type: "created"; id: number; at: ScriptKey | null; error: Text | null }
+  | { type: "found"; id: number; matches: Match[]; error: Text | null }
   | { type: "artifactFailed"; id: number; error: Text }
   | { type: "store"; store: Store }
   | { type: "account"; account: Account }
@@ -107,6 +109,7 @@ export function connectHost({
   const artifacts = createArtifacts(send);
   const management = createManager(send, isOnline);
   const creations = createWaiting<ScriptKey>(isOnline);
+  const searches = createWaiting<readonly Match[]>(isOnline);
 
   function leave() {
     script?.leave();
@@ -125,6 +128,7 @@ export function connectHost({
       client: toBase64Url(random(16)),
       send,
       artifact: artifacts.load,
+      search: (where, query) => searches.ask((id) => send({ type: "find", id, at: where, query })),
       ...(wrapSlots && { wrapSlots }),
       ...(measure && { measure }),
       shows: () => shows,
@@ -212,6 +216,9 @@ export function connectHost({
       case "reply":
         receiveReply(message);
         return;
+      case "found":
+        searches.settle(message.id, message.matches, message.error);
+        return;
       case "artifactFailed":
         artifacts.fail(message.id, message.error);
         return;
@@ -251,6 +258,7 @@ export function connectHost({
           artifacts.failAll(everywhere((t) => t.remote.connectionLost));
           management.failAll(LOST);
           creations.failAll(LOST);
+          searches.failAll(everywhere((t) => t.remote.connectionLost));
         }
         if (next === "refused") {
           access.set(null);
@@ -298,6 +306,7 @@ export function connectHost({
       link.stop();
       management.failAll(ended);
       creations.failAll(ended);
+      searches.failAll(ended);
       artifacts.failAll(ended);
       for (const other of [...left, ...(script ? [script] : [])]) other.close(ended);
     },

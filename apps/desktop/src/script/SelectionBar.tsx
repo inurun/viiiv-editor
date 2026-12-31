@@ -1,23 +1,19 @@
 import { PlusIcon } from "@phosphor-icons/react/dist/csr/Plus";
-import { formatClock, useView, type Row, type Workspace } from "@viiiv/client";
+import {
+  canMerge,
+  describeRange,
+  usePicks,
+  useView,
+  type Picks,
+  type Workspace,
+} from "@viiiv/client";
 import { useWords } from "@viiiv/i18n";
 
 import { useAction } from "../action";
 import { ManyPanels } from "../plugin/ManyPanels";
 import { ShortNames } from "../plugin/TreeView";
 import { Button, CloseButton, IconButton } from "../ui/Button";
-import { usePicks, type Picks } from "./picks";
 import type { RowActions } from "./RowList";
-
-// From the first start to the last end. Null if a row is not loaded or none has a time.
-function rangeOf(rows: readonly (Row | undefined)[]) {
-  if (rows.includes(undefined)) return null;
-  const starts = rows.flatMap((row) => row?.time?.startMs ?? []);
-  const ends = rows.flatMap((row) => row?.time?.endMs ?? []);
-  if (starts.length === 0 || ends.length === 0) return null;
-  const [start, end] = [Math.min(...starts), Math.max(...ends)];
-  return end < start ? null : `${formatClock(start)} – ${formatClock(end)}`;
-}
 
 // What a person can do to all the rows that they have picked.
 export function SelectionBar({
@@ -42,7 +38,7 @@ export function SelectionBar({
   if (picked.length === 0) return null;
   const rows = picked.map(workspace.rows.get);
   const hasSections = rows.some((row) => row?.kind === "section");
-  const range = rangeOf(rows);
+  const range = describeRange(rows);
   const isDisabled = !isOnline || isPending;
   const form = {
     workspace,
@@ -68,7 +64,7 @@ export function SelectionBar({
             {t.commands["editor.duplicateLines"]}
           </Button>
           <Button
-            disabled={isDisabled || picked.length < 2 || hasSections}
+            disabled={isDisabled || !canMerge(rows)}
             look="quiet"
             onClick={() => mutate(() => actions.merge(picked))}
           >

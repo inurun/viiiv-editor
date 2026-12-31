@@ -6,6 +6,7 @@ import {
   type NotesList,
   type NotesQuery,
   type Workspace,
+  type Jump,
 } from "@viiiv/client";
 import { englishOf, useWords } from "@viiiv/i18n";
 import { rangeAround, visibleRange } from "@viiiv/ui-tree";
@@ -15,7 +16,6 @@ import { PluginPanels, useIsDeclared, usePluginsAt } from "../plugin/PluginPanel
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/Notice";
 import { Select } from "../ui/Select";
-import type { Jump } from "./find";
 import { NoteButtons, NoteText } from "./Notes";
 
 // The style sheet has the same height.

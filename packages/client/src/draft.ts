@@ -1,12 +1,16 @@
-import { createValue, TOP, type Kind, type Row, type Rows, type View } from "@viiiv/client";
 import type { SlotValue } from "@viiiv/ui-tree";
+
+import type { Kind, Row } from "./panel.ts";
+import type { Rows, View } from "./rows.ts";
+import { createValue } from "./value.ts";
+import { TOP } from "./workspace.ts";
 
 type Place = { id: number; index: number };
 // The line follows the first of these, and the next one if that is gone. None of them means the end of the Script.
 type Spot = { places: readonly Place[] };
 
 // The speaker of the next line, if a person chose another one than the line before it has.
-export type Voice = { plugin: string; slot: string; value: SlotValue };
+export type NextSpeaker = { plugin: string; slot: string; value: SlotValue };
 
 type Added = { last: number; count: number };
 
@@ -17,8 +21,8 @@ export function modelOf(after: number | null, rows: Rows<Row>) {
   const { start, total, ids } = rows.view();
   const isLine = (id: number) => rows.get(id)?.kind === "line";
   if (after === TOP) return ids.find(isLine);
-  // One that was added just now may not be here yet.
-  if (after !== null && !rows.get(after)) return after;
+  // One that was added just now may not be here yet, and one that was selected may be far away.
+  if (after !== null && !ids.includes(after)) return after;
   const isAtEnd = start + ids.length >= total;
   const at = after === null ? (isAtEnd ? ids.length - 1 : -1) : ids.indexOf(after);
   for (let near = at; near >= 0; near--) if (isLine(ids[near]!)) return ids[near];
@@ -27,6 +31,7 @@ export function modelOf(after: number | null, rows: Rows<Row>) {
 
 function above(id: number, { start, ids }: View): Place[] {
   const at = ids.indexOf(id);
+  if (at < 0) return [{ id, index: start }];
   return Array.from({ length: Math.min(at + 1, MAX_PLACES) }, (_, back) => ({
     id: ids[at - back]!,
     index: start + at - back,
@@ -37,7 +42,7 @@ function above(id: number, { start, ids }: View): Place[] {
 export function createDraft() {
   // The row that it follows, or `TOP`. Null at the end of the Script.
   const after = createValue<number | null>(null);
-  const voice = createValue<Voice | null>(null);
+  const voice = createValue<NextSpeaker | null>(null);
   let spot: Spot = { places: [] };
   let turn: Promise<unknown> = Promise.resolve();
 

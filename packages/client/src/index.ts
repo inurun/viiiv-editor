@@ -1,9 +1,13 @@
 export { describeProblem, type Account, type AccountManager } from "./account.ts";
 export { useAudio } from "./audio.ts";
 export { describe, partsOf, runsCommand } from "./describe.ts";
-export { createEdits, isConflict, sendTime } from "./edits.ts";
+export { useCasting, type CastPick } from "./casting.ts";
+export { createDraft, modelOf, type Draft, type NextSpeaker } from "./draft.ts";
+export { createEdits, isConflict, retrySlot, sendTime } from "./edits.ts";
+export { countMatches, useFind, type Find, type Jump } from "./find.ts";
 export { createHeld, type Held, type Holder } from "./held.ts";
 export {
+  useIsInConflict,
   useIsSelected,
   usePanel,
   usePeople,
@@ -13,6 +17,9 @@ export {
   useValue,
   useView,
 } from "./hooks.ts";
+export { createManySlots, MAX_COMPARED, MixedSlots, useMerged } from "./many.ts";
+export { mergeTrees } from "./merge.ts";
+export { arrange, createMoves, isInPlace, neighbour, useIsMoving, type Moves } from "./moves.ts";
 export {
   describeCheck,
   kindOf,
@@ -52,9 +59,29 @@ export {
 } from "./panel.ts";
 export { createPanels, type Panels, type Place } from "./panels.ts";
 export { createPeople, type People, type Person, type Role } from "./people.ts";
+export {
+  canMerge,
+  createPicks,
+  describeRange,
+  useIsPicked,
+  usePicks,
+  type Picks,
+} from "./picks.ts";
 export { createPlayer } from "./player.ts";
 export { createRows, type Rows, type RowSource, type View } from "./rows.ts";
 export { createSelection, type Selection } from "./selection.ts";
+export {
+  addSpeakers,
+  castIn,
+  initialOf,
+  PICKER,
+  speakerId,
+  voicesIn,
+  withoutVoices,
+  type Cast,
+  type NewSpeaker,
+  type Voice,
+} from "./speakers.ts";
 export {
   byCategory,
   byTier,
@@ -84,4 +111,12 @@ export {
   type TimeEnd,
 } from "./time.ts";
 export { createValue, type Value } from "./value.ts";
-export { NO_HISTORY, TOP, type History, type ScriptKey, type Workspace } from "./workspace.ts";
+export {
+  NO_HISTORY,
+  TOP,
+  type History,
+  type Match,
+  type ScriptKey,
+  type Workspace,
+} from "./workspace.ts";
+export { createWriter, useNextSpeakers, type Entry } from "./writer.ts";

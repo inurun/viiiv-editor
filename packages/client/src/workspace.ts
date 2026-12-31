@@ -20,6 +20,9 @@ export type History = { canUndo: boolean; canRedo: boolean };
 
 export const NO_HISTORY: History = { canUndo: false, canRedo: false };
 
+// A row whose text has what a person looks for.
+export type Match = { index: number; id: number; text: string };
+
 // Everything that the screen of one open Script needs.
 export type Workspace = {
   at: ScriptKey;
@@ -57,6 +60,10 @@ export type Workspace = {
   ) => Promise<boolean>;
   // The texts of the rows in the order of the Script. Null if they cannot be told.
   texts: (rows: readonly number[]) => Promise<readonly string[] | null>;
+  // The first rows whose text has `query`, wherever they are. Rejects with the reason if they cannot be told.
+  search: (query: string) => Promise<readonly Match[]>;
+  // Changes every row that has `query`, and one undo takes all of it back.
+  replace: (query: string, replacement: string) => Promise<boolean>;
   // Tells whether the Host removed them.
   remove: (rows: readonly number[]) => Promise<boolean>;
   // How many Issues and Suggestions there are, and how the checks go.

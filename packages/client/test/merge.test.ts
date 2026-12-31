@@ -1,7 +1,9 @@
-import type { UiNode } from "@viiiv/ui-tree";
-import { expect, test } from "vitest";
+import assert from "node:assert/strict";
+import { test } from "node:test";
 
-import { mergeTrees } from "../src/plugin/merge";
+import type { UiNode } from "@viiiv/ui-tree";
+
+import { mergeTrees } from "../src/merge.ts";
 
 const root: UiNode = { id: "root", parent: null, kind: "stack", direction: "row" };
 const options = ["a", "b", "c"].map((value) => ({ value, label: value }));
@@ -32,14 +34,17 @@ const tree = (speaker: string, speed: number, extra: UiNode[] = []): UiNode[] =>
 
 test("rows that agree are shown as one, and what differs is told", () => {
   const same = mergeTrees([tree("a", 0.5), tree("a", 0.5)])!;
-  expect(same.mixed.size).toBe(0);
-  expect(same.nodes).toEqual(tree("a", 0.5));
+  assert.equal(same.mixed.size, 0);
+  assert.deepEqual(same.nodes, tree("a", 0.5));
   const { nodes, mixed } = mergeTrees([tree("c", 0.5), tree("a", 2), tree("a", 2)])!;
-  expect([...mixed]).toEqual([
-    ["speaker", ["a", "c"]],
-    ["speed", []],
-  ]);
-  expect(nodes).toMatchObject([{}, { values: [], isMultiple: false }, { value: 1 }]);
+  assert.deepEqual(
+    [...mixed],
+    [
+      ["speaker", ["a", "c"]],
+      ["speed", []],
+    ],
+  );
+  assert.partialDeepStrictEqual(nodes, [{}, { values: [], isMultiple: false }, { value: 1 }]);
 });
 
 test("what only some rows have, and what acts on one, is left out", () => {
@@ -53,7 +58,10 @@ test("what only some rows have, and what acts on one, is left out", () => {
     value: true,
   };
   const merged = mergeTrees([tree("a", 1, [button, isOn]), tree("a", 1, [button])])!;
-  expect(merged.nodes.map(({ id }) => id)).toEqual(["root", "speaker", "speed"]);
-  expect(mergeTrees([[root, button], tree("a", 1)])).toBeNull();
-  expect(mergeTrees([])).toBeNull();
+  assert.deepEqual(
+    merged.nodes.map(({ id }) => id),
+    ["root", "speaker", "speed"],
+  );
+  assert.equal(mergeTrees([[root, button], tree("a", 1)]), null);
+  assert.equal(mergeTrees([]), null);
 });

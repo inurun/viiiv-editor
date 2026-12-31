@@ -1,7 +1,7 @@
-import { pluginSlot, type Panel, type Workspace } from "@viiiv/client";
 import type { UiNode } from "@viiiv/ui-tree";
 
-import type { Option } from "../ui/Select";
+import { pluginSlot, type Panel } from "./panel.ts";
+import type { Workspace } from "./workspace.ts";
 
 export const PICKER = { surface: "speaker-picker", row: null } as const;
 
@@ -9,13 +9,17 @@ const ADD = "add";
 const NAME = "name:";
 const VOICE = "voice:";
 
-export type Cast = { plugin: string; speakers: readonly Option[] };
+export type Cast = { plugin: string; speakers: readonly { value: string; label: string }[] };
 
 export type Voice = { plugin: string; value: string; name: string };
 
 export type NewSpeaker = { id: string; name: string; voices?: Record<string, string> };
 
-export const newSpeakerId = () => `p${crypto.randomUUID().slice(0, 8)}`;
+// Not every device has `crypto`, so each app brings its own UUID.
+export const speakerId = (uuid: string) => `p${uuid.slice(0, 8)}`;
+
+// `Speaker A` and `Speaker B` differ in the last letter.
+export const initialOf = (name: string) => /\s(\S)$/.exec(name)?.[1] ?? Array.from(name)[0] ?? "";
 
 // The speakers of the Script and the plugin that keeps them.
 export function castIn(panel: Panel | null): Cast | null {

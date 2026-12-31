@@ -247,6 +247,9 @@ export function createSession(at: ScriptKey) {
     move: async (ids, after) => (await run(() => host.moveRows(ids, after, ver))) !== null,
     setSlots: async (where, ids, value) =>
       (await run(() => host.setSlots(where, ids, value, seenAll(ids)))) !== null,
+    search: host.search,
+    replace: async (query, replacement) =>
+      (await run(() => host.replaceText(query, replacement, ver))) !== null,
     async texts(ids) {
       error.set("");
       return host.rowTexts(ids).catch((reason: unknown) => {
@@ -277,10 +280,7 @@ export function createSession(at: ScriptKey) {
 
   return {
     ...workspace,
-    search: host.search,
     outline: host.outline,
-    replace: async (query: string, replacement: string) =>
-      (await run(() => host.replaceText(query, replacement, ver))) !== null,
     flush: () => void run(host.flush),
     playback,
     exporting,

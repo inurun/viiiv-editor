@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { mergeTrees, MixedSlots } from "@viiiv/client";
 import { buildTree, createSlots, type SlotValue, type UiNode } from "@viiiv/ui-tree";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeAll, expect, test, vi } from "vitest";
 
-import { mergeTrees } from "../src/plugin/merge";
-import { MixedSlots, TreeView } from "../src/plugin/TreeView";
+import { TreeView } from "../src/plugin/TreeView";
 import { ScriptsScreen } from "../src/screens/ScriptsScreen";
 
 beforeAll(() => {
