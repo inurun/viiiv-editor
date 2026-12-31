@@ -231,6 +231,11 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn the_official_key_is_empty_or_can_verify() {
+        assert!(OFFICIAL_CATALOG_KEY.is_empty() || CatalogKey::parse(OFFICIAL_CATALOG_KEY).is_ok());
+    }
+
     fn entry() -> Value {
         json!({
             "id": "com.example.test",
